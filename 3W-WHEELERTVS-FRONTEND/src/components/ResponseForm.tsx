@@ -926,22 +926,29 @@ export default function ResponseForm({ onSubmit }: ResponseFormProps) {
 
       if (navigator.geolocation) {
         try {
-          const position = await new Promise<GeolocationPosition>(
-            (resolve, reject) => {
-              navigator.geolocation.getCurrentPosition(resolve, reject, {
-                enableHighAccuracy: false,
-                timeout: 5000,
-                maximumAge: 0,
-              });
-            },
-          );
+          const position = await new Promise<GeolocationPosition | null>((resolve) => {
+            const timer = setTimeout(() => resolve(null), 300);
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                clearTimeout(timer);
+                resolve(pos);
+              },
+              () => {
+                clearTimeout(timer);
+                resolve(null);
+              },
+              { enableHighAccuracy: false, timeout: 300, maximumAge: 300000 }
+            );
+          });
 
-          submitData.location = {
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-            accuracy: position.coords.accuracy,
-            source: "browser",
-          };
+          if (position) {
+            submitData.location = {
+              latitude: position.coords.latitude,
+              longitude: position.coords.longitude,
+              accuracy: position.coords.accuracy,
+              source: "browser",
+            };
+          }
         } catch (geoErr) {
           console.warn("Geolocation not available:", geoErr);
         }

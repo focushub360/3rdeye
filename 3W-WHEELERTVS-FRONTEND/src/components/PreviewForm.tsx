@@ -23,6 +23,8 @@ import {
   Send,
   X,
   ChevronRight,
+  Layers,
+  Layout,
 } from "lucide-react";
 import { useTheme } from "../context/ThemeContext";
 import { useNotification } from "../context/NotificationContext";
@@ -100,6 +102,32 @@ export default function PreviewForm({
   const inviteId = searchParams.get("inviteId");
   const [form, setForm] = useState<Form | null>(null);
   const isMounted = useRef(true);
+
+  // View mode: default to section-wise (all questions of a section load together on a single page)
+  const [userViewType, setUserViewType] = useState<"section-wise" | "question-wise">("section-wise");
+  const effectiveViewType = userViewType;
+
+  useEffect(() => {
+    const urlView = searchParams.get("view") || searchParams.get("viewType");
+    if (urlView === "question-wise") {
+      setUserViewType("question-wise");
+    }
+  }, [searchParams]);
+
+  const handleToggleViewMode = async () => {
+    const nextType = effectiveViewType === "section-wise" ? "question-wise" : "section-wise";
+    setUserViewType(nextType);
+    setCurrentSectionIndex(0);
+    const targetFormId = formId || form?.id || (form as any)?._id;
+    if (targetFormId && targetFormId !== "preview") {
+      try {
+        await apiClient.updateFormViewType(targetFormId, nextType);
+      } catch (e) {
+        console.warn("Could not save form viewType:", e);
+      }
+    }
+    showSuccess(`Switched to ${nextType === "section-wise" ? "Section-wise (single page)" : "Question-wise (one by one)"} view`);
+  };
 
   useEffect(() => {
     return () => {
@@ -1305,7 +1333,28 @@ export default function PreviewForm({
   const handleLoadSampleData = () => {
     if (!form) return;
 
+    // Guarantee section-wise single page layout when loading sample data
+    if (effectiveViewType !== "section-wise") {
+      setUserViewType("section-wise");
+      const targetFormId = formId || form?.id || (form as any)?._id;
+      if (targetFormId && targetFormId !== "preview") {
+        apiClient.updateFormViewType(targetFormId, "section-wise").catch(() => {});
+      }
+    }
+
     const sampleResponses: Record<string, any> = { ...answers };
+
+    // Auto-select chassis if configured and not yet set
+    if (visibleChassis && visibleChassis.length > 0) {
+      const chassisFieldKeys = [
+        "chassis_number", "chassisNumber", "id_number", "idNumber",
+        "selected_chassis", "selectedChassis", "Chassis / VIN", "Chassis No", "CHASSIS NUMBER"
+      ];
+      const hasChassis = chassisFieldKeys.some(k => !!sampleResponses[k]);
+      if (!hasChassis) {
+        sampleResponses["chassis_number"] = visibleChassis[0];
+      }
+    }
 
     allFormQuestions.forEach((question: any) => {
       const qId = question.id || question._id;
@@ -1433,8 +1482,6 @@ export default function PreviewForm({
     if (!form) return [];
     const baseSections = form.sections.filter((s) => !s.isSubsection);
 
-    const effectiveViewType = form?.viewType || (form as any)?.view_type || "section-wise";
-
     if (effectiveViewType === "question-wise") {
       const virtualSections: any[] = [];
       baseSections.forEach((section, sIdx) => {
@@ -1543,8 +1590,6 @@ export default function PreviewForm({
     const mainSections = getMainSections();
     const currentMainSection = mainSections[currentSectionIndex];
     if (!currentMainSection) return currentSectionIndex + 1;
-
-    const effectiveViewType = form?.viewType || (form as any)?.view_type || "section-wise";
 
     if (effectiveViewType === "question-wise" && currentMainSection.isVirtual) {
       if (currentMainSection.questionIndex < currentMainSection.totalQuestionsInSection - 1) {
@@ -2281,7 +2326,6 @@ export default function PreviewForm({
   // Main form view
   const mainSections = getMainSections();
   const currentSection = mainSections[currentSectionIndex];
-  const effectiveViewType = form?.viewType || (form as any)?.view_type || "section-wise";
 
   const subsections = form.sections.filter(
     (s) => s.isSubsection && s.parentSectionId === currentSection?.id,
@@ -2381,6 +2425,27 @@ export default function PreviewForm({
                   Clear Suggestions
                 </button>
               )}
+
+              {/* View Mode Toggle: Section-wise (single page per section) vs Question-wise (one by one) */}
+              <button
+                type="button"
+                onClick={handleToggleViewMode}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all border shadow-xs ${
+                  effectiveViewType === "section-wise"
+                    ? darkMode
+                      ? "bg-blue-500/10 text-blue-400 border-blue-500/30 hover:bg-blue-500/20"
+                      : "bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100"
+                    : darkMode
+                      ? "bg-orange-500/10 text-orange-400 border-orange-500/30 hover:bg-orange-500/20"
+                      : "bg-orange-50 text-orange-700 border-orange-200 hover:bg-orange-100"
+                }`}
+                title={`Current view: ${effectiveViewType === "section-wise" ? "Section-wise (all questions on single page)" : "Question-wise (one question per page)"}. Click to toggle.`}
+              >
+                <Layers className="h-4 w-4" />
+                <span className="hidden sm:inline">
+                  {effectiveViewType === "section-wise" ? "Section View" : "Question View"}
+                </span>
+              </button>
 
               <button
                 onClick={handleLoadSampleData}

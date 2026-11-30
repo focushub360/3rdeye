@@ -2496,7 +2496,7 @@ export const getPerformanceTable = async (req, res) => {
           { parentFormId: { $in: formIdList } }
         ],
       })
-        .select('id _id tenantId sharedWithTenants chassisTenantAssignments sections parentFormId')
+        .select('id _id title name tenantId sharedWithTenants chassisTenantAssignments sections parentFormId')
         .maxTimeMS(30000)
         .lean()
       : Promise.resolve([]);
@@ -2520,7 +2520,7 @@ export const getPerformanceTable = async (req, res) => {
           { parentFormId: { $in: matchedParents } },
           { parentFormId: { $in: formIdList } }
         ]
-      }).select('id _id tenantId sharedWithTenants chassisTenantAssignments sections parentFormId').lean() : [];
+      }).select('id _id title name tenantId sharedWithTenants chassisTenantAssignments sections parentFormId').lean() : [];
 
       const combinedDocs = [...formDocs, ...childDocs];
       formDocs = combinedDocs;
@@ -2603,18 +2603,22 @@ export const getPerformanceTable = async (req, res) => {
     // Preload form -> tenantId and form -> title maps for accurate plant-level accountability & cross-tenant inspection breakdown
     const formTenantMap = new Map();
     const formTitleMap = new Map();
+    const formCanonicalIdMap = new Map();
     if (formDocs && formDocs.length > 0) {
       formDocs.forEach(f => {
         const tId = f.tenantId ? f.tenantId.toString() : null;
         const fTitle = f.title || f.name || 'Inspection Form';
+        const canon = f.id || (f._id ? f._id.toString() : null);
         if (f.id) {
           if (tId) formTenantMap.set(f.id, tId);
           formTitleMap.set(f.id, fTitle);
+          if (canon) formCanonicalIdMap.set(f.id, canon);
         }
         if (f._id) {
           const fIdStr = f._id.toString();
           if (tId) formTenantMap.set(fIdStr, tId);
           formTitleMap.set(fIdStr, fTitle);
+          if (canon) formCanonicalIdMap.set(fIdStr, canon);
         }
       });
     }
@@ -2765,7 +2769,12 @@ export const getPerformanceTable = async (req, res) => {
             tvsTotalReviewed: {
               $sum: {
                 $cond: [
-                  { $or: [{ $in: ['$review.status', ['Accepted', 'Rejected', 'Rework', 'Reworked']] }, { $in: ['$review.reviewOption', ['Accepted', 'Rejected', 'Rework', 'Reworked']] }] },
+                  {
+                    $and: [
+                      { $eq: ['$isDispatched', true] },
+                      { $or: [{ $in: ['$review.status', ['Accepted', 'Rejected', 'Rework', 'Reworked']] }, { $in: ['$review.reviewOption', ['Accepted', 'Rejected', 'Rework', 'Reworked']] }] }
+                    ]
+                  },
                   1,
                   0
                 ]
@@ -2774,7 +2783,12 @@ export const getPerformanceTable = async (req, res) => {
             tvsAccepted: {
               $sum: {
                 $cond: [
-                  { $or: [{ $eq: ['$review.status', 'Accepted'] }, { $eq: ['$review.reviewOption', 'Accepted'] }] },
+                  {
+                    $and: [
+                      { $eq: ['$isDispatched', true] },
+                      { $or: [{ $eq: ['$review.status', 'Accepted'] }, { $eq: ['$review.reviewOption', 'Accepted'] }] }
+                    ]
+                  },
                   1,
                   0
                 ]
@@ -2783,7 +2797,12 @@ export const getPerformanceTable = async (req, res) => {
             tvsRejected: {
               $sum: {
                 $cond: [
-                  { $or: [{ $eq: ['$review.status', 'Rejected'] }, { $eq: ['$review.reviewOption', 'Rejected'] }] },
+                  {
+                    $and: [
+                      { $eq: ['$isDispatched', true] },
+                      { $or: [{ $eq: ['$review.status', 'Rejected'] }, { $eq: ['$review.reviewOption', 'Rejected'] }] }
+                    ]
+                  },
                   1,
                   0
                 ]
@@ -2792,7 +2811,31 @@ export const getPerformanceTable = async (req, res) => {
             tvsReworked: {
               $sum: {
                 $cond: [
-                  { $or: [{ $in: ['$review.status', ['Rework', 'Reworked']] }, { $in: ['$review.reviewOption', ['Rework', 'Reworked']] }] },
+                  {
+                    $and: [
+                      { $eq: ['$isDispatched', true] },
+                      { $or: [{ $in: ['$review.status', ['Rework', 'Reworked']] }, { $in: ['$review.reviewOption', ['Rework', 'Reworked']] }] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            tvsReviewPending: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $eq: ['$isDispatched', true] },
+                      { $not: [{ $in: ['$status', ['Rework 1', 'Rework 2', 'rework', 'Rejected', 'rejected']] }] },
+                      {
+                        $not: [
+                          { $or: [{ $in: ['$review.status', ['Accepted', 'Rejected', 'Rework', 'Reworked']] }, { $in: ['$review.reviewOption', ['Accepted', 'Rejected', 'Rework', 'Reworked']] }] }
+                        ]
+                      }
+                    ]
+                  },
                   1,
                   0
                 ]
@@ -2880,14 +2923,17 @@ export const getPerformanceTable = async (req, res) => {
         fetchedForms.forEach(f => {
           const tId = f.tenantId ? f.tenantId.toString() : null;
           const fTitle = f.title || f.name || 'Inspection Form';
+          const canon = f.id || (f._id ? f._id.toString() : null);
           if (f.id) {
             if (tId) formTenantMap.set(f.id, tId);
             formTitleMap.set(f.id, fTitle);
+            if (canon) formCanonicalIdMap.set(f.id, canon);
           }
           if (f._id) {
             const fIdStr = f._id.toString();
             if (tId) formTenantMap.set(fIdStr, tId);
             formTitleMap.set(fIdStr, fTitle);
+            if (canon) formCanonicalIdMap.set(fIdStr, canon);
           }
         });
       } catch (err) {
@@ -3005,13 +3051,12 @@ export const getPerformanceTable = async (req, res) => {
     // Fetch reviews - handle both ObjectId and non-ObjectId (email/username)
     // submitterId values by splitting the response-id lookup from the
     // submitter-type lookup up front, with maxTimeMS to avoid hanging.
+    const allResponseIdVariants = [
+      ...uniqueResponseIds,
+      ...filteredResponses.map(r => r._id)
+    ];
     const reviewQuery = {
-      $or: [
-        { responseId: { $in: uniqueResponseIds } },
-        { response_id: { $in: uniqueResponseIds } },
-        { response: { $in: uniqueResponseIds } },
-        { responseId: { $in: filteredResponses.map(r => r._id) } }
-      ]
+      responseId: { $in: allResponseIdVariants }
     };
 
     const reviews = await Review.find(reviewQuery)
@@ -3063,44 +3108,35 @@ export const getPerformanceTable = async (req, res) => {
         }
       }
 
-      // Step 2: non-ObjectId strings (emails / usernames) -> fetch by email or username
+      // Step 2: non-ObjectId strings (emails / usernames) -> fetch by exact email or username with index
       const nonObjectIdReviewers = crossTenantReviewerIds.filter(id => {
         if (typeof id !== 'string') return true;
         return !/^[0-9a-f]{24}$/i.test(id);
       });
 
       if (nonObjectIdReviewers.length > 0) {
-        console.log(`[Performance Table] Searching for ${nonObjectIdReviewers.length} reviewers by email/username`);
-
-        const orConditions = [];
-        nonObjectIdReviewers.forEach(id => {
-          const idStr = String(id).toLowerCase().trim();
-          if (idStr) {
-            orConditions.push(
-              { email: { $regex: `^${idStr}$`, $options: 'i' } },
-              { username: { $regex: `^${idStr}$`, $options: 'i' } }
-            );
-          }
-        });
-
-        if (orConditions.length > 0) {
+        const idStrings = [...new Set(nonObjectIdReviewers.map(id => String(id).trim()).filter(Boolean))];
+        if (idStrings.length > 0) {
           try {
             const additionalReviewers = await User.find({
-              $or: orConditions
+              $or: [
+                { email: { $in: idStrings } },
+                { username: { $in: idStrings } }
+              ]
             })
               .select('firstName lastName username email role tenantId isActive status')
               .populate('tenantId', 'name companyName')
-              .maxTimeMS(30000)
+              .maxTimeMS(5000)
               .lean();
 
-            if (additionalReviewers.length > 0) {
+            if (additionalReviewers && additionalReviewers.length > 0) {
               const existingIds = new Set(users.map(u => u._id.toString()));
               const newReviewers = additionalReviewers.filter(u => !existingIds.has(u._id.toString()));
               users = [...users, ...newReviewers];
               console.log(`[Performance Table] Added ${newReviewers.length} reviewers by email/username`);
             }
           } catch (err) {
-            console.error('Error fetching reviewers by email/username:', err);
+            console.error('Error fetching reviewers by email/username:', err.message);
           }
         }
       }
@@ -3217,10 +3253,11 @@ export const getPerformanceTable = async (req, res) => {
     // Helper to get or create form breakdown entry for an inspector
     const getOrCreateFormStat = (statsEntry, respFormId) => {
       if (!statsEntry.formBreakdownMap) statsEntry.formBreakdownMap = new Map();
-      const formKey = respFormId ? respFormId.toString() : 'general_form';
+      const rawKey = respFormId ? respFormId.toString() : 'general_form';
+      const formKey = (respFormId && formCanonicalIdMap.get(rawKey)) || (respFormId && formCanonicalIdMap.get(respFormId)) || rawKey;
       if (!statsEntry.formBreakdownMap.has(formKey)) {
-        const fTitle = (respFormId && formTitleMap.get(respFormId.toString())) || (respFormId && formTitleMap.get(respFormId)) || 'Inspection Form';
-        const fTenantId = (respFormId && formTenantMap.get(respFormId.toString())) || (respFormId && formTenantMap.get(respFormId)) || null;
+        const fTitle = (respFormId && formTitleMap.get(formKey)) || (respFormId && formTitleMap.get(rawKey)) || (respFormId && formTitleMap.get(respFormId)) || 'Inspection Form';
+        const fTenantId = (respFormId && formTenantMap.get(formKey)) || (respFormId && formTenantMap.get(rawKey)) || (respFormId && formTenantMap.get(respFormId)) || null;
         const fTenantName = fTenantId ? (tenantNameMap.get(fTenantId) || 'Unknown Plant') : (statsEntry.tenantName || 'Unknown Plant');
         const isOwn = Boolean(statsEntry.tenantId && fTenantId && statsEntry.tenantId.toString() === fTenantId.toString());
         statsEntry.formBreakdownMap.set(formKey, {
@@ -3244,7 +3281,8 @@ export const getPerformanceTable = async (req, res) => {
           tvsTotalReviewed: 0,
           tvsAccepted: 0,
           tvsRejected: 0,
-          tvsReworked: 0
+          tvsReworked: 0,
+          tvsReviewPending: 0
         });
       }
       return statsEntry.formBreakdownMap.get(formKey);
@@ -3298,7 +3336,8 @@ export const getPerformanceTable = async (req, res) => {
           tvsTotalReviewed: 0,
           tvsAccepted: 0,
           tvsRejected: 0,
-          tvsReworked: 0
+          tvsReworked: 0,
+          tvsReviewPending: 0
         });
       }
       return statsEntry.timeBreakdownMap.get(bucketKey);
@@ -3610,50 +3649,61 @@ export const getPerformanceTable = async (req, res) => {
         }
       }
 
-      // 2. TVS Review outcomes (from Review collection or response.tvsReview / response.review)
-      const tvsReview = reviewsByResponseId.get(rId1) || reviewsByResponseId.get(rId2) || response.tvsReview || response.review;
-      const tvsStatus = tvsReview?.reviewOption || tvsReview?.status;
+      // 2. TVS Review outcomes (strictly for dispatched approved units, matching Rule 5E and Quality Summary)
+      if (response.isDispatched) {
+        const isDispatchedApproved = !['Rework 1', 'Rework 2', 'rework', 'Rejected', 'rejected'].includes(response.status);
+        if (isDispatchedApproved) {
+          const tvsReview = reviewsByResponseId.get(rId1) || reviewsByResponseId.get(rId2) || response.tvsReview || response.review;
+          const tvsStatus = tvsReview?.reviewOption || tvsReview?.status;
+          const tvsFormStat = getOrCreateFormStat(stats, response.questionId);
 
-      if (tvsStatus) {
-        const tsLower = String(tvsStatus).toLowerCase();
-        const tvsFormStat = getOrCreateFormStat(stats, response.questionId);
-        if (
-          tsLower.includes('accept') ||
-          tsLower.includes('direct ok') ||
-          tsLower.includes('ok') ||
-          tsLower === 'verified'
-        ) {
-          stats.tvsAccepted++;
-          stats.tvsTotalReviewed++;
+          if (tvsStatus) {
+            const tsLower = String(tvsStatus).toLowerCase();
+            if (
+              tsLower.includes('accept') ||
+              tsLower.includes('direct ok') ||
+              tsLower.includes('ok') ||
+              tsLower === 'verified'
+            ) {
+              stats.tvsAccepted++;
+              stats.tvsTotalReviewed++;
 
-          tvsFormStat.tvsAccepted++;
-          tvsFormStat.tvsTotalReviewed++;
+              tvsFormStat.tvsAccepted++;
+              tvsFormStat.tvsTotalReviewed++;
 
-          if (timeStat) {
-            timeStat.tvsAccepted++;
-            timeStat.tvsTotalReviewed++;
-          }
-        } else if (tsLower.includes('reject')) {
-          stats.tvsRejected++;
-          stats.tvsTotalReviewed++;
+              if (timeStat) {
+                timeStat.tvsAccepted++;
+                timeStat.tvsTotalReviewed++;
+              }
+            } else if (tsLower.includes('reject')) {
+              stats.tvsRejected++;
+              stats.tvsTotalReviewed++;
 
-          tvsFormStat.tvsRejected++;
-          tvsFormStat.tvsTotalReviewed++;
+              tvsFormStat.tvsRejected++;
+              tvsFormStat.tvsTotalReviewed++;
 
-          if (timeStat) {
-            timeStat.tvsRejected++;
-            timeStat.tvsTotalReviewed++;
-          }
-        } else if (tsLower.includes('rework')) {
-          stats.tvsReworked++;
-          stats.tvsTotalReviewed++;
+              if (timeStat) {
+                timeStat.tvsRejected++;
+                timeStat.tvsTotalReviewed++;
+              }
+            } else if (tsLower.includes('rework')) {
+              stats.tvsReworked++;
+              stats.tvsTotalReviewed++;
 
-          tvsFormStat.tvsReworked++;
-          tvsFormStat.tvsTotalReviewed++;
+              tvsFormStat.tvsReworked++;
+              tvsFormStat.tvsTotalReviewed++;
 
-          if (timeStat) {
-            timeStat.tvsReworked++;
-            timeStat.tvsTotalReviewed++;
+              if (timeStat) {
+                timeStat.tvsReworked++;
+                timeStat.tvsTotalReviewed++;
+              }
+            }
+          } else {
+            stats.tvsReviewPending = (stats.tvsReviewPending || 0) + 1;
+            tvsFormStat.tvsReviewPending = (tvsFormStat.tvsReviewPending || 0) + 1;
+            if (timeStat) {
+              timeStat.tvsReviewPending = (timeStat.tvsReviewPending || 0) + 1;
+            }
           }
         }
       }
@@ -3699,7 +3749,10 @@ export const getPerformanceTable = async (req, res) => {
       const reviewAccountable = Math.max(0, (stats.directOk || 0) + (stats.reworkQcCompleted || 0));
       stats.biwReviewPending = Math.max(0, reviewAccountable - stats.biwTotalReviewed);
       stats.reviewPending = stats.biwReviewPending;
-      stats.tvsReviewPending = Math.max(0, reviewAccountable - stats.tvsTotalReviewed);
+      // TVS Review Pending: strictly count dispatched units awaiting TVS review
+      stats.tvsReviewPending = matchAgg?.tvsReviewPending !== undefined
+        ? matchAgg.tvsReviewPending
+        : Math.max(0, (stats.dispatched || 0) - (stats.tvsTotalReviewed || 0));
 
       const totalReviewed = stats.biwTotalReviewed + stats.tvsTotalReviewed;
       const totalAccepted = stats.biwAccepted + stats.tvsAccepted;
@@ -3755,7 +3808,9 @@ export const getPerformanceTable = async (req, res) => {
           tvsAccepted: ai.tvsAccepted || 0,
           tvsRejected: ai.tvsRejected || 0,
           tvsReworked: ai.tvsReworked || 0,
-          tvsReviewPending: Math.max(0, Math.max(0, (dOk || 0) + (ai.reworkAcceptedCount || 0)) - (ai.tvsTotalReviewed || 0)),
+          tvsReviewPending: ai.tvsReviewPending !== undefined
+            ? ai.tvsReviewPending
+            : Math.max(0, (disp || 0) - (ai.tvsTotalReviewed || 0)),
           performanceScore: pScore,
           responses: [],
           formBreakdownMap: new Map()

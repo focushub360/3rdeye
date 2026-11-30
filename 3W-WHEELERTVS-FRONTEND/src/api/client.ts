@@ -1573,8 +1573,8 @@ class ApiClient {
     });
   }
 
-  async importBiwReviews(formId: string, reviews: any[], fileName?: string, batchId?: string) {
-    console.log("API Client: Importing BIW reviews via Excel", { formId, count: reviews.length, fileName, batchId });
+  async importBiwReviews(formId: string, reviews: any[], fileName?: string, batchId?: string, isFinalBatch: boolean = true) {
+    console.log("API Client: Importing BIW reviews via Excel", { formId, count: reviews.length, fileName, batchId, isFinalBatch });
     return this.request<{
       success: boolean;
       message: string;
@@ -1587,7 +1587,7 @@ class ApiClient {
       };
     }>(`/responses/biw-reviews/import`, {
       method: "POST",
-      body: JSON.stringify({ formId, reviews, fileName, batchId }),
+      body: JSON.stringify({ formId, reviews, fileName, batchId, isFinalBatch }),
       timeout: 180000,
     });
   }

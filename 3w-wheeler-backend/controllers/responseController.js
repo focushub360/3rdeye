@@ -5529,21 +5529,25 @@ export const getResponsesByForm = async (req, res) => {
         if (!query.$and) query.$and = [];
         query.$and.push({ $or: orConditions });
       } else if (ts === 'pending') {
-        // Pending TVS Review = Dispatched approved responses that have NO TVS review yet
-        const reviewDocIds = await fetchDistinctReviewIds({
-          $or: [
-            { status: { $in: ['Accepted', 'Rejected', 'Rework', 'Reworked'] } },
-            { reviewOption: { $in: ['Accepted', 'Rejected', 'Rework', 'Reworked'] } }
-          ]
-        });
+        // Pending TVS Review = Dispatched approved responses that have NO TVS review yet.
         const andConditions = [
           { 'review.status': { $nin: ['Accepted', 'Rejected', 'Rework', 'Reworked'] } },
           { 'review.reviewOption': { $nin: ['Accepted', 'Rejected', 'Rework', 'Reworked'] } }
         ];
-        if (reviewDocIds.length > 0) {
-          andConditions.push({ id: { $nin: reviewDocIds } });
-          const validObjIds = reviewDocIds.filter(rid => mongoose.Types.ObjectId.isValid(rid)).map(rid => new mongoose.Types.ObjectId(rid));
-          if (validObjIds.length > 0) andConditions.push({ _id: { $nin: validObjIds } });
+        try {
+          const reviewedDocIds = await fetchDistinctReviewIds({
+            $or: [
+              { status: { $in: ['Accepted', 'Rejected', 'Rework', 'Reworked'] } },
+              { reviewOption: { $in: ['Accepted', 'Rejected', 'Rework', 'Reworked'] } }
+            ]
+          });
+          if (reviewedDocIds && reviewedDocIds.length > 0) {
+            andConditions.push({ id: { $nin: reviewedDocIds } });
+            const validObjIds = reviewedDocIds.filter(rid => mongoose.Types.ObjectId.isValid(rid)).map(rid => new mongoose.Types.ObjectId(rid));
+            if (validObjIds.length > 0) andConditions.push({ _id: { $nin: validObjIds } });
+          }
+        } catch (rErr) {
+          console.warn('[getResponsesByForm] Error fetching reviewedDocIds for pending:', rErr?.message);
         }
         if (!query.$and) query.$and = [];
         query.$and.push({ $and: andConditions });
@@ -7609,6 +7613,18 @@ export const bulkUpdateBiwReview = async (req, res) => {
   }
 };
 
+let _cachedDbUsers = null;
+let _cachedDbUsersExpires = 0;
+const getAllDbUsersFast = async () => {
+  const now = Date.now();
+  if (_cachedDbUsers && now < _cachedDbUsersExpires) {
+    return _cachedDbUsers;
+  }
+  _cachedDbUsers = await User.find({}).select('_id firstName lastName username email tenantId').lean();
+  _cachedDbUsersExpires = now + 120000;
+  return _cachedDbUsers;
+};
+
 export const bulkImportBiwExcelReviews = async (req, res) => {
   try {
     const { formId, reviews, fileName, targetFormId } = req.body;
@@ -7806,72 +7822,75 @@ export const bulkImportBiwExcelReviews = async (req, res) => {
       cIds.forEach(addDirectId);
     }
 
-    const selectFields = '_id id questionId formId chassisNumber systemChassisNumber status submittedBy submitterContact createdBy tenantId biwReview review childReview parentReview parentResponseId createdAt answers';
+    const selectFields = '_id id questionId formId chassisNumber systemChassisNumber status isDispatched dispatchedAt dispatchedBy dispatchedByName submittedBy submitterContact createdBy tenantId biwReview review childReview parentReview parentResponseId createdAt answers';
 
     let mainCandidateResponses = [];
     let childCandidateResponses = [];
     const responseByIdMap = new Map();
     let allDbUsers = [];
 
-    if (allRowsHaveDirectIds && (directObjectIds.length > 0 || directStringIds.length > 0)) {
-      const directOr = [];
-      if (directObjectIds.length > 0) directOr.push({ _id: { $in: directObjectIds } });
-      if (directStringIds.length > 0) directOr.push({ id: { $in: directStringIds } });
-
-      // In addition to direct IDs, query all database siblings for these chassis numbers in main and child forms
-      if (batchChassisVariants.length > 0) {
-        if (mainFormIds.length > 0) {
-          directOr.push({
-            questionId: { $in: mainFormIds },
-            isSectionSubmit: { $ne: true },
-            $or: [
-              { chassisNumber: { $in: batchChassisVariants } },
-              { systemChassisNumber: { $in: batchChassisVariants } }
-            ]
-          });
-        }
-        if (childFormIds.length > 0) {
-          directOr.push({
-            questionId: { $in: childFormIds },
-            isSectionSubmit: { $ne: true },
-            $or: [
-              { chassisNumber: { $in: batchChassisVariants } },
-              { systemChassisNumber: { $in: batchChassisVariants } }
-            ]
-          });
+    const allTargetFormIds = Array.from(new Set([...mainFormIds, ...childFormIds]));
+    const batchChassisConditions = [];
+    if (batchChassisVariants.length > 0) {
+      batchChassisConditions.push(
+        { chassisNumber: { $in: batchChassisVariants } },
+        { systemChassisNumber: { $in: batchChassisVariants } },
+        { 'answers.chassis_number': { $in: batchChassisVariants } },
+        { 'answers.chassisNumber': { $in: batchChassisVariants } }
+      );
+      if (form?.sections) {
+        for (const s of form.sections) {
+          for (const q of s.questions || []) {
+            const t = String(q.text || q.title || q.label || '').toLowerCase();
+            if (q.id && (q.type === 'chassisNumber' || q.isChassisQuestion || q.trackResponseRank || q.trackResponseQuestion || q.isTrackingNumber || t.includes('chassis') || t.includes('vin'))) {
+              batchChassisConditions.push({ [`answers.${q.id}`]: { $in: batchChassisVariants } });
+            }
+          }
         }
       }
-
-      const [directDocs, usersList] = await Promise.all([
-        Response.find({ $or: directOr }).select(selectFields).lean(),
-        User.find({}).select('_id firstName lastName username email tenantId').lean()
-      ]);
-      allDbUsers = usersList;
-      directDocs.forEach(d => {
-        if (d._id) responseByIdMap.set(d._id.toString(), d);
-        if (d.id) responseByIdMap.set(String(d.id), d);
-        const qIdStr = String(d.questionId || d.formId || '');
-        if (childFormIds.some(cfId => String(cfId) === qIdStr)) {
-          childCandidateResponses.push(d);
-        } else {
-          mainCandidateResponses.push(d);
-        }
-      });
-    } else {
-      // Fallback: indexed parallel preload by questionId (exclude partial section-submit drafts)
-      const [mDocs, cDocs, usersList] = await Promise.all([
-        mainFormIds.length > 0
-          ? Response.find({ questionId: { $in: mainFormIds }, isSectionSubmit: { $ne: true } }).select(selectFields).lean()
-          : Promise.resolve([]),
-        childFormIds.length > 0
-          ? Response.find({ questionId: { $in: childFormIds }, isSectionSubmit: { $ne: true } }).select(selectFields).lean()
-          : Promise.resolve([]),
-        User.find({}).select('_id firstName lastName username email tenantId').lean()
-      ]);
-      mainCandidateResponses = mDocs;
-      childCandidateResponses = cDocs;
-      allDbUsers = usersList;
     }
+
+    const queryOr = [];
+    if (directObjectIds.length > 0) queryOr.push({ _id: { $in: directObjectIds } });
+    if (directStringIds.length > 0) queryOr.push({ id: { $in: directStringIds } });
+    if (batchChassisConditions.length > 0 && allTargetFormIds.length > 0) {
+      queryOr.push({
+        $or: [
+          { questionId: { $in: allTargetFormIds } },
+          { formId: { $in: allTargetFormIds } }
+        ],
+        $and: [
+          { $or: batchChassisConditions }
+        ]
+      });
+    }
+
+    const [matchingDocs, usersList] = await Promise.all([
+      queryOr.length > 0
+        ? Response.find({
+            $or: queryOr,
+            isSectionSubmit: { $ne: true }
+          }).select(selectFields).lean()
+        : Promise.resolve([]),
+      getAllDbUsersFast()
+    ]);
+    allDbUsers = usersList;
+
+    const addDocToPools = (d) => {
+      if (!d) return;
+      const key = String(d._id || d.id);
+      if (responseByIdMap.has(key)) return;
+      if (d._id) responseByIdMap.set(d._id.toString(), d);
+      if (d.id) responseByIdMap.set(String(d.id), d);
+      const qIdStr = String(d.questionId || d.formId || '');
+      if (childFormIds.some(cfId => String(cfId) === qIdStr)) {
+        childCandidateResponses.push(d);
+      } else {
+        mainCandidateResponses.push(d);
+      }
+    };
+
+    matchingDocs.forEach(addDocToPools);
 
     const mainResponsesByChassis = indexResponsesByChassis(mainCandidateResponses);
     const childResponsesByChassis = indexResponsesByChassis(childCandidateResponses);
@@ -7927,10 +7946,26 @@ export const bulkImportBiwExcelReviews = async (req, res) => {
         const matchedMain = mainResponsesByChassis.get(normalizedChassis) || mainResponsesByChassis.get(strippedChassis);
         const matchedChild = childResponsesByChassis.get(normalizedChassis) || childResponsesByChassis.get(strippedChassis);
 
-        const mainResp = (row.mainResponseId && responseByIdMap.get(String(row.mainResponseId))) ||
-          (matchedMain ? matchedMain.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0] : null);
-        const childResp = (row.childResponseId && responseByIdMap.get(String(row.childResponseId))) ||
-          (matchedChild ? matchedChild.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0] : null);
+        const pickBestResp = (list) => {
+          if (!list || list.length === 0) return null;
+          return [...list].sort((a, b) => {
+            const dispDiff = (b.isDispatched ? 1 : 0) - (a.isDispatched ? 1 : 0);
+            if (dispDiff !== 0) return dispDiff;
+            return new Date(b.createdAt) - new Date(a.createdAt);
+          })[0];
+        };
+
+        let mainResp = (row.mainResponseId && responseByIdMap.get(String(row.mainResponseId))) || pickBestResp(matchedMain);
+        if (mainResp && !mainResp.isDispatched && matchedMain) {
+          const dispatchedMain = pickBestResp(matchedMain);
+          if (dispatchedMain?.isDispatched) mainResp = dispatchedMain;
+        }
+
+        let childResp = (row.childResponseId && responseByIdMap.get(String(row.childResponseId))) || pickBestResp(matchedChild);
+        if (childResp && !childResp.isDispatched && matchedChild) {
+          const dispatchedChild = pickBestResp(matchedChild);
+          if (dispatchedChild?.isDispatched) childResp = dispatchedChild;
+        }
 
         if (!mainResp && !childResp) {
           unmatchedCount++;
@@ -7943,8 +7978,11 @@ export const bulkImportBiwExcelReviews = async (req, res) => {
           childResp.parentResponseId = String(mainResp._id || mainResp.id);
         }
 
-        // Anti-tamper check on target response
-        const activeResp = (form.parentFormId ? childResp : mainResp) || childResp || mainResp;
+        // Anti-tamper check on target response (prefer dispatched response if either main or child is dispatched)
+        const preferredResp = (form.parentFormId ? childResp : mainResp) || childResp || mainResp;
+        const activeResp = preferredResp?.isDispatched
+          ? preferredResp
+          : (mainResp?.isDispatched ? mainResp : (childResp?.isDispatched ? childResp : preferredResp));
 
         // 🔒 Dispatch prerequisite: Only dispatched chassis can be reviewed
         if (!activeResp?.isDispatched) {
@@ -8477,19 +8515,22 @@ export const bulkImportBiwExcelReviews = async (req, res) => {
       }
     }
 
-    // Execute all queued writes in deterministic order so zero updates are lost or reordered
-    if (responseBulkOps.length > 0) {
-      await Response.bulkWrite(responseBulkOps, { ordered: true });
-    }
-    if (reviewBulkOps.length > 0) {
-      await Review.bulkWrite(reviewBulkOps, { ordered: false }).catch(err => console.warn('[BIW EXCEL IMPORT] Review bulkWrite note:', err.message));
-    }
-    if (chatMessagesToInsert.length > 0) {
-      await ChatMessage.insertMany(chatMessagesToInsert, { ordered: false }).catch(err => console.warn('[BIW EXCEL IMPORT] ChatMessage insertMany note:', err.message));
-    }
+    // Execute all queued writes in parallel so each batch finishes rapidly
+    await Promise.all([
+      responseBulkOps.length > 0
+        ? Response.bulkWrite(responseBulkOps, { ordered: false })
+        : Promise.resolve(),
+      reviewBulkOps.length > 0
+        ? Review.bulkWrite(reviewBulkOps, { ordered: false }).catch(err => console.warn('[BIW EXCEL IMPORT] Review bulkWrite note:', err.message))
+        : Promise.resolve(),
+      chatMessagesToInsert.length > 0
+        ? ChatMessage.insertMany(chatMessagesToInsert, { ordered: false }).catch(err => console.warn('[BIW EXCEL IMPORT] ChatMessage insertMany note:', err.message))
+        : Promise.resolve()
+    ]);
 
     try {
-      if (typeof emitBatchImported === 'function') {
+      // Only emit real-time refresh event on the final batch so the dashboard doesn't flood DB mid-import
+      if (req.body.isFinalBatch !== false && typeof emitBatchImported === 'function') {
         emitBatchImported(mainFormId, { formId: mainFormId, batchId: req.body.batchId, count: updatedCount });
       }
     } catch (_) {}

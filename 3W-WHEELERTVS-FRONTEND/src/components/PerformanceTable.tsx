@@ -36,7 +36,24 @@ const PerformanceTable = ({
 }) => {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [performanceTableData, setPerformanceTableData] = useState<any[]>([]);
+  const [performanceTableData, setPerformanceTableData] = useState<any[]>(() => {
+    try {
+      if (typeof window !== "undefined") {
+        const fKey = formIds ? (Array.isArray(formIds) ? formIds.slice().sort().join('-') : String(formIds)) : (formId || 'all');
+        const startD = startDate ? (startDate.includes('T') ? startDate.split('T')[0] : startDate) : '';
+        const endD = endDate ? (endDate.includes('T') ? endDate.split('T')[0] : endDate) : '';
+        const cKey = `perf_v9_${fKey}_${startD}_${endD}_1_10`;
+        const cached = sessionStorage.getItem(cKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          const list = parsed.data || [];
+          if (Array.isArray(list) && list.length > 0) return list;
+          if (list && Array.isArray(list.data) && list.data.length > 0) return list.data;
+        }
+      }
+    } catch (_) { }
+    return [];
+  });
   const [performanceTableLoading, setPerformanceTableLoading] = useState(false);
   const [showPerformanceGuide, setShowPerformanceGuide] = useState(false);
   const [selectedInspectorForDetails, setSelectedInspectorForDetails] = useState<any | null>(null);
@@ -55,7 +72,7 @@ const PerformanceTable = ({
         if (f._id) map[String(f._id)] = f.title;
       });
       setInternalFormTitles(map);
-    }).catch(() => {});
+    }).catch(() => { });
     return () => { active = false; };
   }, []);
 
@@ -151,7 +168,7 @@ const PerformanceTable = ({
         subDetail = `Acc: ${fBiwAcc} | Rej: ${fBiwRej} | Rew: ${fBiwRew}`;
       } else if (metric === "BIW Review Pending" || metric === "BIWPending") {
         const fEligible = fDispatched;
-        cnt = Math.max(0, fEligible - fBiwRev);
+        cnt = f.biwReviewPending !== undefined ? f.biwReviewPending : (f.reviewPending !== undefined ? f.reviewPending : Math.max(0, fEligible - fBiwRev));
         subDetail = `Dispatched: ${fDispatched} | BIW Reviewed: ${fBiwRev}`;
       } else if (metric === "BIW Accepted" || metric === "BIWAccepted") {
         cnt = fBiwAcc;
@@ -167,7 +184,7 @@ const PerformanceTable = ({
         subDetail = `Acc: ${fTvsAcc} | Rej: ${fTvsRej} | Rew: ${fTvsRew}`;
       } else if (metric === "TVS Review Pending" || metric === "TVSPending") {
         const fEligible = fDispatched;
-        cnt = Math.max(0, fEligible - fTvsRev);
+        cnt = f.tvsReviewPending !== undefined ? f.tvsReviewPending : (f.tvsPending !== undefined ? f.tvsPending : Math.max(0, fEligible - fTvsRev));
         subDetail = `Dispatched: ${fDispatched} | TVS Reviewed: ${fTvsRev}`;
       } else if (metric === "TVS Accepted" || metric === "TVSAccepted") {
         cnt = fTvsAcc;
@@ -245,11 +262,11 @@ const PerformanceTable = ({
     const sourceBreakdowns = (timeBreakdown && timeBreakdown.length > 0)
       ? timeBreakdown
       : [
-          { bucketKey: '0_30', label: 'Last 30 Days (0 - 30d)', totalSubmitted: 0 },
-          { bucketKey: '31_60', label: '31 - 60 Days Ago', totalSubmitted: 0 },
-          { bucketKey: '61_90', label: '61 - 90 Days Ago', totalSubmitted: 0 },
-          { bucketKey: '91_plus', label: 'Older (90+ Days)', totalSubmitted: 0 },
-        ];
+        { bucketKey: '0_30', label: 'Last 30 Days (0 - 30d)', totalSubmitted: 0 },
+        { bucketKey: '31_60', label: '31 - 60 Days Ago', totalSubmitted: 0 },
+        { bucketKey: '61_90', label: '61 - 90 Days Ago', totalSubmitted: 0 },
+        { bucketKey: '91_plus', label: 'Older (90+ Days)', totalSubmitted: 0 },
+      ];
 
     sourceBreakdowns.forEach((tb: any) => {
       const dates = getBucketDates(tb.bucketKey);
@@ -993,12 +1010,12 @@ const PerformanceTable = ({
   const [showReviewerSection, setShowReviewerSection] = useState(false);
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
 
-  // Group by Plant / Tenant states (Excel Pivot style)
+  // Group by Plant / Tenant states (Excel Pivot style) - Default to collapsed tenant-wise
   const [viewMode, setViewMode] = useState<"grouped" | "flat" | "cross_tenant">("grouped");
-  const [collapsedTenants, setCollapsedTenants] = useState<Set<string>>(new Set());
+  const [expandedTenants, setExpandedTenants] = useState<Set<string>>(new Set());
 
   const toggleTenantCollapse = useCallback((tName: string) => {
-    setCollapsedTenants((prev) => {
+    setExpandedTenants((prev) => {
       const next = new Set(prev);
       if (next.has(tName)) {
         next.delete(tName);
@@ -1009,16 +1026,16 @@ const PerformanceTable = ({
     });
   }, []);
 
-  const collapseAllTenants = useCallback((groups: any[]) => {
+  const collapseAllTenants = useCallback(() => {
+    setExpandedTenants(new Set());
+  }, []);
+
+  const expandAllTenants = useCallback((groups: any[]) => {
     const all = new Set<string>();
     groups.forEach((g) => {
       if (g.tenantName) all.add(g.tenantName);
     });
-    setCollapsedTenants(all);
-  }, []);
-
-  const expandAllTenants = useCallback(() => {
-    setCollapsedTenants(new Set());
+    setExpandedTenants(all);
   }, []);
 
   // Pagination states
@@ -1061,9 +1078,9 @@ const PerformanceTable = ({
               setPerfInspectorSummary(parsed.inspectorSummary || []);
               setActiveUserNames(new Set(parsed.activeUserNames || []));
               setPerformanceTableLoading(false);
-              // Always revalidate in background if cache is older than 3s so updates appear time-to-time
-              if (cacheAge > 3000) {
-                loadPerformanceData(true, true);
+              // Always revalidate in background if cache is older than 30s so updates appear time-to-time
+              if (cacheAge > 30000) {
+                loadPerformanceData(false, true);
               }
               return;
             }
@@ -1213,17 +1230,14 @@ const PerformanceTable = ({
     // 1b. Instant sync on tab focus / visibility / cross-tab analytics_data_updated
     const handleVisibilityOrFocus = () => {
       if (typeof document === "undefined" || !document.hidden) {
-        try {
-          sessionStorage.removeItem(getCacheKey());
-        } catch (_) {}
-        loadPerformanceData(true, true);
+        loadPerformanceData(false, true);
       }
     };
     const handleStorageUpdate = (e: StorageEvent) => {
       if (e.key === "analytics_data_updated") {
         try {
           sessionStorage.removeItem(getCacheKey());
-        } catch (_) {}
+        } catch (_) { }
         loadPerformanceData(true, true);
       }
     };
@@ -1929,10 +1943,12 @@ const PerformanceTable = ({
           existingF.dispatched = (existingF.dispatched || 0) + (f.dispatched || 0);
           existingF.dispatchPending = (existingF.dispatchPending || 0) + (f.dispatchPending || 0);
           existingF.biwTotalReviewed = (existingF.biwTotalReviewed || 0) + (f.biwTotalReviewed || 0);
+          existingF.biwReviewPending = (existingF.biwReviewPending || 0) + (f.biwReviewPending !== undefined ? f.biwReviewPending : (f.reviewPending || 0));
           existingF.biwAccepted = (existingF.biwAccepted || 0) + (f.biwAccepted || 0);
           existingF.biwRejected = (existingF.biwRejected || 0) + (f.biwRejected || 0);
           existingF.biwReworked = (existingF.biwReworked || 0) + (f.biwReworked || 0);
           existingF.tvsTotalReviewed = (existingF.tvsTotalReviewed || 0) + (f.tvsTotalReviewed || 0);
+          existingF.tvsReviewPending = (existingF.tvsReviewPending || 0) + (f.tvsReviewPending !== undefined ? f.tvsReviewPending : (f.tvsPending || 0));
           existingF.tvsAccepted = (existingF.tvsAccepted || 0) + (f.tvsAccepted || 0);
           existingF.tvsRejected = (existingF.tvsRejected || 0) + (f.tvsRejected || 0);
           existingF.tvsReworked = (existingF.tvsReworked || 0) + (f.tvsReworked || 0);
@@ -2006,12 +2022,12 @@ const PerformanceTable = ({
     });
 
     tenantGroupsMap.forEach((g) => {
-      // Reconcile plant-level pending values using form breakdowns to prevent cross-form over-cancellation
+      // Reconcile plant-level pending values using form breakdowns and inspector totals
+      g.totals.tvsPending = g.rows.reduce(
+        (sum: number, r: any) => sum + (r.tvsReviewPending !== undefined ? r.tvsReviewPending : Math.max(0, (r.dispatched || 0) - (r.tvsTotalReviewed || 0))),
+        0
+      );
       if (g.formBreakdown && g.formBreakdown.length > 0) {
-        g.totals.tvsPending = g.formBreakdown.reduce(
-          (sum: number, f: any) => sum + Math.max(0, (f.dispatched || 0) - (f.tvsTotalReviewed || 0)),
-          0
-        );
         g.totals.reviewPending = g.formBreakdown.reduce(
           (sum: number, f: any) => sum + Math.max(0, (f.dispatched || 0) - (f.biwTotalReviewed || 0)),
           0
@@ -2051,10 +2067,12 @@ const PerformanceTable = ({
           existingF.dispatched = (existingF.dispatched || 0) + (f.dispatched || 0);
           existingF.dispatchPending = (existingF.dispatchPending || 0) + (f.dispatchPending || 0);
           existingF.biwTotalReviewed = (existingF.biwTotalReviewed || 0) + (f.biwTotalReviewed || 0);
+          existingF.biwReviewPending = (existingF.biwReviewPending || 0) + (f.biwReviewPending !== undefined ? f.biwReviewPending : (f.reviewPending || 0));
           existingF.biwAccepted = (existingF.biwAccepted || 0) + (f.biwAccepted || 0);
           existingF.biwRejected = (existingF.biwRejected || 0) + (f.biwRejected || 0);
           existingF.biwReworked = (existingF.biwReworked || 0) + (f.biwReworked || 0);
           existingF.tvsTotalReviewed = (existingF.tvsTotalReviewed || 0) + (f.tvsTotalReviewed || 0);
+          existingF.tvsReviewPending = (existingF.tvsReviewPending || 0) + (f.tvsReviewPending !== undefined ? f.tvsReviewPending : (f.tvsPending || 0));
           existingF.tvsAccepted = (existingF.tvsAccepted || 0) + (f.tvsAccepted || 0);
           existingF.tvsRejected = (existingF.tvsRejected || 0) + (f.tvsRejected || 0);
           existingF.tvsReworked = (existingF.tvsReworked || 0) + (f.tvsReworked || 0);
@@ -2072,8 +2090,8 @@ const PerformanceTable = ({
         (sum, f) => sum + Math.max(0, (f.dispatched || 0) - (f.biwTotalReviewed || 0)),
         0
       );
-      totalTvsReviewPending = allFormsBreakdown.reduce(
-        (sum, f) => sum + Math.max(0, (f.dispatched || 0) - (f.tvsTotalReviewed || 0)),
+      totalTvsReviewPending = filteredData.reduce(
+        (sum, r) => sum + (r.tvsReviewPending ?? Math.max(0, (r.dispatched || 0) - (r.tvsTotalReviewed || 0))),
         0
       );
     }
@@ -2215,7 +2233,7 @@ const PerformanceTable = ({
     );
   }
 
-  if (performanceTableLoading) {
+  if (performanceTableLoading && performanceTableData.length === 0) {
     return (
       <div className="mt-12 text-center py-8">
         <div className="flex flex-col items-center gap-4">
@@ -2290,30 +2308,32 @@ const PerformanceTable = ({
             </button>
           </div>
 
-          {viewMode === "grouped" && (
+          {(viewMode === "grouped" || viewMode === "cross_tenant") && (
             <button
               type="button"
               onClick={() => {
-                if (collapsedTenants.size === 0) {
-                  collapseAllTenants(tenantGroups);
+                const allExpanded = tenantGroups.length > 0 && tenantGroups.every((g) => expandedTenants.has(g.tenantName));
+                if (allExpanded) {
+                  collapseAllTenants();
                 } else {
-                  expandAllTenants();
+                  expandAllTenants(tenantGroups);
                 }
               }}
               className="px-3 py-2 text-xs font-bold text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-2xl border border-gray-200 dark:border-gray-700 transition-colors shadow-sm cursor-pointer whitespace-nowrap"
             >
-              {collapsedTenants.size === 0 ? "[-] Collapse All" : "[+] Expand All"}
+              {tenantGroups.length > 0 && tenantGroups.every((g) => expandedTenants.has(g.tenantName))
+                ? "[-] Collapse All"
+                : "[+] Expand All"}
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setShowReviewerSection((prev) => !prev)}
-            className={`px-3 py-2 text-xs font-bold rounded-2xl border transition-colors shadow-sm cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
-              showReviewerSection
-                ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
-                : "bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700"
-            }`}
+            className={`px-3 py-2 text-xs font-bold rounded-2xl border transition-colors shadow-sm cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${showReviewerSection
+              ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+              : "bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700"
+              }`}
             title={showReviewerSection ? "Hide Reviewed Section columns" : "Show Reviewed Section columns"}
           >
             {showReviewerSection ? (
@@ -2334,7 +2354,7 @@ const PerformanceTable = ({
             onClick={() => {
               try {
                 sessionStorage.removeItem(getCacheKey());
-              } catch (_) {}
+              } catch (_) { }
               loadPerformanceData(true, false);
             }}
             disabled={performanceTableLoading}
@@ -2774,7 +2794,7 @@ const PerformanceTable = ({
                 )}
                 {(viewMode === "grouped" || viewMode === "cross_tenant") ? (
                   tenantGroups.map((group) => {
-                    const isCollapsed = collapsedTenants.has(group.tenantName);
+                    const isCollapsed = !expandedTenants.has(group.tenantName);
                     return (
                       <React.Fragment key={`group-wrapper-${group.tenantName}`}>
                         <tr
@@ -3104,7 +3124,7 @@ const PerformanceTable = ({
                                       key={status}
                                       className={`px-2 py-1.5 font-bold text-center tabular-nums transition-opacity cursor-help hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 ${isZero ? "opacity-20 text-gray-400" : colorClass}`}
                                       onMouseEnter={(e) => handleCellHover(e, status, row)}
-                                onClick={(e) => handleCellClick(e, status, row)}
+                                      onClick={(e) => handleCellClick(e, status, row)}
                                       onMouseLeave={() => setReviewTooltip(null)}
                                     >
                                       {count}
@@ -3121,7 +3141,7 @@ const PerformanceTable = ({
                                   <td
                                     className={`px-2 py-1.5 font-bold text-center tabular-nums transition-opacity cursor-help hover:bg-violet-50/60 dark:hover:bg-violet-950/30 ${isZero ? "opacity-20 text-gray-400" : "text-violet-600 dark:text-violet-400"}`}
                                     onMouseEnter={(e) => handleCellHover(e, "Dispatch Pending", row)}
-                                onClick={(e) => handleCellClick(e, "Dispatch Pending", row)}
+                                    onClick={(e) => handleCellClick(e, "Dispatch Pending", row)}
                                     onMouseLeave={() => setReviewTooltip(null)}
                                   >
                                     {dispatchPending}
@@ -3136,7 +3156,7 @@ const PerformanceTable = ({
                                     <td
                                       className={`px-2 py-1.5 font-bold text-center tabular-nums transition-opacity cursor-help hover:bg-blue-50/60 dark:hover:bg-blue-950/30 ${isZero ? "opacity-20 text-gray-400" : "text-blue-600 dark:text-blue-400"}`}
                                       onMouseEnter={(e) => handleCellHover(e, "Dispatched", row)}
-                                onClick={(e) => handleCellClick(e, "Dispatched", row)}
+                                      onClick={(e) => handleCellClick(e, "Dispatched", row)}
                                       onMouseLeave={() => setReviewTooltip(null)}
                                     >
                                       {count}
@@ -3253,7 +3273,7 @@ const PerformanceTable = ({
                                     <td
                                       className="px-2 py-1.5 font-bold text-center tabular-nums border-l border-emerald-100 dark:border-emerald-900/30 bg-emerald-50/25 dark:bg-emerald-950/10 text-emerald-900 dark:text-emerald-200 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
                                       onMouseEnter={(e) => handleReviewCellHover(e, "Reviewed", row)}
-                                onClick={(e) => handleCellClick(e, "Reviewed", row)}
+                                      onClick={(e) => handleCellClick(e, "Reviewed", row)}
                                       onMouseLeave={() => setReviewTooltip(null)}
                                     >
                                       {rowRev}
@@ -3261,7 +3281,7 @@ const PerformanceTable = ({
                                     <td
                                       className="px-2 py-1.5 font-bold text-center tabular-nums bg-emerald-50/25 dark:bg-emerald-950/10 text-amber-600 dark:text-amber-400 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
                                       onMouseEnter={(e) => handleReviewCellHover(e, "Pending", row)}
-                                onClick={(e) => handleCellClick(e, "Pending", row)}
+                                      onClick={(e) => handleCellClick(e, "Pending", row)}
                                       onMouseLeave={() => setReviewTooltip(null)}
                                     >
                                       {rowPend}
@@ -3269,7 +3289,7 @@ const PerformanceTable = ({
                                     <td
                                       className="px-2 py-1.5 font-extrabold text-center text-emerald-600 dark:text-emerald-400 tabular-nums bg-emerald-50/25 dark:bg-emerald-950/10 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
                                       onMouseEnter={(e) => handleReviewCellHover(e, "Accepted", row)}
-                                onClick={(e) => handleCellClick(e, "AcceptedReviewer", row)}
+                                      onClick={(e) => handleCellClick(e, "AcceptedReviewer", row)}
                                       onMouseLeave={() => setReviewTooltip(null)}
                                     >
                                       {rowAcc}
@@ -3277,7 +3297,7 @@ const PerformanceTable = ({
                                     <td
                                       className="px-2 py-1.5 font-extrabold text-center text-rose-600 dark:text-rose-400 tabular-nums bg-emerald-50/25 dark:bg-emerald-950/10 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
                                       onMouseEnter={(e) => handleReviewCellHover(e, "Rejected", row)}
-                                onClick={(e) => handleCellClick(e, "RejectedReviewer", row)}
+                                      onClick={(e) => handleCellClick(e, "RejectedReviewer", row)}
                                       onMouseLeave={() => setReviewTooltip(null)}
                                     >
                                       {rowRej}
@@ -3285,7 +3305,7 @@ const PerformanceTable = ({
                                     <td
                                       className="px-2 py-1.5 font-extrabold text-center text-amber-600 dark:text-amber-400 tabular-nums border-r border-emerald-100 dark:border-emerald-900/30 bg-emerald-50/25 dark:bg-emerald-950/10 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
                                       onMouseEnter={(e) => handleReviewCellHover(e, "Rework", row)}
-                                onClick={(e) => handleCellClick(e, "ReworkReviewer", row)}
+                                      onClick={(e) => handleCellClick(e, "ReworkReviewer", row)}
                                       onMouseLeave={() => setReviewTooltip(null)}
                                     >
                                       {rowRew}
@@ -3461,437 +3481,437 @@ const PerformanceTable = ({
                     );
                   })
                 ) : (
-                paginatedPerformance.map((row, idx) => (
-                  <React.Fragment key={row.name || idx}>
-                    <tr className="hover:bg-gray-50 dark:hover:bg-gray-700/30 transition-colors cursor-pointer" onClick={() => toggleRowExpansion(row.name)}>
-                      {isSuperAdmin && (
-                        <td className="px-2 py-1.5 font-medium text-gray-900 dark:text-white whitespace-nowrap">
-                          {row.tenantName}
-                        </td>
-                      )}
-                      <td className="px-2 py-1.5 font-medium text-gray-900 dark:text-white whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <span className="font-semibold text-gray-800 dark:text-gray-200">{row.name}</span>
-                          {!isSuperAdmin && row.tenantName && row.tenantName !== "Unknown Tenant" && (
-                            <span className="text-xs font-normal text-gray-500 dark:text-gray-400">
-                              ({row.tenantName})
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedInspectorForDetails(row);
-                              setShowInspectorDetailModal(true);
-                            }}
-                            className="inline-flex items-center justify-center p-0.5 rounded-full text-purple-600 hover:text-purple-800 hover:bg-purple-100 dark:text-purple-400 dark:hover:bg-purple-900/40 transition-colors cursor-pointer"
-                            title={`View Form-Wise Breakdown for ${row.name} (Own vs Assigned Forms)`}
-                          >
-                            <Info className="w-3.5 h-3.5" />
-                          </button>
-                          {(row.ownFormsCount !== undefined || row.assignedFormsCount !== undefined) && (
-                            <div className="flex items-center gap-1 ml-1">
-                              {(row.ownFormsCount ?? 0) > 0 && (
-                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200/60" title={`${row.ownFormsCount} Own Plant Form(s)`}>
-                                  🏠 {row.ownFormsCount}
-                                </span>
-                              )}
-                              {(row.assignedFormsCount ?? 0) > 0 && (
-                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border border-purple-200/60" title={`${row.assignedFormsCount} Cross-Tenant / Assigned Form(s)`}>
-                                  🔄 {row.assignedFormsCount}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                      {performanceStatuses
-                        .filter((status) => status !== "Dispatched")
-                        .map((status) => {
-                          let count = 0;
-                          if (status === "Accepted") {
-                            const dOk = (row.directOk !== undefined ? row.directOk : inspectorStatusMap[row.name]?.["Direct Ok"]) || 0;
-                            const rComp = (row.reworkQcCompleted !== undefined ? row.reworkQcCompleted : (inspectorStatusMap[row.name]?.["Rework QC Completed"] || inspectorStatusMap[row.name]?.["Rework Accepted"])) || 0;
-                            const acc = inspectorStatusMap[row.name]?.["Accepted"] || 0;
-                            count = dOk + rComp + acc;
-                          } else {
-                            const statusKeyMap: Record<string, string> = {
-                              "Rework QC Pending": "reworkQcPending",
-                              "Rejected": "rejected",
-                            };
-                            const key = statusKeyMap[status];
-                            count =
-                              (key && row[key] !== undefined ? row[key] : undefined) ??
-                              (inspectorStatusMap[row.name]?.[status] !== undefined
-                                ? inspectorStatusMap[row.name][status]
-                                : 0);
-                          }
-                          const isZero = count === 0;
-                          const colorClass =
-                            status === "Accepted" || status === "Direct Ok" || status === "Rework Accepted"
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : status.startsWith("Rework")
-                                ? "text-amber-600 dark:text-amber-400"
-                                : status === "Rejected"
-                                  ? "text-rose-600 dark:text-rose-400"
-                                  : "text-blue-600 dark:text-blue-400";
-                          return (
-                            <td
-                              key={status}
-                              className={`px-2 py-1.5 font-bold text-center tabular-nums transition-opacity cursor-help hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 ${isZero ? "opacity-20 text-gray-400" : colorClass}`}
-                              onMouseEnter={(e) => handleCellHover(e, status, row)}
-                                onClick={(e) => handleCellClick(e, status, row)}
-                              onMouseLeave={() => setReviewTooltip(null)}
-                            >
-                              {count}
-                            </td>
-                          );
-                        })}
-                      {(() => {
-                        const directOk = (row.directOk !== undefined ? row.directOk : (inspectorStatusMap[row.name]?.["Direct Ok"] || 0)) + (inspectorStatusMap[row.name]?.["Accepted"] || 0);
-                        const reworkQCCompleted = (row.reworkQcCompleted !== undefined ? row.reworkQcCompleted : (inspectorStatusMap[row.name]?.["Rework QC Completed"] || inspectorStatusMap[row.name]?.["Rework Accepted"] || 0));
-                        const dispatched = row.dispatched ?? inspectorStatusMap[row.name]?.["Dispatched"] ?? 0;
-                        const dispatchPending = row.dispatchPending !== undefined ? row.dispatchPending : Math.max(0, directOk + reworkQCCompleted - dispatched);
-                        const isZero = dispatchPending === 0;
-                        return (
-                          <td
-                            className={`px-2 py-1.5 font-bold text-center tabular-nums transition-opacity cursor-help hover:bg-violet-50/60 dark:hover:bg-violet-950/30 ${isZero ? "opacity-20 text-gray-400" : "text-violet-600 dark:text-violet-400"}`}
-                            onMouseEnter={(e) => handleCellHover(e, "Dispatch Pending", row)}
-                                onClick={(e) => handleCellClick(e, "Dispatch Pending", row)}
-                            onMouseLeave={() => setReviewTooltip(null)}
-                          >
-                            {dispatchPending}
+                  paginatedPerformance.map((row, idx) => (
+                    <React.Fragment key={row.name || idx}>
+                      <tr className="hover:bg-gray-50 dark:hover:bg-gray-700/30 transition-colors cursor-pointer" onClick={() => toggleRowExpansion(row.name)}>
+                        {isSuperAdmin && (
+                          <td className="px-2 py-1.5 font-medium text-gray-900 dark:text-white whitespace-nowrap">
+                            {row.tenantName}
                           </td>
-                        );
-                      })()}
-                      {performanceStatuses.includes("Dispatched") &&
-                        (() => {
-                          const count = row.dispatched ?? inspectorStatusMap[row.name]?.["Dispatched"] ?? 0;
-                          const isZero = count === 0;
+                        )}
+                        <td className="px-2 py-1.5 font-medium text-gray-900 dark:text-white whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="font-semibold text-gray-800 dark:text-gray-200">{row.name}</span>
+                            {!isSuperAdmin && row.tenantName && row.tenantName !== "Unknown Tenant" && (
+                              <span className="text-xs font-normal text-gray-500 dark:text-gray-400">
+                                ({row.tenantName})
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedInspectorForDetails(row);
+                                setShowInspectorDetailModal(true);
+                              }}
+                              className="inline-flex items-center justify-center p-0.5 rounded-full text-purple-600 hover:text-purple-800 hover:bg-purple-100 dark:text-purple-400 dark:hover:bg-purple-900/40 transition-colors cursor-pointer"
+                              title={`View Form-Wise Breakdown for ${row.name} (Own vs Assigned Forms)`}
+                            >
+                              <Info className="w-3.5 h-3.5" />
+                            </button>
+                            {(row.ownFormsCount !== undefined || row.assignedFormsCount !== undefined) && (
+                              <div className="flex items-center gap-1 ml-1">
+                                {(row.ownFormsCount ?? 0) > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200/60" title={`${row.ownFormsCount} Own Plant Form(s)`}>
+                                    🏠 {row.ownFormsCount}
+                                  </span>
+                                )}
+                                {(row.assignedFormsCount ?? 0) > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border border-purple-200/60" title={`${row.assignedFormsCount} Cross-Tenant / Assigned Form(s)`}>
+                                    🔄 {row.assignedFormsCount}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                        {performanceStatuses
+                          .filter((status) => status !== "Dispatched")
+                          .map((status) => {
+                            let count = 0;
+                            if (status === "Accepted") {
+                              const dOk = (row.directOk !== undefined ? row.directOk : inspectorStatusMap[row.name]?.["Direct Ok"]) || 0;
+                              const rComp = (row.reworkQcCompleted !== undefined ? row.reworkQcCompleted : (inspectorStatusMap[row.name]?.["Rework QC Completed"] || inspectorStatusMap[row.name]?.["Rework Accepted"])) || 0;
+                              const acc = inspectorStatusMap[row.name]?.["Accepted"] || 0;
+                              count = dOk + rComp + acc;
+                            } else {
+                              const statusKeyMap: Record<string, string> = {
+                                "Rework QC Pending": "reworkQcPending",
+                                "Rejected": "rejected",
+                              };
+                              const key = statusKeyMap[status];
+                              count =
+                                (key && row[key] !== undefined ? row[key] : undefined) ??
+                                (inspectorStatusMap[row.name]?.[status] !== undefined
+                                  ? inspectorStatusMap[row.name][status]
+                                  : 0);
+                            }
+                            const isZero = count === 0;
+                            const colorClass =
+                              status === "Accepted" || status === "Direct Ok" || status === "Rework Accepted"
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : status.startsWith("Rework")
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : status === "Rejected"
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : "text-blue-600 dark:text-blue-400";
+                            return (
+                              <td
+                                key={status}
+                                className={`px-2 py-1.5 font-bold text-center tabular-nums transition-opacity cursor-help hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 ${isZero ? "opacity-20 text-gray-400" : colorClass}`}
+                                onMouseEnter={(e) => handleCellHover(e, status, row)}
+                                onClick={(e) => handleCellClick(e, status, row)}
+                                onMouseLeave={() => setReviewTooltip(null)}
+                              >
+                                {count}
+                              </td>
+                            );
+                          })}
+                        {(() => {
+                          const directOk = (row.directOk !== undefined ? row.directOk : (inspectorStatusMap[row.name]?.["Direct Ok"] || 0)) + (inspectorStatusMap[row.name]?.["Accepted"] || 0);
+                          const reworkQCCompleted = (row.reworkQcCompleted !== undefined ? row.reworkQcCompleted : (inspectorStatusMap[row.name]?.["Rework QC Completed"] || inspectorStatusMap[row.name]?.["Rework Accepted"] || 0));
+                          const dispatched = row.dispatched ?? inspectorStatusMap[row.name]?.["Dispatched"] ?? 0;
+                          const dispatchPending = row.dispatchPending !== undefined ? row.dispatchPending : Math.max(0, directOk + reworkQCCompleted - dispatched);
+                          const isZero = dispatchPending === 0;
                           return (
                             <td
-                              className={`px-2 py-1.5 font-bold text-center tabular-nums transition-opacity cursor-help hover:bg-blue-50/60 dark:hover:bg-blue-950/30 ${isZero ? "opacity-20 text-gray-400" : "text-blue-600 dark:text-blue-400"}`}
-                              onMouseEnter={(e) => handleCellHover(e, "Dispatched", row)}
-                                onClick={(e) => handleCellClick(e, "Dispatched", row)}
+                              className={`px-2 py-1.5 font-bold text-center tabular-nums transition-opacity cursor-help hover:bg-violet-50/60 dark:hover:bg-violet-950/30 ${isZero ? "opacity-20 text-gray-400" : "text-violet-600 dark:text-violet-400"}`}
+                              onMouseEnter={(e) => handleCellHover(e, "Dispatch Pending", row)}
+                              onClick={(e) => handleCellClick(e, "Dispatch Pending", row)}
                               onMouseLeave={() => setReviewTooltip(null)}
                             >
-                              {count}
+                              {dispatchPending}
                             </td>
                           );
                         })()}
-                      <td
-                        className="px-2 py-1.5 font-bold text-center tabular-nums border-r border-gray-100 dark:border-gray-700 cursor-help hover:bg-gray-100/60 dark:hover:bg-gray-800/60"
-                        onMouseEnter={(e) => handleCellHover(e, "Total Submitted", row)}
-                                onClick={(e) => handleCellClick(e, "Total Submitted", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {getUserTotalSubmitted(row.name, row.totalSubmitted)}
-                      </td>
-                      {/* BIW Review Data Cells with distinct shading */}
-                      <td
-                        className="px-2 py-1.5 font-bold text-center tabular-nums border-l border-purple-100 dark:border-purple-900/30 bg-purple-50/25 dark:bg-purple-950/10 text-purple-900 dark:text-purple-200 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40"
-                        onMouseEnter={(e) => handleCellHover(e, "BIW Total Reviewed", row)}
-                                onClick={(e) => handleCellClick(e, "BIW Total Reviewed", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {row.totalReviewed ?? row.biwTotalReviewed ?? 0}
-                      </td>
-                      <td
-                        className={`px-2 py-1.5 font-bold text-center tabular-nums bg-purple-50/25 dark:bg-purple-950/10 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40 ${(() => {
-                          const dispatched = row.dispatched ?? inspectorStatusMap[row.name]?.["Dispatched"] ?? 0;
-                          const pending = Math.max(0, dispatched - (row.totalReviewed || row.biwTotalReviewed || 0));
-                          return pending === 0 ? "opacity-20 text-gray-400" : "text-amber-600 dark:text-amber-400";
-                        })()}`}
-                        onMouseEnter={(e) => handleCellHover(e, "BIW Review Pending", row)}
-                                onClick={(e) => handleCellClick(e, "BIW Review Pending", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {Math.max(
-                          0,
-                          (row.dispatched ?? inspectorStatusMap[row.name]?.["Dispatched"] ?? 0) -
-                          (row.totalReviewed || row.biwTotalReviewed || 0),
-                        )}
-                      </td>
-                      <td
-                        className="px-2 py-1.5 font-extrabold text-center text-green-600 dark:text-green-400 tabular-nums bg-purple-50/25 dark:bg-purple-950/10 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40"
-                        onMouseEnter={(e) => handleCellHover(e, "BIW Accepted", row)}
-                                onClick={(e) => handleCellClick(e, "BIW Accepted", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {row.biwAccepted ?? row.accepted ?? 0}
-                      </td>
-                      <td
-                        className="px-2 py-1.5 font-extrabold text-center text-red-600 dark:text-red-400 tabular-nums bg-purple-50/25 dark:bg-purple-950/10 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40"
-                        onMouseEnter={(e) => handleCellHover(e, "BIW Rejected", row)}
-                                onClick={(e) => handleCellClick(e, "BIW Rejected", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {row.biwRejected ?? row.rejectedReview ?? row.rejected ?? 0}
-                      </td>
-                      <td
-                        className="px-2 py-1.5 font-extrabold text-center text-orange-600 dark:text-orange-400 tabular-nums border-r border-purple-100 dark:border-purple-900/30 bg-purple-50/25 dark:bg-purple-950/10 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40"
-                        onMouseEnter={(e) => handleCellHover(e, "BIW Reworked", row)}
-                                onClick={(e) => handleCellClick(e, "BIW Reworked", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {row.biwReworked ?? row.reworked ?? row.rework ?? 0}
-                      </td>
-                      {/* TVS Review Data Cells with distinct shading */}
-                      <td
-                        className="px-2 py-1.5 font-bold text-center tabular-nums border-l border-blue-100 dark:border-blue-900/30 bg-blue-50/25 dark:bg-blue-950/10 text-blue-900 dark:text-blue-200 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
-                        onMouseEnter={(e) => handleCellHover(e, "TVS Total Reviewed", row)}
-                                onClick={(e) => handleCellClick(e, "TVS Total Reviewed", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {row.tvsTotalReviewed ?? 0}
-                      </td>
-                      <td
-                        className="px-2 py-1.5 font-bold text-center tabular-nums bg-blue-50/25 dark:bg-blue-950/10 text-amber-600 dark:text-amber-400 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
-                        onMouseEnter={(e) => handleCellHover(e, "TVS Review Pending", row)}
-                                onClick={(e) => handleCellClick(e, "TVS Review Pending", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {row.tvsReviewPending ?? Math.max(0, (row.dispatched || 0) - (row.tvsTotalReviewed || 0))}
-                      </td>
-                      <td
-                        className="px-2 py-1.5 font-extrabold text-center text-emerald-600 dark:text-emerald-400 tabular-nums bg-blue-50/25 dark:bg-blue-950/10 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
-                        onMouseEnter={(e) => handleCellHover(e, "TVS Accepted", row)}
-                                onClick={(e) => handleCellClick(e, "TVS Accepted", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {row.tvsAccepted ?? 0}
-                      </td>
-                      <td
-                        className="px-2 py-1.5 font-extrabold text-center text-rose-600 dark:text-rose-400 tabular-nums bg-blue-50/25 dark:bg-blue-950/10 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
-                        onMouseEnter={(e) => handleCellHover(e, "TVS Rejected", row)}
-                                onClick={(e) => handleCellClick(e, "TVS Rejected", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {row.tvsRejected ?? 0}
-                      </td>
-                      <td
-                        className="px-2 py-1.5 font-extrabold text-center text-amber-600 dark:text-amber-400 tabular-nums border-r border-blue-100 dark:border-blue-900/30 bg-blue-50/25 dark:bg-blue-950/10 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
-                        onMouseEnter={(e) => handleCellHover(e, "TVS Rework", row)}
-                                onClick={(e) => handleCellClick(e, "TVS Rework", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {row.tvsReworked ?? 0}
-                      </td>
-                      {/* Reviewed Section Data Cells */}
-                      {showReviewerSection && (() => {
-                        const rowRev = (row.biwTotalReviewed || row.totalReviewed || 0) + (row.tvsTotalReviewed || 0);
-                        const rowPend = Math.max(0, (row.totalSubmitted || 0) - rowRev);
-                        const rowAcc = (row.biwAccepted ?? row.accepted ?? 0) + (row.tvsAccepted || 0);
-                        const rowRej = (row.biwRejected ?? row.rejectedReview ?? row.rejected ?? 0) + (row.tvsRejected || 0);
-                        const rowRew = (row.biwReworked ?? row.reworked ?? row.rework ?? 0) + (row.tvsReworked || 0);
-                        return (
-                          <>
-                            <td
-                              className="px-2 py-1.5 font-bold text-center tabular-nums border-l border-emerald-100 dark:border-emerald-900/30 bg-emerald-50/25 dark:bg-emerald-950/10 text-emerald-900 dark:text-emerald-200 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
-                              onMouseEnter={(e) => handleReviewCellHover(e, "Reviewed", row)}
-                                onClick={(e) => handleCellClick(e, "Reviewed", row)}
-                              onMouseLeave={() => setReviewTooltip(null)}
-                            >
-                              {rowRev}
-                            </td>
-                            <td
-                              className="px-2 py-1.5 font-bold text-center tabular-nums bg-emerald-50/25 dark:bg-emerald-950/10 text-amber-600 dark:text-amber-400 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
-                              onMouseEnter={(e) => handleReviewCellHover(e, "Pending", row)}
-                                onClick={(e) => handleCellClick(e, "Pending", row)}
-                              onMouseLeave={() => setReviewTooltip(null)}
-                            >
-                              {rowPend}
-                            </td>
-                            <td
-                              className="px-2 py-1.5 font-extrabold text-center text-emerald-600 dark:text-emerald-400 tabular-nums bg-emerald-50/25 dark:bg-emerald-950/10 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
-                              onMouseEnter={(e) => handleReviewCellHover(e, "Accepted", row)}
-                                onClick={(e) => handleCellClick(e, "AcceptedReviewer", row)}
-                              onMouseLeave={() => setReviewTooltip(null)}
-                            >
-                              {rowAcc}
-                            </td>
-                            <td
-                              className="px-2 py-1.5 font-extrabold text-center text-rose-600 dark:text-rose-400 tabular-nums bg-emerald-50/25 dark:bg-emerald-950/10 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
-                              onMouseEnter={(e) => handleReviewCellHover(e, "Rejected", row)}
-                                onClick={(e) => handleCellClick(e, "RejectedReviewer", row)}
-                              onMouseLeave={() => setReviewTooltip(null)}
-                            >
-                              {rowRej}
-                            </td>
-                            <td
-                              className="px-2 py-1.5 font-extrabold text-center text-amber-600 dark:text-amber-400 tabular-nums border-r border-emerald-100 dark:border-emerald-900/30 bg-emerald-50/25 dark:bg-emerald-950/10 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
-                              onMouseEnter={(e) => handleReviewCellHover(e, "Rework", row)}
-                                onClick={(e) => handleCellClick(e, "ReworkReviewer", row)}
-                              onMouseLeave={() => setReviewTooltip(null)}
-                            >
-                              {rowRew}
-                            </td>
-                          </>
-                        );
-                      })()}
-                      <td
-                        className="px-2 py-1.5 text-center cursor-help transition-all duration-150 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 hover:scale-105"
-                        onMouseEnter={(e) => handleCellHover(e, "PerformanceScore", row)}
-                                onClick={(e) => handleCellClick(e, "PerformanceScore", row)}
-                        onMouseLeave={() => setReviewTooltip(null)}
-                      >
-                        {(row.totalReviewed || row.biwTotalReviewed || 0) === 0 ? (
-                          <span className="px-2 py-1 rounded-full text-[10px] font-bold text-gray-400 dark:text-gray-500 bg-gray-100 dark:bg-gray-800 tabular-nums">
-                            N/A
-                          </span>
-                        ) : (
-                          <span
-                            className={`px-2 py-1 rounded-full text-[10px] font-black tabular-nums ${row.performanceScore >= 80
-                              ? "bg-green-100 text-green-700"
-                              : row.performanceScore >= 50
-                                ? "bg-orange-100 text-orange-700"
-                                : "bg-red-100 text-red-700"
-                              }`}
-                          >
-                            {row.performanceScore}%
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-2 py-1.5 text-center">
-                        {(row.totalReviewed || row.biwTotalReviewed || 0) === 0 ? (
-                          <span className="px-2 py-1 rounded-full text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/30">
-                            Pending Review
-                          </span>
-                        ) : (
-                          <span
-                            className={`px-2 py-1 rounded-full text-[10px] font-black ${(() => {
-                              const score = row.performanceScore || 0;
-                              if (score < 60) return "bg-red-100 text-red-700";
-                              if (score < 70) return "bg-orange-100 text-orange-700";
-                              if (score < 80) return "bg-yellow-100 text-yellow-700";
-                              if (score < 90) return "bg-green-100 text-green-700";
-                              return "bg-emerald-100 text-emerald-700";
-                            })()}`}
-                          >
-                            {(() => {
-                              const score = row.performanceScore || 0;
-                              if (score < 60) return "Not met performer";
-                              if (score < 70) return "partially met performer";
-                              if (score < 80) return "Met expectation";
-                              if (score < 90) return "exceeded Performance";
-                              return "Exemplary performer";
-                            })()}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-2 py-1.5 text-center">
-                        <div className="flex items-center justify-center gap-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedInspectorForDetails(row);
-                              setShowInspectorDetailModal(true);
-                            }}
-                            className="px-2 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 dark:bg-purple-900/20 dark:hover:bg-purple-900/40 text-purple-700 dark:text-purple-300 text-[10px] font-bold transition-colors flex items-center gap-1 cursor-pointer"
-                            title="Inspect Form-Wise Breakdown (Own vs Assigned)"
-                          >
-                            <Layers className="w-3 h-3" />
-                            View Breakdown
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                    {expandedRows.has(row.name) && (() => {
-                      const formsMap = inspectorFormsMap[row.name] || {};
-                      const formNames = Object.keys(formsMap).sort();
-                      if (formNames.length === 0) {
-                        return (
-                          <tr className="bg-purple-50/30 dark:bg-purple-900/10">
-                            <td colSpan={30} className="px-6 py-3 text-center text-xs text-gray-500 dark:text-gray-400 italic">
-                              No individual form breakdown available for {row.name}.
-                            </td>
-                          </tr>
-                        );
-                      }
-                      return formNames.map((formName, formIdx) => {
-                        const items = formsMap[formName];
-                        const formSummary = items.reduce((acc, it) => {
-                          const sc = it.statusCounts || {};
-                          for (const status in sc) {
-                            acc.statuses[status] = (acc.statuses[status] || 0) + sc[status];
-                          }
-                          acc.totalReviewed += it.totalReviewed || 0;
-                          acc.accepted += it.accepted || 0;
-                          acc.rework += it.reworked ?? it.rework ?? 0;
-                          acc.rejected_outcome += it.rejectedReview ?? it.rejected ?? 0;
-                          return acc;
-                        }, {
-                          statuses: {} as Record<string, number>,
-                          totalReviewed: 0,
-                          accepted: 0,
-                          rework: 0,
-                          rejected_outcome: 0,
-                        });
-
-                        const v = formSummary.statuses;
-                        const directOk = (v["Direct Ok"] || 0) + (v["Accepted"] || 0);
-                        const reworkQCCompleted = (v["Rework QC Completed"] || 0) + (v["Rework Accepted"] || 0);
-                        const dispatched = v["Dispatched"] || 0;
-                        const totalSubmitted = (v["Accepted"] || 0) + (v["Direct Ok"] || 0) + (v["Rework QC Completed"] || 0) + (v["Rework Accepted"] || 0) + (v["Rework QC Pending"] || 0) + (v["Rejected"] || 0);
-
-                        const { totalReviewed, accepted, rework, rejected_outcome } = formSummary;
-                        const dispatchPending = Math.max(0, directOk + reworkQCCompleted - dispatched);
-                        const reviewPending = Math.max(0, dispatched - totalReviewed);
-                        const rowBg = formIdx % 2 === 0 ? "bg-purple-50/20 dark:bg-purple-900/10" : "bg-purple-50/40 dark:bg-purple-900/20";
-
-                        return (
-                          <tr key={`${row.name}-${formName}-${formIdx}`} className={rowBg}>
-                            {isSuperAdmin && <td className="px-2 py-1.5"></td>}
-                            <td className="px-2 py-1.5 font-medium text-purple-800 dark:text-purple-200 whitespace-nowrap pl-6 truncate">
-                              {formName}
-                            </td>
-                            {performanceStatuses.filter(s => s !== 'Dispatched').map(status => {
-                              const val = status === "Accepted"
-                                ? (v["Accepted"] || 0) + (v["Direct Ok"] || 0) + (v["Rework QC Completed"] || 0) + (v["Rework Accepted"] || 0)
-                                : (v[status] || 0);
-                              return (
-                                <td key={status} className="px-2 py-1.5 font-bold text-center tabular-nums">
-                                  {val}
-                                </td>
-                              );
-                            })}
-                            <td className="px-2 py-1.5 font-bold text-center tabular-nums">{dispatchPending}</td>
-                            {performanceStatuses.includes("Dispatched") && (
-                              <td className="px-2 py-1.5 font-bold text-center tabular-nums">
-                                {dispatched}
+                        {performanceStatuses.includes("Dispatched") &&
+                          (() => {
+                            const count = row.dispatched ?? inspectorStatusMap[row.name]?.["Dispatched"] ?? 0;
+                            const isZero = count === 0;
+                            return (
+                              <td
+                                className={`px-2 py-1.5 font-bold text-center tabular-nums transition-opacity cursor-help hover:bg-blue-50/60 dark:hover:bg-blue-950/30 ${isZero ? "opacity-20 text-gray-400" : "text-blue-600 dark:text-blue-400"}`}
+                                onMouseEnter={(e) => handleCellHover(e, "Dispatched", row)}
+                                onClick={(e) => handleCellClick(e, "Dispatched", row)}
+                                onMouseLeave={() => setReviewTooltip(null)}
+                              >
+                                {count}
                               </td>
-                            )}
-                            <td className="px-2 py-1.5 font-bold text-center tabular-nums border-r border-purple-100 dark:border-purple-900/30">{totalSubmitted}</td>
-                            <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-purple-100/40 dark:bg-purple-900/20 border-l border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-200">{totalReviewed}</td>
-                            <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-purple-100/40 dark:bg-purple-900/20 text-amber-600 dark:text-amber-400">{reviewPending}</td>
-                            <td className="px-2 py-1.5 font-extrabold text-center text-green-600 dark:text-green-400 tabular-nums bg-purple-100/40 dark:bg-purple-900/20">{accepted}</td>
-                            <td className="px-2 py-1.5 font-extrabold text-center text-red-600 dark:text-red-400 tabular-nums bg-purple-100/40 dark:bg-purple-900/20">{rejected_outcome}</td>
-                            <td className="px-2 py-1.5 font-extrabold text-center text-orange-600 dark:text-orange-400 tabular-nums border-r border-purple-200 dark:border-purple-800 bg-purple-100/40 dark:bg-purple-900/20">{rework}</td>
-                            <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-blue-100/40 dark:bg-blue-900/20 border-l border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200">—</td>
-                            <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-blue-100/40 dark:bg-blue-900/20 text-amber-600 dark:text-amber-400">—</td>
-                            <td className="px-2 py-1.5 font-extrabold text-center text-emerald-600 dark:text-emerald-400 tabular-nums bg-blue-100/40 dark:bg-blue-900/20">—</td>
-                            <td className="px-2 py-1.5 font-extrabold text-center text-rose-600 dark:text-rose-400 tabular-nums bg-blue-100/40 dark:bg-blue-900/20">—</td>
-                            <td className="px-2 py-1.5 font-extrabold text-center text-amber-600 dark:text-amber-400 tabular-nums border-r border-blue-200 dark:border-blue-800 bg-blue-100/40 dark:bg-blue-900/20">—</td>
-                            {showReviewerSection && (
-                              <>
-                                <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-emerald-100/40 dark:bg-emerald-900/20 border-l border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200">—</td>
-                                <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-emerald-100/40 dark:bg-emerald-900/20 text-amber-600 dark:text-amber-400">—</td>
-                                <td className="px-2 py-1.5 font-extrabold text-center text-emerald-600 dark:text-emerald-400 tabular-nums bg-emerald-100/40 dark:bg-emerald-900/20">—</td>
-                                <td className="px-2 py-1.5 font-extrabold text-center text-rose-600 dark:text-rose-400 tabular-nums bg-emerald-100/40 dark:bg-emerald-900/20">—</td>
-                                <td className="px-2 py-1.5 font-extrabold text-center text-amber-600 dark:text-amber-400 tabular-nums border-r border-emerald-200 dark:border-emerald-800 bg-emerald-100/40 dark:bg-emerald-900/20">—</td>
-                              </>
-                            )}
-                            <td className="px-2 py-1.5"></td>
-                            <td className="px-2 py-1.5"></td>
-                            <td className="px-2 py-1.5"></td>
-                          </tr>
-                        );
-                      });
-                    })()}
-                  </React.Fragment>
-                ))
-              )}
+                            );
+                          })()}
+                        <td
+                          className="px-2 py-1.5 font-bold text-center tabular-nums border-r border-gray-100 dark:border-gray-700 cursor-help hover:bg-gray-100/60 dark:hover:bg-gray-800/60"
+                          onMouseEnter={(e) => handleCellHover(e, "Total Submitted", row)}
+                          onClick={(e) => handleCellClick(e, "Total Submitted", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {getUserTotalSubmitted(row.name, row.totalSubmitted)}
+                        </td>
+                        {/* BIW Review Data Cells with distinct shading */}
+                        <td
+                          className="px-2 py-1.5 font-bold text-center tabular-nums border-l border-purple-100 dark:border-purple-900/30 bg-purple-50/25 dark:bg-purple-950/10 text-purple-900 dark:text-purple-200 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40"
+                          onMouseEnter={(e) => handleCellHover(e, "BIW Total Reviewed", row)}
+                          onClick={(e) => handleCellClick(e, "BIW Total Reviewed", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {row.totalReviewed ?? row.biwTotalReviewed ?? 0}
+                        </td>
+                        <td
+                          className={`px-2 py-1.5 font-bold text-center tabular-nums bg-purple-50/25 dark:bg-purple-950/10 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40 ${(() => {
+                            const dispatched = row.dispatched ?? inspectorStatusMap[row.name]?.["Dispatched"] ?? 0;
+                            const pending = Math.max(0, dispatched - (row.totalReviewed || row.biwTotalReviewed || 0));
+                            return pending === 0 ? "opacity-20 text-gray-400" : "text-amber-600 dark:text-amber-400";
+                          })()}`}
+                          onMouseEnter={(e) => handleCellHover(e, "BIW Review Pending", row)}
+                          onClick={(e) => handleCellClick(e, "BIW Review Pending", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {Math.max(
+                            0,
+                            (row.dispatched ?? inspectorStatusMap[row.name]?.["Dispatched"] ?? 0) -
+                            (row.totalReviewed || row.biwTotalReviewed || 0),
+                          )}
+                        </td>
+                        <td
+                          className="px-2 py-1.5 font-extrabold text-center text-green-600 dark:text-green-400 tabular-nums bg-purple-50/25 dark:bg-purple-950/10 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40"
+                          onMouseEnter={(e) => handleCellHover(e, "BIW Accepted", row)}
+                          onClick={(e) => handleCellClick(e, "BIW Accepted", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {row.biwAccepted ?? row.accepted ?? 0}
+                        </td>
+                        <td
+                          className="px-2 py-1.5 font-extrabold text-center text-red-600 dark:text-red-400 tabular-nums bg-purple-50/25 dark:bg-purple-950/10 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40"
+                          onMouseEnter={(e) => handleCellHover(e, "BIW Rejected", row)}
+                          onClick={(e) => handleCellClick(e, "BIW Rejected", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {row.biwRejected ?? row.rejectedReview ?? row.rejected ?? 0}
+                        </td>
+                        <td
+                          className="px-2 py-1.5 font-extrabold text-center text-orange-600 dark:text-orange-400 tabular-nums border-r border-purple-100 dark:border-purple-900/30 bg-purple-50/25 dark:bg-purple-950/10 cursor-help hover:bg-purple-100/60 dark:hover:bg-purple-900/40"
+                          onMouseEnter={(e) => handleCellHover(e, "BIW Reworked", row)}
+                          onClick={(e) => handleCellClick(e, "BIW Reworked", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {row.biwReworked ?? row.reworked ?? row.rework ?? 0}
+                        </td>
+                        {/* TVS Review Data Cells with distinct shading */}
+                        <td
+                          className="px-2 py-1.5 font-bold text-center tabular-nums border-l border-blue-100 dark:border-blue-900/30 bg-blue-50/25 dark:bg-blue-950/10 text-blue-900 dark:text-blue-200 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
+                          onMouseEnter={(e) => handleCellHover(e, "TVS Total Reviewed", row)}
+                          onClick={(e) => handleCellClick(e, "TVS Total Reviewed", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {row.tvsTotalReviewed ?? 0}
+                        </td>
+                        <td
+                          className="px-2 py-1.5 font-bold text-center tabular-nums bg-blue-50/25 dark:bg-blue-950/10 text-amber-600 dark:text-amber-400 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
+                          onMouseEnter={(e) => handleCellHover(e, "TVS Review Pending", row)}
+                          onClick={(e) => handleCellClick(e, "TVS Review Pending", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {row.tvsReviewPending ?? Math.max(0, (row.dispatched || 0) - (row.tvsTotalReviewed || 0))}
+                        </td>
+                        <td
+                          className="px-2 py-1.5 font-extrabold text-center text-emerald-600 dark:text-emerald-400 tabular-nums bg-blue-50/25 dark:bg-blue-950/10 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
+                          onMouseEnter={(e) => handleCellHover(e, "TVS Accepted", row)}
+                          onClick={(e) => handleCellClick(e, "TVS Accepted", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {row.tvsAccepted ?? 0}
+                        </td>
+                        <td
+                          className="px-2 py-1.5 font-extrabold text-center text-rose-600 dark:text-rose-400 tabular-nums bg-blue-50/25 dark:bg-blue-950/10 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
+                          onMouseEnter={(e) => handleCellHover(e, "TVS Rejected", row)}
+                          onClick={(e) => handleCellClick(e, "TVS Rejected", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {row.tvsRejected ?? 0}
+                        </td>
+                        <td
+                          className="px-2 py-1.5 font-extrabold text-center text-amber-600 dark:text-amber-400 tabular-nums border-r border-blue-100 dark:border-blue-900/30 bg-blue-50/25 dark:bg-blue-950/10 cursor-help hover:bg-blue-100/60 dark:hover:bg-blue-900/40"
+                          onMouseEnter={(e) => handleCellHover(e, "TVS Rework", row)}
+                          onClick={(e) => handleCellClick(e, "TVS Rework", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {row.tvsReworked ?? 0}
+                        </td>
+                        {/* Reviewed Section Data Cells */}
+                        {showReviewerSection && (() => {
+                          const rowRev = (row.biwTotalReviewed || row.totalReviewed || 0) + (row.tvsTotalReviewed || 0);
+                          const rowPend = Math.max(0, (row.totalSubmitted || 0) - rowRev);
+                          const rowAcc = (row.biwAccepted ?? row.accepted ?? 0) + (row.tvsAccepted || 0);
+                          const rowRej = (row.biwRejected ?? row.rejectedReview ?? row.rejected ?? 0) + (row.tvsRejected || 0);
+                          const rowRew = (row.biwReworked ?? row.reworked ?? row.rework ?? 0) + (row.tvsReworked || 0);
+                          return (
+                            <>
+                              <td
+                                className="px-2 py-1.5 font-bold text-center tabular-nums border-l border-emerald-100 dark:border-emerald-900/30 bg-emerald-50/25 dark:bg-emerald-950/10 text-emerald-900 dark:text-emerald-200 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
+                                onMouseEnter={(e) => handleReviewCellHover(e, "Reviewed", row)}
+                                onClick={(e) => handleCellClick(e, "Reviewed", row)}
+                                onMouseLeave={() => setReviewTooltip(null)}
+                              >
+                                {rowRev}
+                              </td>
+                              <td
+                                className="px-2 py-1.5 font-bold text-center tabular-nums bg-emerald-50/25 dark:bg-emerald-950/10 text-amber-600 dark:text-amber-400 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
+                                onMouseEnter={(e) => handleReviewCellHover(e, "Pending", row)}
+                                onClick={(e) => handleCellClick(e, "Pending", row)}
+                                onMouseLeave={() => setReviewTooltip(null)}
+                              >
+                                {rowPend}
+                              </td>
+                              <td
+                                className="px-2 py-1.5 font-extrabold text-center text-emerald-600 dark:text-emerald-400 tabular-nums bg-emerald-50/25 dark:bg-emerald-950/10 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
+                                onMouseEnter={(e) => handleReviewCellHover(e, "Accepted", row)}
+                                onClick={(e) => handleCellClick(e, "AcceptedReviewer", row)}
+                                onMouseLeave={() => setReviewTooltip(null)}
+                              >
+                                {rowAcc}
+                              </td>
+                              <td
+                                className="px-2 py-1.5 font-extrabold text-center text-rose-600 dark:text-rose-400 tabular-nums bg-emerald-50/25 dark:bg-emerald-950/10 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
+                                onMouseEnter={(e) => handleReviewCellHover(e, "Rejected", row)}
+                                onClick={(e) => handleCellClick(e, "RejectedReviewer", row)}
+                                onMouseLeave={() => setReviewTooltip(null)}
+                              >
+                                {rowRej}
+                              </td>
+                              <td
+                                className="px-2 py-1.5 font-extrabold text-center text-amber-600 dark:text-amber-400 tabular-nums border-r border-emerald-100 dark:border-emerald-900/30 bg-emerald-50/25 dark:bg-emerald-950/10 cursor-help transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
+                                onMouseEnter={(e) => handleReviewCellHover(e, "Rework", row)}
+                                onClick={(e) => handleCellClick(e, "ReworkReviewer", row)}
+                                onMouseLeave={() => setReviewTooltip(null)}
+                              >
+                                {rowRew}
+                              </td>
+                            </>
+                          );
+                        })()}
+                        <td
+                          className="px-2 py-1.5 text-center cursor-help transition-all duration-150 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 hover:scale-105"
+                          onMouseEnter={(e) => handleCellHover(e, "PerformanceScore", row)}
+                          onClick={(e) => handleCellClick(e, "PerformanceScore", row)}
+                          onMouseLeave={() => setReviewTooltip(null)}
+                        >
+                          {(row.totalReviewed || row.biwTotalReviewed || 0) === 0 ? (
+                            <span className="px-2 py-1 rounded-full text-[10px] font-bold text-gray-400 dark:text-gray-500 bg-gray-100 dark:bg-gray-800 tabular-nums">
+                              N/A
+                            </span>
+                          ) : (
+                            <span
+                              className={`px-2 py-1 rounded-full text-[10px] font-black tabular-nums ${row.performanceScore >= 80
+                                ? "bg-green-100 text-green-700"
+                                : row.performanceScore >= 50
+                                  ? "bg-orange-100 text-orange-700"
+                                  : "bg-red-100 text-red-700"
+                                }`}
+                            >
+                              {row.performanceScore}%
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-1.5 text-center">
+                          {(row.totalReviewed || row.biwTotalReviewed || 0) === 0 ? (
+                            <span className="px-2 py-1 rounded-full text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/30">
+                              Pending Review
+                            </span>
+                          ) : (
+                            <span
+                              className={`px-2 py-1 rounded-full text-[10px] font-black ${(() => {
+                                const score = row.performanceScore || 0;
+                                if (score < 60) return "bg-red-100 text-red-700";
+                                if (score < 70) return "bg-orange-100 text-orange-700";
+                                if (score < 80) return "bg-yellow-100 text-yellow-700";
+                                if (score < 90) return "bg-green-100 text-green-700";
+                                return "bg-emerald-100 text-emerald-700";
+                              })()}`}
+                            >
+                              {(() => {
+                                const score = row.performanceScore || 0;
+                                if (score < 60) return "Not met performer";
+                                if (score < 70) return "partially met performer";
+                                if (score < 80) return "Met expectation";
+                                if (score < 90) return "exceeded Performance";
+                                return "Exemplary performer";
+                              })()}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-1.5 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedInspectorForDetails(row);
+                                setShowInspectorDetailModal(true);
+                              }}
+                              className="px-2 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 dark:bg-purple-900/20 dark:hover:bg-purple-900/40 text-purple-700 dark:text-purple-300 text-[10px] font-bold transition-colors flex items-center gap-1 cursor-pointer"
+                              title="Inspect Form-Wise Breakdown (Own vs Assigned)"
+                            >
+                              <Layers className="w-3 h-3" />
+                              View Breakdown
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {expandedRows.has(row.name) && (() => {
+                        const formsMap = inspectorFormsMap[row.name] || {};
+                        const formNames = Object.keys(formsMap).sort();
+                        if (formNames.length === 0) {
+                          return (
+                            <tr className="bg-purple-50/30 dark:bg-purple-900/10">
+                              <td colSpan={30} className="px-6 py-3 text-center text-xs text-gray-500 dark:text-gray-400 italic">
+                                No individual form breakdown available for {row.name}.
+                              </td>
+                            </tr>
+                          );
+                        }
+                        return formNames.map((formName, formIdx) => {
+                          const items = formsMap[formName];
+                          const formSummary = items.reduce((acc, it) => {
+                            const sc = it.statusCounts || {};
+                            for (const status in sc) {
+                              acc.statuses[status] = (acc.statuses[status] || 0) + sc[status];
+                            }
+                            acc.totalReviewed += it.totalReviewed || 0;
+                            acc.accepted += it.accepted || 0;
+                            acc.rework += it.reworked ?? it.rework ?? 0;
+                            acc.rejected_outcome += it.rejectedReview ?? it.rejected ?? 0;
+                            return acc;
+                          }, {
+                            statuses: {} as Record<string, number>,
+                            totalReviewed: 0,
+                            accepted: 0,
+                            rework: 0,
+                            rejected_outcome: 0,
+                          });
+
+                          const v = formSummary.statuses;
+                          const directOk = (v["Direct Ok"] || 0) + (v["Accepted"] || 0);
+                          const reworkQCCompleted = (v["Rework QC Completed"] || 0) + (v["Rework Accepted"] || 0);
+                          const dispatched = v["Dispatched"] || 0;
+                          const totalSubmitted = (v["Accepted"] || 0) + (v["Direct Ok"] || 0) + (v["Rework QC Completed"] || 0) + (v["Rework Accepted"] || 0) + (v["Rework QC Pending"] || 0) + (v["Rejected"] || 0);
+
+                          const { totalReviewed, accepted, rework, rejected_outcome } = formSummary;
+                          const dispatchPending = Math.max(0, directOk + reworkQCCompleted - dispatched);
+                          const reviewPending = Math.max(0, dispatched - totalReviewed);
+                          const rowBg = formIdx % 2 === 0 ? "bg-purple-50/20 dark:bg-purple-900/10" : "bg-purple-50/40 dark:bg-purple-900/20";
+
+                          return (
+                            <tr key={`${row.name}-${formName}-${formIdx}`} className={rowBg}>
+                              {isSuperAdmin && <td className="px-2 py-1.5"></td>}
+                              <td className="px-2 py-1.5 font-medium text-purple-800 dark:text-purple-200 whitespace-nowrap pl-6 truncate">
+                                {formName}
+                              </td>
+                              {performanceStatuses.filter(s => s !== 'Dispatched').map(status => {
+                                const val = status === "Accepted"
+                                  ? (v["Accepted"] || 0) + (v["Direct Ok"] || 0) + (v["Rework QC Completed"] || 0) + (v["Rework Accepted"] || 0)
+                                  : (v[status] || 0);
+                                return (
+                                  <td key={status} className="px-2 py-1.5 font-bold text-center tabular-nums">
+                                    {val}
+                                  </td>
+                                );
+                              })}
+                              <td className="px-2 py-1.5 font-bold text-center tabular-nums">{dispatchPending}</td>
+                              {performanceStatuses.includes("Dispatched") && (
+                                <td className="px-2 py-1.5 font-bold text-center tabular-nums">
+                                  {dispatched}
+                                </td>
+                              )}
+                              <td className="px-2 py-1.5 font-bold text-center tabular-nums border-r border-purple-100 dark:border-purple-900/30">{totalSubmitted}</td>
+                              <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-purple-100/40 dark:bg-purple-900/20 border-l border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-200">{totalReviewed}</td>
+                              <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-purple-100/40 dark:bg-purple-900/20 text-amber-600 dark:text-amber-400">{reviewPending}</td>
+                              <td className="px-2 py-1.5 font-extrabold text-center text-green-600 dark:text-green-400 tabular-nums bg-purple-100/40 dark:bg-purple-900/20">{accepted}</td>
+                              <td className="px-2 py-1.5 font-extrabold text-center text-red-600 dark:text-red-400 tabular-nums bg-purple-100/40 dark:bg-purple-900/20">{rejected_outcome}</td>
+                              <td className="px-2 py-1.5 font-extrabold text-center text-orange-600 dark:text-orange-400 tabular-nums border-r border-purple-200 dark:border-purple-800 bg-purple-100/40 dark:bg-purple-900/20">{rework}</td>
+                              <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-blue-100/40 dark:bg-blue-900/20 border-l border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200">—</td>
+                              <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-blue-100/40 dark:bg-blue-900/20 text-amber-600 dark:text-amber-400">—</td>
+                              <td className="px-2 py-1.5 font-extrabold text-center text-emerald-600 dark:text-emerald-400 tabular-nums bg-blue-100/40 dark:bg-blue-900/20">—</td>
+                              <td className="px-2 py-1.5 font-extrabold text-center text-rose-600 dark:text-rose-400 tabular-nums bg-blue-100/40 dark:bg-blue-900/20">—</td>
+                              <td className="px-2 py-1.5 font-extrabold text-center text-amber-600 dark:text-amber-400 tabular-nums border-r border-blue-200 dark:border-blue-800 bg-blue-100/40 dark:bg-blue-900/20">—</td>
+                              {showReviewerSection && (
+                                <>
+                                  <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-emerald-100/40 dark:bg-emerald-900/20 border-l border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200">—</td>
+                                  <td className="px-2 py-1.5 font-bold text-center tabular-nums bg-emerald-100/40 dark:bg-emerald-900/20 text-amber-600 dark:text-amber-400">—</td>
+                                  <td className="px-2 py-1.5 font-extrabold text-center text-emerald-600 dark:text-emerald-400 tabular-nums bg-emerald-100/40 dark:bg-emerald-900/20">—</td>
+                                  <td className="px-2 py-1.5 font-extrabold text-center text-rose-600 dark:text-rose-400 tabular-nums bg-emerald-100/40 dark:bg-emerald-900/20">—</td>
+                                  <td className="px-2 py-1.5 font-extrabold text-center text-amber-600 dark:text-amber-400 tabular-nums border-r border-emerald-200 dark:border-emerald-800 bg-emerald-100/40 dark:bg-emerald-900/20">—</td>
+                                </>
+                              )}
+                              <td className="px-2 py-1.5"></td>
+                              <td className="px-2 py-1.5"></td>
+                              <td className="px-2 py-1.5"></td>
+                            </tr>
+                          );
+                        });
+                      })()}
+                    </React.Fragment>
+                  ))
+                )}
                 {(() => {
                   const grandTotalEntity = {
                     name: "All Plants (Grand Total)",
@@ -3947,7 +3967,7 @@ const PerformanceTable = ({
                                   : "text-blue-700 dark:text-blue-300"
                               }`}
                             onMouseEnter={(e) => handleCellHover(e, status, grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, status, grandTotalEntity)}
+                            onClick={(e) => handleCellClick(e, status, grandTotalEntity)}
                             onMouseLeave={() => setReviewTooltip(null)}
                           >
                             {statusTotals[status] || 0}
@@ -3956,7 +3976,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black text-violet-700 dark:text-violet-300 cursor-help transition-colors hover:bg-violet-200/60 dark:hover:bg-violet-800/40"
                         onMouseEnter={(e) => handleCellHover(e, "Dispatch Pending", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "Dispatch Pending", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "Dispatch Pending", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalDispatchPending}
@@ -3965,7 +3985,7 @@ const PerformanceTable = ({
                         <td
                           className="px-2 py-1.5 text-center tabular-nums font-black text-blue-700 dark:text-blue-300 cursor-help transition-colors hover:bg-blue-200/60 dark:hover:bg-blue-800/40"
                           onMouseEnter={(e) => handleCellHover(e, "Dispatched", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "Dispatched", grandTotalEntity)}
+                          onClick={(e) => handleCellClick(e, "Dispatched", grandTotalEntity)}
                           onMouseLeave={() => setReviewTooltip(null)}
                         >
                           {totalDispatched}
@@ -3974,7 +3994,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black border-r border-gray-300 dark:border-gray-500 cursor-help transition-colors hover:bg-gray-200 dark:hover:bg-gray-600"
                         onMouseEnter={(e) => handleCellHover(e, "Total Submitted", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "Total Submitted", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "Total Submitted", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalTotalSubmitted}
@@ -3983,7 +4003,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black border-l border-purple-300 dark:border-purple-700 bg-purple-100/70 dark:bg-purple-900/40 text-purple-900 dark:text-purple-200 cursor-help transition-colors hover:bg-purple-200 dark:hover:bg-purple-800"
                         onMouseEnter={(e) => handleCellHover(e, "BIW Total Reviewed", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "BIW Total Reviewed", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "BIW Total Reviewed", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalTotalReviewed}
@@ -3991,7 +4011,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black text-amber-700 dark:text-amber-300 bg-purple-100/70 dark:bg-purple-900/40 cursor-help transition-colors hover:bg-purple-200 dark:hover:bg-purple-800"
                         onMouseEnter={(e) => handleCellHover(e, "BIW Review Pending", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "BIW Review Pending", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "BIW Review Pending", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalReviewPending}
@@ -3999,7 +4019,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black text-green-700 dark:text-green-300 bg-purple-100/70 dark:bg-purple-900/40 cursor-help transition-colors hover:bg-purple-200 dark:hover:bg-purple-800"
                         onMouseEnter={(e) => handleCellHover(e, "BIW Accepted", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "BIW Accepted", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "BIW Accepted", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalAccepted}
@@ -4007,7 +4027,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black text-red-700 dark:text-red-300 bg-purple-100/70 dark:bg-purple-900/40 cursor-help transition-colors hover:bg-purple-200 dark:hover:bg-purple-800"
                         onMouseEnter={(e) => handleCellHover(e, "BIW Rejected", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "BIW Rejected", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "BIW Rejected", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalRejected}
@@ -4015,7 +4035,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black text-orange-700 dark:text-orange-300 border-r border-purple-300 dark:border-purple-700 bg-purple-100/70 dark:bg-purple-900/40 cursor-help transition-colors hover:bg-purple-200 dark:hover:bg-purple-800"
                         onMouseEnter={(e) => handleCellHover(e, "BIW Reworked", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "BIW Reworked", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "BIW Reworked", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalRework}
@@ -4024,7 +4044,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black border-l border-blue-300 dark:border-blue-700 bg-blue-100/70 dark:bg-blue-900/40 text-blue-900 dark:text-blue-200 cursor-help transition-colors hover:bg-blue-200 dark:hover:bg-blue-800"
                         onMouseEnter={(e) => handleCellHover(e, "TVS Total Reviewed", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "TVS Total Reviewed", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "TVS Total Reviewed", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalTvsReviewed}
@@ -4032,7 +4052,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black text-amber-700 dark:text-amber-300 bg-blue-100/70 dark:bg-blue-900/40 cursor-help transition-colors hover:bg-blue-200 dark:hover:bg-blue-800"
                         onMouseEnter={(e) => handleCellHover(e, "TVS Review Pending", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "TVS Review Pending", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "TVS Review Pending", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalTvsReviewPending}
@@ -4040,7 +4060,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black text-emerald-700 dark:text-emerald-300 bg-blue-100/70 dark:bg-blue-900/40 cursor-help transition-colors hover:bg-blue-200 dark:hover:bg-blue-800"
                         onMouseEnter={(e) => handleCellHover(e, "TVS Accepted", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "TVS Accepted", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "TVS Accepted", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalTvsAccepted}
@@ -4048,7 +4068,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black text-rose-700 dark:text-rose-300 bg-blue-100/70 dark:bg-blue-900/40 cursor-help transition-colors hover:bg-blue-200 dark:hover:bg-blue-800"
                         onMouseEnter={(e) => handleCellHover(e, "TVS Rejected", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "TVS Rejected", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "TVS Rejected", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalTvsRejected}
@@ -4056,7 +4076,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center tabular-nums font-black text-amber-700 dark:text-amber-300 border-r border-blue-300 dark:border-blue-700 bg-blue-100/70 dark:bg-blue-900/40 cursor-help transition-colors hover:bg-blue-200 dark:hover:bg-blue-800"
                         onMouseEnter={(e) => handleCellHover(e, "TVS Rework", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "TVS Rework", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "TVS Rework", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {totalTvsRework}
@@ -4067,7 +4087,7 @@ const PerformanceTable = ({
                           <td
                             className="px-2 py-1.5 text-center tabular-nums font-black border-l border-emerald-300 dark:border-emerald-700 bg-emerald-100/70 dark:bg-emerald-900/40 text-emerald-900 dark:text-emerald-200 cursor-help transition-colors hover:bg-emerald-200/80 dark:hover:bg-emerald-800/80"
                             onMouseEnter={(e) => handleReviewCellHover(e, "Reviewed", grandTotalEntity)}
-                                    onClick={(e) => handleCellClick(e, "Reviewed", grandTotalEntity)}
+                            onClick={(e) => handleCellClick(e, "Reviewed", grandTotalEntity)}
                             onMouseLeave={() => setReviewTooltip(null)}
                           >
                             {totalOverallReviewed}
@@ -4075,7 +4095,7 @@ const PerformanceTable = ({
                           <td
                             className="px-2 py-1.5 text-center tabular-nums font-black text-amber-700 dark:text-amber-300 bg-emerald-100/70 dark:bg-emerald-900/40 cursor-help transition-colors hover:bg-emerald-200/80 dark:hover:bg-emerald-800/80"
                             onMouseEnter={(e) => handleReviewCellHover(e, "Pending", grandTotalEntity)}
-                                    onClick={(e) => handleCellClick(e, "Pending", grandTotalEntity)}
+                            onClick={(e) => handleCellClick(e, "Pending", grandTotalEntity)}
                             onMouseLeave={() => setReviewTooltip(null)}
                           >
                             {totalOverallReviewPending}
@@ -4083,7 +4103,7 @@ const PerformanceTable = ({
                           <td
                             className="px-2 py-1.5 text-center tabular-nums font-black text-emerald-700 dark:text-emerald-300 bg-emerald-100/70 dark:bg-emerald-900/40 cursor-help transition-colors hover:bg-emerald-200/80 dark:hover:bg-emerald-800/80"
                             onMouseEnter={(e) => handleReviewCellHover(e, "Accepted", grandTotalEntity)}
-                                    onClick={(e) => handleCellClick(e, "AcceptedReviewer", grandTotalEntity)}
+                            onClick={(e) => handleCellClick(e, "AcceptedReviewer", grandTotalEntity)}
                             onMouseLeave={() => setReviewTooltip(null)}
                           >
                             {totalOverallAccepted}
@@ -4091,7 +4111,7 @@ const PerformanceTable = ({
                           <td
                             className="px-2 py-1.5 text-center tabular-nums font-black text-rose-700 dark:text-rose-300 bg-emerald-100/70 dark:bg-emerald-900/40 cursor-help transition-colors hover:bg-emerald-200/80 dark:hover:bg-emerald-800/80"
                             onMouseEnter={(e) => handleReviewCellHover(e, "Rejected", grandTotalEntity)}
-                                    onClick={(e) => handleCellClick(e, "RejectedReviewer", grandTotalEntity)}
+                            onClick={(e) => handleCellClick(e, "RejectedReviewer", grandTotalEntity)}
                             onMouseLeave={() => setReviewTooltip(null)}
                           >
                             {totalOverallRejected}
@@ -4099,7 +4119,7 @@ const PerformanceTable = ({
                           <td
                             className="px-2 py-1.5 text-center tabular-nums font-black text-amber-700 dark:text-amber-300 border-r border-emerald-300 dark:border-emerald-700 bg-emerald-100/70 dark:bg-emerald-900/40 cursor-help transition-colors hover:bg-emerald-200/80 dark:hover:bg-emerald-800/80"
                             onMouseEnter={(e) => handleReviewCellHover(e, "Rework", grandTotalEntity)}
-                                    onClick={(e) => handleCellClick(e, "ReworkReviewer", grandTotalEntity)}
+                            onClick={(e) => handleCellClick(e, "ReworkReviewer", grandTotalEntity)}
                             onMouseLeave={() => setReviewTooltip(null)}
                           >
                             {totalOverallRework}
@@ -4109,7 +4129,7 @@ const PerformanceTable = ({
                       <td
                         className="px-2 py-1.5 text-center cursor-help"
                         onMouseEnter={(e) => handleCellHover(e, "PerformanceScore", grandTotalEntity)}
-                                onClick={(e) => handleCellClick(e, "PerformanceScore", grandTotalEntity)}
+                        onClick={(e) => handleCellClick(e, "PerformanceScore", grandTotalEntity)}
                         onMouseLeave={() => setReviewTooltip(null)}
                       >
                         {avgPerformance === null ? (
@@ -4495,11 +4515,10 @@ const PerformanceTable = ({
               <button
                 type="button"
                 onClick={() => setBreakdownTab("forms")}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  breakdownTab === "forms"
-                    ? "bg-white dark:bg-gray-700 text-emerald-700 dark:text-emerald-300 shadow-xs"
-                    : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
-                }`}
+                className={`flex-1 flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${breakdownTab === "forms"
+                  ? "bg-white dark:bg-gray-700 text-emerald-700 dark:text-emerald-300 shadow-xs"
+                  : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
+                  }`}
               >
                 <FileText className="w-3 h-3" />
                 <span>Form-Wise ({reviewTooltip.forms.length})</span>
@@ -4507,11 +4526,10 @@ const PerformanceTable = ({
               <button
                 type="button"
                 onClick={() => setBreakdownTab("time")}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  breakdownTab === "time"
-                    ? "bg-white dark:bg-gray-700 text-emerald-700 dark:text-emerald-300 shadow-xs"
-                    : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
-                }`}
+                className={`flex-1 flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${breakdownTab === "time"
+                  ? "bg-white dark:bg-gray-700 text-emerald-700 dark:text-emerald-300 shadow-xs"
+                  : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
+                  }`}
               >
                 <Calendar className="w-3 h-3" />
                 <span>Time-Wise (30d Buckets)</span>
@@ -4657,11 +4675,10 @@ const PerformanceTable = ({
               <button
                 type="button"
                 onClick={() => setBreakdownTab("forms")}
-                className={`flex-1 flex items-center justify-center gap-2 py-1.5 px-3 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  breakdownTab === "forms"
-                    ? "bg-white dark:bg-gray-700 text-emerald-700 dark:text-emerald-300 shadow-xs"
-                    : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
-                }`}
+                className={`flex-1 flex items-center justify-center gap-2 py-1.5 px-3 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${breakdownTab === "forms"
+                  ? "bg-white dark:bg-gray-700 text-emerald-700 dark:text-emerald-300 shadow-xs"
+                  : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
+                  }`}
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>Form-Wise Breakdown ({pinnedBreakdown.forms.length})</span>
@@ -4669,11 +4686,10 @@ const PerformanceTable = ({
               <button
                 type="button"
                 onClick={() => setBreakdownTab("time")}
-                className={`flex-1 flex items-center justify-center gap-2 py-1.5 px-3 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  breakdownTab === "time"
-                    ? "bg-white dark:bg-gray-700 text-emerald-700 dark:text-emerald-300 shadow-xs"
-                    : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
-                }`}
+                className={`flex-1 flex items-center justify-center gap-2 py-1.5 px-3 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${breakdownTab === "time"
+                  ? "bg-white dark:bg-gray-700 text-emerald-700 dark:text-emerald-300 shadow-xs"
+                  : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
+                  }`}
               >
                 <Calendar className="w-3.5 h-3.5" />
                 <span>Time-Wise Breakdown (30d Intervals)</span>
@@ -4710,12 +4726,13 @@ const PerformanceTable = ({
                         const names = pinnedBreakdown.inspectorNames || [];
                         const isBiwMetric = ["BIW Total Reviewed", "BIWReviewed", "BIW Accepted", "BIWAccepted", "BIW Rejected", "BIWRejected", "BIW Reworked", "BIWReworked"].includes(mk);
                         const isReviewerCombined = ["Reviewed", "ReviewedTotal", "Pending", "ReviewedPending", "AcceptedReviewer", "ReviewedAccepted", "RejectedReviewer", "ReviewedRejected", "ReworkReviewer", "ReviewedRework"].includes(mk);
+                        const isTotalOrPlant = names.length > 1 || (pinnedBreakdown.userName && (pinnedBreakdown.userName.includes("Total") || pinnedBreakdown.userName.includes("Plant")));
 
-                        if (names.length > 0) {
+                        if (names.length > 0 && !isTotalOrPlant) {
                           if (isBiwMetric || (isReviewerCombined && (pinnedBreakdown.totalSubmitted || 0) === 0)) {
-                            q.set("biwReviewedBy", names.join(","));
+                            q.set("biwReviewedBy", names[0]);
                           } else {
-                            q.set("submittedBy", names.join(","));
+                            q.set("submittedBy", names[0]);
                           }
                         }
 
@@ -4725,12 +4742,18 @@ const PerformanceTable = ({
                         else if (mk === "Dispatch Pending" || mk === "DispatchPending") q.set("dispatch", "pending");
                         else if (mk === "Dispatched") q.set("dispatch", "dispatched");
                         else if (mk === "BIW Total Reviewed" || mk === "BIWReviewed") q.set("biwStatus", "reviewed");
-                        else if (mk === "BIW Review Pending" || mk === "BIWPending") q.set("biwStatus", "pending");
+                        else if (mk === "BIW Review Pending" || mk === "BIWPending") {
+                          q.set("biwStatus", "pending");
+                          q.set("dispatch", "dispatched");
+                        }
                         else if (mk === "BIW Accepted" || mk === "BIWAccepted") q.set("biwStatus", "accepted");
                         else if (mk === "BIW Rejected" || mk === "BIWRejected") q.set("biwStatus", "rejected");
                         else if (mk === "BIW Reworked" || mk === "BIWReworked") q.set("biwStatus", "reworked");
                         else if (mk === "TVS Total Reviewed" || mk === "TVSReviewed") q.set("tvsStatus", "reviewed");
-                        else if (mk === "TVS Review Pending" || mk === "TVSPending") q.set("tvsStatus", "pending");
+                        else if (mk === "TVS Review Pending" || mk === "TVSPending") {
+                          q.set("tvsStatus", "pending");
+                          q.set("dispatch", "dispatched");
+                        }
                         else if (mk === "TVS Accepted" || mk === "TVSAccepted") q.set("tvsStatus", "accepted");
                         else if (mk === "TVS Rejected" || mk === "TVSRejected") q.set("tvsStatus", "rejected");
                         else if (mk === "TVS Rework" || mk === "TVSRework") q.set("tvsStatus", "rework");
@@ -4748,11 +4771,10 @@ const PerformanceTable = ({
                         <div
                           key={i}
                           onClick={canOpen ? openFormResponses : undefined}
-                          className={`flex items-center justify-between gap-3 p-2.5 rounded-xl border transition-all ${
-                            canOpen
-                              ? "bg-gray-50 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:border-emerald-400 cursor-pointer group"
-                              : "bg-gray-50/50 dark:bg-gray-800/30 border-gray-100 dark:border-gray-800 opacity-60"
-                          }`}
+                          className={`flex items-center justify-between gap-3 p-2.5 rounded-xl border transition-all ${canOpen
+                            ? "bg-gray-50 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:border-emerald-400 cursor-pointer group"
+                            : "bg-gray-50/50 dark:bg-gray-800/30 border-gray-100 dark:border-gray-800 opacity-60"
+                            }`}
                         >
                           <div className="min-w-0 flex-1">
                             <p className="font-bold text-xs text-gray-900 dark:text-gray-100 truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300">
@@ -4814,12 +4836,13 @@ const PerformanceTable = ({
                         const names = pinnedBreakdown.inspectorNames || [];
                         const isBiwMetric = ["BIW Total Reviewed", "BIWReviewed", "BIW Accepted", "BIWAccepted", "BIW Rejected", "BIWRejected", "BIW Reworked", "BIWReworked"].includes(mk);
                         const isReviewerCombined = ["Reviewed", "ReviewedTotal", "Pending", "ReviewedPending", "AcceptedReviewer", "ReviewedAccepted", "RejectedReviewer", "ReviewedRejected", "ReworkReviewer", "ReviewedRework"].includes(mk);
+                        const isTotalOrPlant = names.length > 1 || (pinnedBreakdown.userName && (pinnedBreakdown.userName.includes("Total") || pinnedBreakdown.userName.includes("Plant")));
 
-                        if (names.length > 0) {
+                        if (names.length > 0 && !isTotalOrPlant) {
                           if (isBiwMetric || (isReviewerCombined && (pinnedBreakdown.totalSubmitted || 0) === 0)) {
-                            q.set("biwReviewedBy", names.join(","));
+                            q.set("biwReviewedBy", names[0]);
                           } else {
-                            q.set("submittedBy", names.join(","));
+                            q.set("submittedBy", names[0]);
                           }
                         }
 
@@ -4829,12 +4852,18 @@ const PerformanceTable = ({
                         else if (mk === "Dispatch Pending" || mk === "DispatchPending") q.set("dispatch", "pending");
                         else if (mk === "Dispatched") q.set("dispatch", "dispatched");
                         else if (mk === "BIW Total Reviewed" || mk === "BIWReviewed") q.set("biwStatus", "reviewed");
-                        else if (mk === "BIW Review Pending" || mk === "BIWPending") q.set("biwStatus", "pending");
+                        else if (mk === "BIW Review Pending" || mk === "BIWPending") {
+                          q.set("biwStatus", "pending");
+                          q.set("dispatch", "dispatched");
+                        }
                         else if (mk === "BIW Accepted" || mk === "BIWAccepted") q.set("biwStatus", "accepted");
                         else if (mk === "BIW Rejected" || mk === "BIWRejected") q.set("biwStatus", "rejected");
                         else if (mk === "BIW Reworked" || mk === "BIWReworked") q.set("biwStatus", "reworked");
                         else if (mk === "TVS Total Reviewed" || mk === "TVSReviewed") q.set("tvsStatus", "reviewed");
-                        else if (mk === "TVS Review Pending" || mk === "TVSPending") q.set("tvsStatus", "pending");
+                        else if (mk === "TVS Review Pending" || mk === "TVSPending") {
+                          q.set("tvsStatus", "pending");
+                          q.set("dispatch", "dispatched");
+                        }
                         else if (mk === "TVS Accepted" || mk === "TVSAccepted") q.set("tvsStatus", "accepted");
                         else if (mk === "TVS Rejected" || mk === "TVSRejected") q.set("tvsStatus", "rejected");
                         else if (mk === "TVS Rework" || mk === "TVSRework") q.set("tvsStatus", "rework");
@@ -4852,11 +4881,10 @@ const PerformanceTable = ({
                         <div
                           key={i}
                           onClick={canOpen ? openTimeResponses : undefined}
-                          className={`flex items-center justify-between gap-3 p-3 rounded-xl border transition-all ${
-                            canOpen
-                              ? "bg-emerald-50/40 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/80 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/50 hover:border-emerald-500 cursor-pointer group"
-                              : "bg-gray-50/50 dark:bg-gray-800/30 border-gray-100 dark:border-gray-800 opacity-60"
-                          }`}
+                          className={`flex items-center justify-between gap-3 p-3 rounded-xl border transition-all ${canOpen
+                            ? "bg-emerald-50/40 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/80 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/50 hover:border-emerald-500 cursor-pointer group"
+                            : "bg-gray-50/50 dark:bg-gray-800/30 border-gray-100 dark:border-gray-800 opacity-60"
+                            }`}
                         >
                           <div className="min-w-0 flex-1">
                             <p className="font-bold text-xs text-gray-900 dark:text-gray-100 truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300">

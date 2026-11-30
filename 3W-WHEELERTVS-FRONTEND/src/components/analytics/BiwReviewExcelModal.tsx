@@ -122,6 +122,7 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
 
   // Self-fetch form responses so metadata (worker, previous status) is always available for all units
   const [internalResponses, setInternalResponses] = useState<any[]>([]);
+  const [isLoadingResponses, setIsLoadingResponses] = useState(false);
   // Self-fetch 2nd / target tenant (child) form responses so 2nd TVS diffs match real DB state
   const [internalChildResponses, setInternalChildResponses] = useState<any[]>([]);
   const childFetchPromiseRef = useRef<Promise<any[]> | null>(null);
@@ -168,37 +169,64 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !formId) return;
-    // Always fetch the full unfiltered form dataset in the background so no valid chassis
-    // outside the current table page/date range is falsely marked as Mismatched.
+    // Stream the full unfiltered form dataset progressively so valid chassis outside
+    // the current 20-row table page are matched as fast as possible without waiting for all pages.
     let isMounted = true;
-    const fetchResponses = async () => {
-      try {
-        // Fetch all responses using getAllResponsesForExport which gets the full dataset for this form
-        const list = await apiClient.getAllResponsesForExport(formId);
+    const parentId = (form as any)?.parentFormId || (form as any)?.parentForm?._id || (form as any)?.parentForm?.id;
 
-        let parentList: any[] = [];
-        const parentId = (form as any)?.parentFormId || (form as any)?.parentForm?._id || (form as any)?.parentForm?.id;
+    const fetchResponses = async () => {
+      setIsLoadingResponses(true);
+      try {
+        await apiClient.getAllFormResponses(formId, {
+          analytics: true,
+          forceNetwork: false,
+          onPage: ({ responses: pageList }) => {
+            if (isMounted && Array.isArray(pageList) && pageList.length > 0) {
+              setInternalResponses((prev) => {
+                const map = new Map<string, any>();
+                prev.forEach((item) => {
+                  const k = String(item._id || item.id || "");
+                  if (k) map.set(k, item);
+                });
+                pageList.forEach((item) => {
+                  const k = String(item._id || item.id || "");
+                  if (k) map.set(k, item);
+                });
+                return Array.from(map.values());
+              });
+            }
+          }
+        });
+
         if (parentId && parentId !== formId) {
           try {
             const pList = await apiClient.getAllResponsesForExport(parentId);
-            parentList = Array.isArray(pList) ? pList : [];
+            if (isMounted && Array.isArray(pList) && pList.length > 0) {
+              setInternalResponses((prev) => {
+                const map = new Map<string, any>();
+                prev.forEach((item) => {
+                  const k = String(item._id || item.id || "");
+                  if (k) map.set(k, item);
+                });
+                pList.forEach((item) => {
+                  const k = String(item._id || item.id || "");
+                  if (k) map.set(k, item);
+                });
+                return Array.from(map.values());
+              });
+            }
           } catch (_) { }
-        }
-
-        if (isMounted) {
-          const combined = [...(Array.isArray(list) ? list : []), ...parentList];
-          if (combined.length > 0) {
-            setInternalResponses(combined);
-          }
         }
       } catch (err) {
         console.warn("Could not fetch form responses in modal:", err);
+      } finally {
+        if (isMounted) setIsLoadingResponses(false);
       }
     };
 
     fetchResponses();
     return () => { isMounted = false; };
-  }, [formId, form, isOpen, responses]);
+  }, [formId, isOpen]);
 
   // Form-level identified chassis question ID
   const formChassisQuestionId = useMemo(() => {
@@ -370,12 +398,13 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
       const stripped = norm.replace(/\s+/g, "");
 
       const existing = map.get(norm);
+      const isDisp = r.isDispatched ? 10 : 0;
       const hasBiw = Boolean(r.biwReview && r.biwReview.status);
       const hasTvs = Boolean(r.review && (r.review.reviewOption || r.review.status));
-      const score = (hasBiw ? 2 : 0) + (hasTvs ? 1 : 0);
+      const score = isDisp + (hasBiw ? 2 : 0) + (hasTvs ? 1 : 0);
 
       const existingScore = existing
-        ? (existing.biwReview?.status ? 2 : 0) + (existing.review?.reviewOption || existing.review?.status ? 1 : 0)
+        ? (existing.isDispatched ? 10 : 0) + (existing.biwReview?.status ? 2 : 0) + (existing.review?.reviewOption || existing.review?.status ? 1 : 0)
         : -1;
 
       if (!existing || score > existingScore) {
@@ -1082,8 +1111,8 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
       return;
     }
 
-    // Dynamic batch size: 100 rows per chunk balances fast bulkWrite with live progress feedback
-    const batchSize = totalRows > 120 ? 100 : totalRows > 40 ? 40 : totalRows > 10 ? 15 : totalRows;
+    // Dynamic batch size: 50 rows per chunk balances fast bulkWrite with reliable Atlas throughput
+    const batchSize = totalRows > 120 ? 50 : totalRows > 40 ? 40 : totalRows > 10 ? 15 : totalRows;
     const totalBatches = Math.ceil(totalRows / batchSize);
 
     setImportProgress({
@@ -1119,7 +1148,8 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
               formId,
               batchRows,
               selectedFile?.name || "BIW_Review_Import.xlsx",
-              sessionBatchId
+              sessionBatchId,
+              b === totalBatches - 1
             );
             if (res && (res as any).success === false) {
               throw new Error((res as any).message || `Batch ${b + 1} failed`);
@@ -1197,17 +1227,6 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
       setImportResult(aggregatedResult);
       if (onImportSuccess && aggregatedResult.updatedCount > 0) {
         onImportSuccess();
-      }
-
-      const hasMissedRows =
-        aggregatedResult.unmatchedCount > 0 ||
-        aggregatedResult.skippedCount > 0 ||
-        aggregatedResult.errors.length > 0;
-
-      if (!hasMissedRows) {
-        // Display "Imported!" success celebration for 1.3s then auto-disappear modal to check table responses
-        await new Promise((resolve) => setTimeout(resolve, 1300));
-        onClose();
       }
     } catch (err: any) {
       alert(`Failed to import reviews: ${err.message || String(err)}`);
@@ -1489,7 +1508,123 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
           {/* TAB 1: IMPORT */}
-          {activeTab === "import" && (
+          {activeTab === "import" && importResult && !isImporting ? (
+            <div className="py-6 px-4 flex flex-col items-center text-center space-y-6 animate-in fade-in zoom-in-95 duration-200">
+              {/* Success / Status Icon */}
+              <div
+                className={`w-16 h-16 rounded-full flex items-center justify-center shadow-lg ${
+                  importResult.updatedCount > 0
+                    ? "bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 ring-4 ring-emerald-50 dark:ring-emerald-950/60"
+                    : "bg-amber-100 dark:bg-amber-900/50 text-amber-600 dark:text-amber-400 ring-4 ring-amber-50 dark:ring-amber-950/60"
+                }`}
+              >
+                {importResult.updatedCount > 0 ? (
+                  <CheckCircle2 className="w-9 h-9" />
+                ) : (
+                  <AlertTriangle className="w-9 h-9" />
+                )}
+              </div>
+
+              {/* Title & Subtitle */}
+              <div className="space-y-1.5 max-w-md">
+                <h3 className="text-xl font-extrabold text-gray-900 dark:text-white tracking-tight">
+                  {importResult.updatedCount > 0 ? "Import Completed!" : "Import Finished — No Updates"}
+                </h3>
+                <p className="text-sm text-gray-600 dark:text-gray-400">
+                  {importResult.updatedCount > 0
+                    ? `Successfully updated ${importResult.updatedCount} chassis review${importResult.updatedCount === 1 ? "" : "s"} in ${formTitle}.`
+                    : "No matching chassis reviews were updated."}
+                </p>
+              </div>
+
+              {/* Summary KPI Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 w-full max-w-2xl">
+                <div className="p-3.5 rounded-xl bg-gray-50 dark:bg-gray-800/70 border border-gray-200 dark:border-gray-700">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-gray-500">Total Processed</div>
+                  <div className="text-2xl font-black text-gray-900 dark:text-white mt-1">{importResult.total}</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">Updated</div>
+                  <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">{importResult.updatedCount}</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Skipped</div>
+                  <div className="text-2xl font-black text-slate-700 dark:text-slate-300 mt-1">{importResult.skippedCount}</div>
+                </div>
+                <div
+                  className={`p-3.5 rounded-xl border ${
+                    importResult.unmatchedCount > 0
+                      ? "bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800"
+                      : "bg-gray-50 dark:bg-gray-800/70 border-gray-200 dark:border-gray-700"
+                  }`}
+                >
+                  <div
+                    className={`text-[10px] font-bold uppercase tracking-wider ${
+                      importResult.unmatchedCount > 0 ? "text-amber-700 dark:text-amber-300" : "text-gray-500"
+                    }`}
+                  >
+                    Unmatched
+                  </div>
+                  <div
+                    className={`text-2xl font-black mt-1 ${
+                      importResult.unmatchedCount > 0 ? "text-amber-600 dark:text-amber-400" : "text-gray-400"
+                    }`}
+                  >
+                    {importResult.unmatchedCount}
+                  </div>
+                </div>
+              </div>
+
+              {/* Unmatched / Error Details if any */}
+              {importResult.errors.length > 0 && (
+                <div className="w-full max-w-2xl text-left p-4 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800">
+                  <div className="text-xs font-bold text-red-800 dark:text-red-300 mb-2">
+                    Unmatched / Failed Items ({importResult.errors.length}):
+                  </div>
+                  <ul className="max-h-36 overflow-y-auto list-disc list-inside space-y-1 text-xs text-red-700 dark:text-red-400">
+                    {importResult.errors.slice(0, 20).map((err, i) => (
+                      <li key={i}>
+                        Row {err.row}: Chassis <strong>{err.chassis}</strong> — {err.error}
+                      </li>
+                    ))}
+                    {importResult.errors.length > 20 && (
+                      <li className="italic text-red-500">...and {importResult.errors.length - 20} more</li>
+                    )}
+                  </ul>
+                </div>
+              )}
+
+              {/* Action Buttons */}
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportResult(null);
+                    setSelectedFile(null);
+                    setParsedRows([]);
+                    setIsConfirmed(false);
+                    setExcludedChassisKeys(new Set());
+                    setImportedChassisKeys(new Set());
+                  }}
+                  className="px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-600 text-xs sm:text-sm font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors flex items-center gap-2"
+                >
+                  <Upload className="w-4 h-4" />
+                  Upload Another File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportResult(null);
+                    onClose();
+                  }}
+                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs sm:text-sm font-bold shadow-lg shadow-emerald-600/20 transition-all flex items-center gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  Done & View Table
+                </button>
+              </div>
+            </div>
+          ) : activeTab === "import" && (
             <div className="space-y-5">
               {/* File Drop Area */}
               <div
@@ -2365,8 +2500,14 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
 
         {/* Footer */}
         <div className="flex items-center justify-between px-6 py-3.5 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/60">
-          <div className="text-xs text-gray-500">
-            {uniqueChassisList.length} Chassis records tracked in this inspection template
+          <div className="flex items-center gap-2 text-xs text-gray-500">
+            <span>{uniqueChassisList.length} Chassis records tracked in this inspection template</span>
+            {isLoadingResponses && (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-semibold animate-pulse">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                Syncing all records...
+              </span>
+            )}
           </div>
           <button
             onClick={onClose}

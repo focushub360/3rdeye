@@ -238,32 +238,29 @@ export default function PreviewFormWrapper() {
   );
 
   // ── Form submission ────────────────────────────────────────────────────────
-  // In PreviewFormWrapper.tsx, find the handleSubmit function and update it:
+  const handleSubmit = async (response: Response) => {
+    console.log("=== PREVIEW FORM SUBMISSION ===");
 
- const handleSubmit = async (response: Response) => {
-  console.log("=== PREVIEW FORM SUBMISSION ===");
+    const completedAt = new Date();
+    const startedAt = sessionStartedAtRef.current ?? completedAt;
+    const sessionId = formSessionIdRef.current;
+    const timeSpent = Math.max(
+      0,
+      Math.floor((completedAt.getTime() - startedAt.getTime()) / 1000),
+    );
 
-  const completedAt = new Date();
-  const startedAt = sessionStartedAtRef.current ?? completedAt;
-  const sessionId = formSessionIdRef.current;
-  const timeSpent = Math.max(
-    0,
-    Math.floor((completedAt.getTime() - startedAt.getTime()) / 1000),
-  );
+    console.log("Session ID:", sessionId);
+    console.log("Started At:", startedAt.toISOString());
+    console.log("Time Spent:", timeSpent, "seconds");
 
-  console.log("Session ID:", sessionId);
-  console.log("Started At:", startedAt.toISOString());
-  console.log("Time Spent:", timeSpent, "seconds");
-
-  try {
-    // Track final question timing
-    const prevId = currentQuestionIdRef.current;
-    const prevStart = currentQuestionStartRef.current;
-    if (prevId && prevStart && sessionId && id) {
-      const secs = Math.floor((Date.now() - prevStart.getTime()) / 1000);
-      if (secs >= 2) {
-        try {
-          await apiClient.trackQuestionTime(id, {
+    try {
+      // Non-blocking fire-and-forget question and session telemetry
+      const prevId = currentQuestionIdRef.current;
+      const prevStart = currentQuestionStartRef.current;
+      if (prevId && prevStart && sessionId && id) {
+        const secs = Math.floor((Date.now() - prevStart.getTime()) / 1000);
+        if (secs >= 2) {
+          apiClient.trackQuestionTime(id, {
             sessionId,
             questionId: prevId,
             questionText: currentQuestionTextRef.current,
@@ -272,143 +269,123 @@ export default function PreviewFormWrapper() {
             sectionTitle: currentSectionTitleRef.current,
             timeSpent: secs,
             answer: response.answers[prevId],
-          });
-        } catch {
-          /* non-critical */
+          }).catch(() => {});
         }
       }
-    }
 
-    // Signal backend that session is complete
-    if (sessionId && id) {
-      try {
-        await apiClient.trackFormComplete(id, {
+      if (sessionId && id) {
+        apiClient.trackFormComplete(id, {
           sessionId,
           answers: response.answers,
-        });
-      } catch {
-        /* non-critical */
+        }).catch(() => {});
       }
-    }
 
-    // Build submission payload
-    const urlParentResponseId = searchParams.get("parentResponseId") || searchParams.get("parentResponse");
-    const submitData: any = {
-      parentResponseId: urlParentResponseId || (response as any).parentResponseId || undefined,
-      answers: response.answers,
-      timestamp: response.timestamp || (response as any).createdAt || new Date().toISOString(),
-      sessionId: sessionId,
-      startedAt: startedAt.toISOString(),
-      completedAt: completedAt.toISOString(),
-      submissionMetadata: {
-        source: "internal",
-        formSessionId: sessionId,
-        timeSpent,
+      // Build submission payload
+      const urlParentResponseId = searchParams.get("parentResponseId") || searchParams.get("parentResponse");
+      const submitData: any = {
+        parentResponseId: urlParentResponseId || (response as any).parentResponseId || undefined,
+        answers: response.answers,
+        timestamp: response.timestamp || (response as any).createdAt || new Date().toISOString(),
+        sessionId: sessionId,
         startedAt: startedAt.toISOString(),
         completedAt: completedAt.toISOString(),
-      },
-    };
-
-    // Add user info if logged in
-    if (user) {
-      submitData.submittedBy =
-        user.firstName && user.lastName
-          ? `${user.firstName} ${user.lastName}`
-          : user.username || user.email || undefined;
-      submitData.submitterContact = {
-        email: user.email || "",
-        phone: user.mobile || user.phone || "",
+        submissionMetadata: {
+          source: "internal",
+          formSessionId: sessionId,
+          timeSpent,
+          startedAt: startedAt.toISOString(),
+          completedAt: completedAt.toISOString(),
+        },
       };
-      console.log(
-        "[PreviewFormWrapper] Added user info to submission:",
-        submitData.submittedBy,
-      );
-    }
 
-    // Attach geolocation if available
-    if (navigator.geolocation) {
-      try {
-        const position = await new Promise<GeolocationPosition>(
-          (resolve, reject) =>
-            navigator.geolocation.getCurrentPosition(resolve, reject, {
-              enableHighAccuracy: false,
-              timeout: 5000,
-              maximumAge: 0,
-            }),
-        );
-        submitData.location = {
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-          accuracy: position.coords.accuracy,
-          source: "browser",
+      // Add user info if logged in
+      if (user) {
+        submitData.submittedBy =
+          user.firstName && user.lastName
+            ? `${user.firstName} ${user.lastName}`
+            : user.username || user.email || undefined;
+        submitData.submitterContact = {
+          email: user.email || "",
+          phone: user.mobile || user.phone || "",
         };
-      } catch {
-        /* geolocation not available */
       }
-    }
 
-    console.log("📤 About to call createResponse with:", submitData);
-    console.log("🚀 Calling apiClient.createResponse...");
+      // Quick non-blocking geolocation check (max 300ms, use cache if available)
+      if (navigator.geolocation) {
+        try {
+          const position = await new Promise<GeolocationPosition | null>((resolve) => {
+            const timer = setTimeout(() => resolve(null), 300);
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                clearTimeout(timer);
+                resolve(pos);
+              },
+              () => {
+                clearTimeout(timer);
+                resolve(null);
+              },
+              { enableHighAccuracy: false, timeout: 300, maximumAge: 300000 }
+            );
+          });
+          if (position) {
+            submitData.location = {
+              latitude: position.coords.latitude,
+              longitude: position.coords.longitude,
+              accuracy: position.coords.accuracy,
+              source: "browser",
+            };
+          }
+        } catch {
+          /* geolocation not available */
+        }
+      }
 
-    // ✅ FIX: Pass tenantSlug and formId as separate parameters
-    const tenantSlug = tenant?.slug || 'default';
-    const formId = id!;
-    
-    const submissionResult = await apiClient.createResponse(
-      tenantSlug,  // First param: tenant slug
-      formId,      // Second param: form ID
-      submitData   // Third param: submission data
-    );
+      console.log("📤 Calling apiClient.createResponse with submitData...");
+      const tenantSlug = tenant?.slug || 'default';
+      const formId = id!;
 
-    console.log("✅ createResponse SUCCESS! Result:", submissionResult);
+      // Super-fast direct creation
+      const submissionResult = await apiClient.createResponse(
+        tenantSlug,
+        formId,
+        submitData
+      );
 
-    const responseId =
-      submissionResult?.response?.id ||
-      submissionResult?.response?._id ||
-      submissionResult?.id ||
-      submissionResult?._id;
+      console.log("✅ createResponse SUCCESS! Result:", submissionResult);
 
-    console.log("📝 Response ID:", responseId);
+      const responseId =
+        submissionResult?.response?.id ||
+        submissionResult?.response?._id ||
+        submissionResult?.id ||
+        submissionResult?._id;
 
-    const respCount = submissionResult?.count || 1;
-    const successMsg = respCount > 1
-      ? `Successfully submitted ${respCount} responses for chassis range!`
-      : "Response submitted successfully!";
+      const respCount = submissionResult?.count || 1;
+      const successMsg = respCount > 1
+        ? `Successfully submitted ${respCount} responses for chassis range!`
+        : "Response submitted successfully!";
 
-    // Auto-assign
-    if (responseId && tenant?._id) {
-      try {
-        await apiClient.autoAssignResponse(responseId, {
+      // Auto-assign in background without blocking UI
+      if (responseId && tenant?._id) {
+        apiClient.autoAssignResponse(responseId, {
           tenantId: tenant._id,
-        });
-        console.log("✅ Auto-assign successful");
-        showSuccess(respCount > 1 ? `Successfully submitted and assigned ${respCount} responses for chassis range!` : "Response submitted and assigned successfully!");
-      } catch (assignErr) {
-        console.warn("Auto-assign failed:", assignErr);
-        showSuccess(successMsg);
+        }).catch((err) => console.warn("Auto-assign background notice:", err));
       }
-    } else {
+
       showSuccess(successMsg);
-    }
 
-    // Stop heartbeat
-    if (heartbeatIntervalRef.current)
-      clearInterval(heartbeatIntervalRef.current);
+      // Stop heartbeat
+      if (heartbeatIntervalRef.current) {
+        clearInterval(heartbeatIntervalRef.current);
+      }
 
-    console.log(`🏃 Navigating to /forms/${id}/analytics?tab=responses`);
-    console.log("Current path:", window.location.pathname);
-
-    setTimeout(() => {
-      console.log("🏃 Navigating NOW to responses tab...");
+      console.log(`🏃 Navigating immediately to /forms/${id}/analytics?tab=responses`);
       navigate(`/forms/${id}/analytics?tab=responses`);
-    }, 100);
-  } catch (err: any) {
-    console.error("❌ Submission failed:", err);
-    console.error("❌ Error details:", err?.message, err?.stack);
-    showError(err?.message || "Failed to submit response. Please try again.");
-    throw err;
-  }
-};
+    } catch (err: any) {
+      console.error("❌ Submission failed:", err);
+      showError(err?.message || "Failed to submit response. Please try again.");
+      throw err;
+    }
+  };
 
   // ── Render states ──────────────────────────────────────────────────────────
   if (loading) {

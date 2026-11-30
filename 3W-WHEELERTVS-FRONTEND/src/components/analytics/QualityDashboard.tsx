@@ -3786,20 +3786,18 @@ export const QualityDashboard: React.FC = () => {
                 </div>
               )}
 
-              {/* DEDICATED PERFORMANCE TABLE TAB */}
-              {activeTab === 'performance-table' && (
-                <div className="p-4 bg-gray-50/50 min-h-[600px]">
-                  <PerformanceTable
-                    startDate={startDate}
-                    endDate={endDate}
-                    formIds={selectedFormIds.length > 0 ? selectedFormIds : undefined}
-                    formTitlesMap={formTitlesMap}
-                    title={selectedFormIds.length > 1 ? `Combined Performance Table (${selectedFormIds.length} Forms)` : undefined}
-                    selectedSlice={selectedSlice}
-                    onClearSlice={() => handleSelectSlice('all')}
-                  />
-                </div>
-              )}
+              {/* DEDICATED PERFORMANCE TABLE TAB (kept mounted for instant 0ms tab switching) */}
+              <div className={`p-4 bg-gray-50/50 min-h-[600px] ${activeTab === 'performance-table' ? 'block' : 'hidden'}`}>
+                <PerformanceTable
+                  startDate={startDate}
+                  endDate={endDate}
+                  formIds={selectedFormIds.length > 0 ? selectedFormIds : undefined}
+                  formTitlesMap={formTitlesMap}
+                  title={selectedFormIds.length > 1 ? `Combined Performance Table (${selectedFormIds.length} Forms)` : undefined}
+                  selectedSlice={selectedSlice}
+                  onClearSlice={() => handleSelectSlice('all')}
+                />
+              </div>
 
               {/* FORMS DATA GRID (Each form of this login shown with summary metrics) */}
               {activeTab === 'data' && (
