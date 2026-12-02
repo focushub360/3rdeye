@@ -2023,17 +2023,22 @@ const PerformanceTable = ({
 
     tenantGroupsMap.forEach((g) => {
       // Reconcile plant-level pending values using form breakdowns and inspector totals
-      g.totals.tvsPending = g.rows.reduce(
-        (sum: number, r: any) => sum + (r.tvsReviewPending !== undefined ? r.tvsReviewPending : Math.max(0, (r.dispatched || 0) - (r.tvsTotalReviewed || 0))),
-        0
-      );
       if (g.formBreakdown && g.formBreakdown.length > 0) {
+        g.totals.tvsPending = g.formBreakdown.reduce(
+          (sum: number, f: any) => sum + (f.tvsReviewPending !== undefined ? f.tvsReviewPending : (f.tvsPending !== undefined ? f.tvsPending : Math.max(0, (f.dispatched || 0) - (f.tvsTotalReviewed || 0)))),
+          0
+        );
         g.totals.reviewPending = g.formBreakdown.reduce(
           (sum: number, f: any) => sum + Math.max(0, (f.dispatched || 0) - (f.biwTotalReviewed || 0)),
           0
         );
         g.totals.dispatchPending = g.formBreakdown.reduce(
           (sum: number, f: any) => sum + Math.max(0, ((f.directOk || 0) + (f.reworkQcCompleted || 0)) - (f.dispatched || 0)),
+          0
+        );
+      } else {
+        g.totals.tvsPending = g.rows.reduce(
+          (sum: number, r: any) => sum + (r.tvsReviewPending !== undefined ? r.tvsReviewPending : Math.max(0, (r.dispatched || 0) - (r.tvsTotalReviewed || 0))),
           0
         );
       }
@@ -2466,59 +2471,59 @@ const PerformanceTable = ({
             </button>
           </div>
         ) : (
-          <div className="max-h-[600px] overflow-y-auto">
+          <div className="max-h-[600px] overflow-x-auto overflow-y-auto">
             <table className="w-full text-[11px] text-left border-collapse">
-              <thead className="bg-gray-50/90 dark:bg-gray-700/90 sticky top-0 z-10 text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+              <thead className="bg-gray-50/90 dark:bg-gray-700/90 sticky top-0 z-10 text-gray-700 dark:text-gray-300 uppercase tracking-tight">
                 {/* Grouped Section Header Row */}
-                <tr className="border-b border-gray-200 dark:border-gray-600 text-[9px] font-black">
+                <tr className="border-b border-gray-200 dark:border-gray-600 text-[8.5px] font-black">
                   <th
                     colSpan={(isSuperAdmin ? 1 : 0) + 1 + performanceStatuses.filter(s => s !== "Dispatched").length + 1 + (performanceStatuses.includes("Dispatched") ? 1 : 0)}
-                    className="px-3 py-1.5 bg-gray-100/70 dark:bg-gray-800/70 text-gray-500 dark:text-gray-400 text-left tracking-widest uppercase border-r border-gray-200 dark:border-gray-700"
+                    className="px-2 py-1 bg-gray-100/70 dark:bg-gray-800/70 text-gray-500 dark:text-gray-400 text-left tracking-wider uppercase border-r border-gray-200 dark:border-gray-700"
                   >
                     Inspection & Dispatch
                   </th>
                   <th
                     colSpan={1}
-                    className="px-2 py-1.5 bg-gray-100/70 dark:bg-gray-800/70 text-gray-600 dark:text-gray-300 text-center tracking-widest uppercase border-r border-gray-200 dark:border-gray-700"
+                    className="px-1 py-1 bg-gray-100/70 dark:bg-gray-800/70 text-gray-600 dark:text-gray-300 text-center tracking-wider uppercase border-r border-gray-200 dark:border-gray-700"
                   >
-                    Submission
+                    Sub.
                   </th>
                   <th
                     colSpan={5}
-                    className="px-3 py-1.5 bg-purple-100/80 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 text-center tracking-widest uppercase border-x-2 border-purple-300 dark:border-purple-600 shadow-sm"
+                    className="px-1.5 py-1 bg-purple-100/80 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 text-center tracking-wider uppercase border-x-2 border-purple-300 dark:border-purple-600 shadow-sm"
                   >
-                    ✦ BIW Review Section ✦
+                    ✦ BIW Review ✦
                   </th>
                   <th
                     colSpan={5}
-                    className="px-3 py-1.5 bg-blue-100/80 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 text-center tracking-widest uppercase border-x-2 border-blue-300 dark:border-blue-600 shadow-sm"
+                    className="px-1.5 py-1 bg-blue-100/80 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 text-center tracking-wider uppercase border-x-2 border-blue-300 dark:border-blue-600 shadow-sm"
                   >
-                    ✦ TVS Review Section ✦
+                    ✦ TVS Review ✦
                   </th>
                   {showReviewerSection && (
                     <th
                       colSpan={5}
-                      className="px-3 py-1.5 bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-200 text-center tracking-widest uppercase border-x-2 border-emerald-300 dark:border-emerald-600 shadow-sm"
+                      className="px-1.5 py-1 bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-200 text-center tracking-wider uppercase border-x-2 border-emerald-300 dark:border-emerald-600 shadow-sm"
                     >
-                      ✦ Reviewer Section ✦
+                      ✦ Reviewer ✦
                     </th>
                   )}
                   <th
                     colSpan={3}
-                    className="px-3 py-1.5 bg-gray-100/70 dark:bg-gray-800/70 text-gray-500 dark:text-gray-400 text-center tracking-widest uppercase border-l border-gray-200 dark:border-gray-700"
+                    className="px-1.5 py-1 bg-gray-100/70 dark:bg-gray-800/70 text-gray-500 dark:text-gray-400 text-center tracking-wider uppercase border-l border-gray-200 dark:border-gray-700"
                   >
                     Evaluation
                   </th>
                 </tr>
                 {/* Column Labels Row */}
-                <tr className="text-[9px] font-black">
+                <tr className="text-[8.5px] font-black leading-[1.15]">
                   {isSuperAdmin && (
                     <th
                       onClick={() => handleSort("tenant")}
-                      className="px-2 py-2 border-b border-gray-200 dark:border-gray-700 whitespace-nowrap cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group"
+                      className="px-1.5 py-1.5 border-b border-gray-200 dark:border-gray-700 cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group"
                       title="Click to sort by Tenant"
                     >
-                      <div className="inline-flex items-center gap-1">
+                      <div className="inline-flex items-center gap-0.5">
                         <span>Tenant</span>
                         {renderSortIcon("tenant")}
                       </div>
@@ -2526,10 +2531,10 @@ const PerformanceTable = ({
                   )}
                   <th
                     onClick={() => handleSort("name")}
-                    className="px-2 py-2 border-b border-gray-200 dark:border-gray-700 whitespace-nowrap cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group"
+                    className="px-2 py-1.5 border-b border-gray-200 dark:border-gray-700 min-w-[125px] cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group"
                     title="Click to sort by User Name"
                   >
-                    <div className="inline-flex items-center gap-1">
+                    <div className="inline-flex items-center gap-0.5">
                       <span>User Name</span>
                       {renderSortIcon("name")}
                     </div>
@@ -2540,10 +2545,10 @@ const PerformanceTable = ({
                       <th
                         key={status}
                         onClick={() => handleSort(status)}
-                        className={`px-2 py-2 border-b border-gray-200 dark:border-gray-700 whitespace-nowrap text-center text-indigo-600 cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group ${isSliceActive(status) ? "bg-purple-100 dark:bg-purple-900/60 ring-2 ring-inset ring-purple-600 font-black" : ""}`}
+                        className={`px-1 py-1.5 border-b border-gray-200 dark:border-gray-700 text-center text-indigo-600 cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group ${isSliceActive(status) ? "bg-purple-100 dark:bg-purple-900/60 ring-2 ring-inset ring-purple-600 font-black" : ""}`}
                         title={`Click to sort by ${status}`}
                       >
-                        <div className="inline-flex items-center gap-1 justify-center">
+                        <div className="inline-flex items-center gap-0.5 justify-center">
                           <span>{status}</span>
                           {renderSortIcon(status)}
                         </div>
@@ -2551,135 +2556,135 @@ const PerformanceTable = ({
                     ))}
                   <th
                     onClick={() => handleSort("dispatchPending")}
-                    className={`px-2 py-2 border-b border-gray-200 dark:border-gray-700 whitespace-nowrap text-center text-violet-600 cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group ${isSliceActive("dispatchPending") ? "bg-purple-100 dark:bg-purple-900/60 ring-2 ring-inset ring-purple-600 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b border-gray-200 dark:border-gray-700 text-center text-violet-600 cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group ${isSliceActive("dispatchPending") ? "bg-purple-100 dark:bg-purple-900/60 ring-2 ring-inset ring-purple-600 font-black" : ""}`}
                     title="Click to sort by Dispatch Pending"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>Dispatch Pending</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Disp. Pend.</span>
                       {renderSortIcon("dispatchPending")}
                     </div>
                   </th>
                   {performanceStatuses.includes("Dispatched") && (
                     <th
                       onClick={() => handleSort("dispatched")}
-                      className={`px-2 py-2 border-b border-gray-200 dark:border-gray-700 whitespace-nowrap text-center text-indigo-600 cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group ${isSliceActive("dispatched") ? "bg-purple-100 dark:bg-purple-900/60 ring-2 ring-inset ring-purple-600 font-black" : ""}`}
+                      className={`px-1 py-1.5 border-b border-gray-200 dark:border-gray-700 text-center text-indigo-600 cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group ${isSliceActive("dispatched") ? "bg-purple-100 dark:bg-purple-900/60 ring-2 ring-inset ring-purple-600 font-black" : ""}`}
                       title="Click to sort by Dispatched"
                     >
-                      <div className="inline-flex items-center gap-1 justify-center">
-                        <span>Dispatched</span>
+                      <div className="inline-flex items-center gap-0.5 justify-center">
+                        <span>Disp.</span>
                         {renderSortIcon("dispatched")}
                       </div>
                     </th>
                   )}
                   <th
                     onClick={() => handleSort("totalSubmitted")}
-                    className="px-2 py-2 border-b border-r border-gray-200 dark:border-gray-700 whitespace-nowrap text-center cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group"
+                    className="px-1 py-1.5 border-b border-r border-gray-200 dark:border-gray-700 text-center cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group"
                     title="Click to sort by Total Submitted"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>Total Submitted</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Total Sub.</span>
                       {renderSortIcon("totalSubmitted")}
                     </div>
                   </th>
                   {/* BIW Review Section Columns */}
                   <th
                     onClick={() => handleSort("totalReviewed")}
-                    className={`px-2 py-2 border-b border-l border-purple-200 dark:border-purple-800 bg-purple-50/60 dark:bg-purple-950/30 whitespace-nowrap text-center text-purple-800 dark:text-purple-200 cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("totalReviewed") ? "bg-purple-200 dark:bg-purple-900/80 ring-2 ring-inset ring-purple-600 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b border-l border-purple-200 dark:border-purple-800 bg-purple-50/60 dark:bg-purple-950/30 text-center text-purple-800 dark:text-purple-200 cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("totalReviewed") ? "bg-purple-200 dark:bg-purple-900/80 ring-2 ring-inset ring-purple-600 font-black" : ""}`}
                     title="Click to sort by Total Reviewed"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>Total Reviewed</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Rev.</span>
                       {renderSortIcon("totalReviewed")}
                     </div>
                   </th>
                   <th
                     onClick={() => handleSort("reviewPending")}
-                    className={`px-2 py-2 border-b bg-purple-50/60 dark:bg-purple-950/30 whitespace-nowrap text-center text-amber-600 dark:text-amber-400 cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("reviewPending") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b bg-purple-50/60 dark:bg-purple-950/30 text-center text-amber-600 dark:text-amber-400 cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("reviewPending") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
                     title="Click to sort by Review Pending"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>Review Pending</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Pend.</span>
                       {renderSortIcon("reviewPending")}
                     </div>
                   </th>
                   <th
                     onClick={() => handleSort("accepted")}
-                    className={`px-2 py-2 border-b bg-purple-50/60 dark:bg-purple-950/30 whitespace-nowrap text-center text-green-600 dark:text-green-400 font-extrabold cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("accepted") ? "bg-green-100 dark:bg-green-900/80 ring-2 ring-inset ring-green-600 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b bg-purple-50/60 dark:bg-purple-950/30 text-center text-green-600 dark:text-green-400 font-extrabold cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("accepted") ? "bg-green-100 dark:bg-green-900/80 ring-2 ring-inset ring-green-600 font-black" : ""}`}
                     title="Click to sort by BIW Accepted"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>BIW Accepted</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Acc.</span>
                       {renderSortIcon("accepted")}
                     </div>
                   </th>
                   <th
                     onClick={() => handleSort("rejectedReview")}
-                    className={`px-2 py-2 border-b bg-purple-50/60 dark:bg-purple-950/30 whitespace-nowrap text-center text-red-600 dark:text-red-400 font-extrabold cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("Rejected") ? "bg-red-100 dark:bg-red-900/80 ring-2 ring-inset ring-red-600 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b bg-purple-50/60 dark:bg-purple-950/30 text-center text-red-600 dark:text-red-400 font-extrabold cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("Rejected") ? "bg-red-100 dark:bg-red-900/80 ring-2 ring-inset ring-red-600 font-black" : ""}`}
                     title="Click to sort by BIW Rejected"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>BIW Rejected</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Rej.</span>
                       {renderSortIcon("rejectedReview")}
                     </div>
                   </th>
                   <th
                     onClick={() => handleSort("reworked")}
-                    className={`px-2 py-2 border-b border-r border-purple-200 dark:border-purple-800 bg-purple-50/60 dark:bg-purple-950/30 whitespace-nowrap text-center text-orange-600 dark:text-orange-400 font-extrabold cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("Rework QC Pending") ? "bg-orange-100 dark:bg-orange-900/80 ring-2 ring-inset ring-orange-600 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b border-r border-purple-200 dark:border-purple-800 bg-purple-50/60 dark:bg-purple-950/30 text-center text-orange-600 dark:text-orange-400 font-extrabold cursor-pointer hover:bg-purple-100/80 dark:hover:bg-purple-900/50 select-none group ${isSliceActive("Rework QC Pending") ? "bg-orange-100 dark:bg-orange-900/80 ring-2 ring-inset ring-orange-600 font-black" : ""}`}
                     title="Click to sort by BIW Reworked"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>BIW Reworked</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Rew.</span>
                       {renderSortIcon("reworked")}
                     </div>
                   </th>
                   {/* TVS Review Section Columns */}
                   <th
                     onClick={() => handleSort("tvsTotalReviewed")}
-                    className={`px-2 py-2 border-b border-l border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/30 whitespace-nowrap text-center text-blue-800 dark:text-blue-200 cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsTotalReviewed") ? "bg-blue-200 dark:bg-blue-900/80 ring-2 ring-inset ring-blue-600 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b border-l border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/30 text-center text-blue-800 dark:text-blue-200 cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsTotalReviewed") ? "bg-blue-200 dark:bg-blue-900/80 ring-2 ring-inset ring-blue-600 font-black" : ""}`}
                     title="Click to sort by TVS Reviewed"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>TVS Reviewed</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Rev.</span>
                       {renderSortIcon("tvsTotalReviewed")}
                     </div>
                   </th>
                   <th
                     onClick={() => handleSort("tvsReviewPending")}
-                    className={`px-2 py-2 border-b bg-blue-50/60 dark:bg-blue-950/30 whitespace-nowrap text-center text-amber-600 dark:text-amber-400 cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsReviewPending") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b bg-blue-50/60 dark:bg-blue-950/30 text-center text-amber-600 dark:text-amber-400 cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsReviewPending") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
                     title="Click to sort by TVS Pending"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>TVS Pending</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Pend.</span>
                       {renderSortIcon("tvsReviewPending")}
                     </div>
                   </th>
                   <th
                     onClick={() => handleSort("tvsAccepted")}
-                    className={`px-2 py-2 border-b bg-blue-50/60 dark:bg-blue-950/30 whitespace-nowrap text-center text-emerald-600 dark:text-emerald-400 font-extrabold cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsAccepted") ? "bg-emerald-100 dark:bg-emerald-900/80 ring-2 ring-inset ring-emerald-600 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b bg-blue-50/60 dark:bg-blue-950/30 text-center text-emerald-600 dark:text-emerald-400 font-extrabold cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsAccepted") ? "bg-emerald-100 dark:bg-emerald-900/80 ring-2 ring-inset ring-emerald-600 font-black" : ""}`}
                     title="Click to sort by TVS Accepted"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>TVS Accepted</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Acc.</span>
                       {renderSortIcon("tvsAccepted")}
                     </div>
                   </th>
                   <th
                     onClick={() => handleSort("tvsRejected")}
-                    className={`px-2 py-2 border-b bg-blue-50/60 dark:bg-blue-950/30 whitespace-nowrap text-center text-rose-600 dark:text-rose-400 font-extrabold cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsRejected") ? "bg-rose-100 dark:bg-rose-900/80 ring-2 ring-inset ring-rose-600 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b bg-blue-50/60 dark:bg-blue-950/30 text-center text-rose-600 dark:text-rose-400 font-extrabold cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsRejected") ? "bg-rose-100 dark:bg-rose-900/80 ring-2 ring-inset ring-rose-600 font-black" : ""}`}
                     title="Click to sort by TVS Rejected"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>TVS Rejected</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Rej.</span>
                       {renderSortIcon("tvsRejected")}
                     </div>
                   </th>
                   <th
                     onClick={() => handleSort("tvsReworked")}
-                    className={`px-2 py-2 border-b border-r border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/30 whitespace-nowrap text-center text-amber-600 dark:text-amber-400 font-extrabold cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsReworked") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
+                    className={`px-1 py-1.5 border-b border-r border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/30 text-center text-amber-600 dark:text-amber-400 font-extrabold cursor-pointer hover:bg-blue-100/80 dark:hover:bg-blue-900/50 select-none group ${isSliceActive("tvsReworked") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
                     title="Click to sort by TVS Rework"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>TVS Rework</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Rew.</span>
                       {renderSortIcon("tvsReworked")}
                     </div>
                   </th>
@@ -2688,51 +2693,51 @@ const PerformanceTable = ({
                     <>
                       <th
                         onClick={() => handleSort("reviewedTotal")}
-                        className={`px-2 py-2 border-b border-l border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 whitespace-nowrap text-center text-emerald-800 dark:text-emerald-200 cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedTotal") ? "bg-emerald-200 dark:bg-emerald-900/80 ring-2 ring-inset ring-emerald-600 font-black" : ""}`}
+                        className={`px-1 py-1.5 border-b border-l border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 text-center text-emerald-800 dark:text-emerald-200 cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedTotal") ? "bg-emerald-200 dark:bg-emerald-900/80 ring-2 ring-inset ring-emerald-600 font-black" : ""}`}
                         title="Click to sort by Reviewed"
                       >
-                        <div className="inline-flex items-center gap-1 justify-center">
-                          <span>Reviewed</span>
+                        <div className="inline-flex items-center gap-0.5 justify-center">
+                          <span>Rev.</span>
                           {renderSortIcon("reviewedTotal")}
                         </div>
                       </th>
                       <th
                         onClick={() => handleSort("reviewedPending")}
-                        className={`px-2 py-2 border-b bg-emerald-50/60 dark:bg-emerald-950/30 whitespace-nowrap text-center text-amber-600 dark:text-amber-400 cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedPending") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
+                        className={`px-1 py-1.5 border-b bg-emerald-50/60 dark:bg-emerald-950/30 text-center text-amber-600 dark:text-amber-400 cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedPending") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
                         title="Click to sort by Review Pending"
                       >
-                        <div className="inline-flex items-center gap-1 justify-center">
-                          <span>Pending</span>
+                        <div className="inline-flex items-center gap-0.5 justify-center">
+                          <span>Pend.</span>
                           {renderSortIcon("reviewedPending")}
                         </div>
                       </th>
                       <th
                         onClick={() => handleSort("reviewedAccepted")}
-                        className={`px-2 py-2 border-b bg-emerald-50/60 dark:bg-emerald-950/30 whitespace-nowrap text-center text-emerald-600 dark:text-emerald-400 font-extrabold cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedAccepted") ? "bg-emerald-100 dark:bg-emerald-900/80 ring-2 ring-inset ring-emerald-600 font-black" : ""}`}
+                        className={`px-1 py-1.5 border-b bg-emerald-50/60 dark:bg-emerald-950/30 text-center text-emerald-600 dark:text-emerald-400 font-extrabold cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedAccepted") ? "bg-emerald-100 dark:bg-emerald-900/80 ring-2 ring-inset ring-emerald-600 font-black" : ""}`}
                         title="Click to sort by Accepted"
                       >
-                        <div className="inline-flex items-center gap-1 justify-center">
-                          <span>Accepted</span>
+                        <div className="inline-flex items-center gap-0.5 justify-center">
+                          <span>Acc.</span>
                           {renderSortIcon("reviewedAccepted")}
                         </div>
                       </th>
                       <th
                         onClick={() => handleSort("reviewedRejected")}
-                        className={`px-2 py-2 border-b bg-emerald-50/60 dark:bg-emerald-950/30 whitespace-nowrap text-center text-rose-600 dark:text-rose-400 font-extrabold cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedRejected") ? "bg-rose-100 dark:bg-rose-900/80 ring-2 ring-inset ring-rose-600 font-black" : ""}`}
+                        className={`px-1 py-1.5 border-b bg-emerald-50/60 dark:bg-emerald-950/30 text-center text-rose-600 dark:text-rose-400 font-extrabold cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedRejected") ? "bg-rose-100 dark:bg-rose-900/80 ring-2 ring-inset ring-rose-600 font-black" : ""}`}
                         title="Click to sort by Rejected"
                       >
-                        <div className="inline-flex items-center gap-1 justify-center">
-                          <span>Rejected</span>
+                        <div className="inline-flex items-center gap-0.5 justify-center">
+                          <span>Rej.</span>
                           {renderSortIcon("reviewedRejected")}
                         </div>
                       </th>
                       <th
                         onClick={() => handleSort("reviewedRework")}
-                        className={`px-2 py-2 border-b border-r border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 whitespace-nowrap text-center text-amber-600 dark:text-amber-400 font-extrabold cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedRework") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
+                        className={`px-1 py-1.5 border-b border-r border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 text-center text-amber-600 dark:text-amber-400 font-extrabold cursor-pointer hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 select-none group ${isSliceActive("reviewedRework") ? "bg-amber-100 dark:bg-amber-900/80 ring-2 ring-inset ring-amber-500 font-black" : ""}`}
                         title="Click to sort by Rework"
                       >
-                        <div className="inline-flex items-center gap-1 justify-center">
-                          <span>Rework</span>
+                        <div className="inline-flex items-center gap-0.5 justify-center">
+                          <span>Rew.</span>
                           {renderSortIcon("reviewedRework")}
                         </div>
                       </th>
@@ -2740,11 +2745,11 @@ const PerformanceTable = ({
                   )}
                   <th
                     onClick={() => handleSort("performanceScore")}
-                    className="px-2 py-2 border-b border-gray-200 dark:border-gray-700 whitespace-nowrap text-center cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group"
+                    className="px-1 py-1.5 border-b border-gray-200 dark:border-gray-700 text-center cursor-pointer hover:bg-gray-100/80 dark:hover:bg-gray-800/80 select-none group"
                     title="Click to sort by Performance Score"
                   >
-                    <div className="inline-flex items-center gap-1 justify-center">
-                      <span>Performance Score</span>
+                    <div className="inline-flex items-center gap-0.5 justify-center">
+                      <span>Score</span>
                       {renderSortIcon("performanceScore")}
                       <button
                         type="button"
@@ -2752,18 +2757,18 @@ const PerformanceTable = ({
                           e.stopPropagation();
                           setShowPerformanceGuide(true);
                         }}
-                        className="p-1 rounded-full text-purple-600 hover:text-purple-700 hover:bg-purple-100 dark:hover:bg-purple-900/40 transition-colors cursor-pointer"
+                        className="p-0.5 rounded-full text-purple-600 hover:text-purple-700 hover:bg-purple-100 dark:hover:bg-purple-900/40 transition-colors cursor-pointer"
                         title="View Performance Score Formula & Calculation Guide"
                         aria-label="View Performance Score Formula & Calculation Guide"
                       >
-                        <Info className="w-3.5 h-3.5" />
+                        <Info className="w-3 h-3" />
                       </button>
                     </div>
                   </th>
-                  <th className="px-2 py-2 border-b border-gray-200 dark:border-gray-700 whitespace-nowrap text-center">
-                    Performance Category
+                  <th className="px-1 py-1.5 border-b border-gray-200 dark:border-gray-700 text-center">
+                    Category
                   </th>
-                  <th className="px-2 py-2 border-b border-gray-200 dark:border-gray-700 whitespace-nowrap text-center">
+                  <th className="px-1 py-1.5 border-b border-gray-200 dark:border-gray-700 text-center">
                     Actions
                   </th>
                 </tr>
@@ -4719,8 +4724,12 @@ const PerformanceTable = ({
                         const q = new URLSearchParams();
                         q.set("tab", "responses");
                         q.set("metricLabel", pinnedBreakdown.metric);
-                        if (effectiveStartDate) q.set("startDate", effectiveStartDate);
-                        if (effectiveEndDate) q.set("endDate", effectiveEndDate);
+                        if (effectiveStartDate || effectiveEndDate) {
+                          if (effectiveStartDate) q.set("startDate", effectiveStartDate);
+                          if (effectiveEndDate) q.set("endDate", effectiveEndDate);
+                        } else {
+                          q.set("dateRange", "all");
+                        }
 
                         const mk = pinnedBreakdown.metricKey;
                         const names = pinnedBreakdown.inspectorNames || [];

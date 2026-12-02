@@ -981,8 +981,9 @@ export const submitReview = async (req, res) => {
     }
 
     // 🔒 2. Review Eligibility: Active rework and rejected units CANNOT receive TVS review
+    // (Rule 5D: Dispatched units are already cleared & resolved to Accepted / Rework Accepted)
     const targetRespStatus = String(targetResponse.status || '').toLowerCase().trim();
-    if (!isClearReview && ((targetRespStatus.includes('rework') && !targetRespStatus.includes('rework accepted')) || targetRespStatus.includes('reject'))) {
+    if (!isClearReview && !targetResponse.isDispatched && ((targetRespStatus.includes('rework') && !targetRespStatus.includes('rework accepted')) || targetRespStatus.includes('reject'))) {
       return res.status(400).json({
         success: false,
         message: 'Units under active rework or rejected are not eligible for review. Only Direct Ok, Accepted, or Rework Accepted units can be reviewed.'

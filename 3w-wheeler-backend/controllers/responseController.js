@@ -4731,8 +4731,9 @@ export const updateResponse = async (req, res) => {
         }
 
         // 🔒 Review Eligibility: Active rework and rejected units CANNOT receive BIW review
+        // (Rule 5D: Dispatched units are already cleared & resolved to Accepted / Rework Accepted)
         const currentRespStatus = String(response.status || '').toLowerCase().trim();
-        if ((currentRespStatus.includes('rework') && !currentRespStatus.includes('rework accepted')) || currentRespStatus.includes('reject')) {
+        if (!response.isDispatched && ((currentRespStatus.includes('rework') && !currentRespStatus.includes('rework accepted')) || currentRespStatus.includes('reject'))) {
           return res.status(400).json({
             success: false,
             message: 'Units under active rework or rejected are not eligible for review. Only Direct Ok, Accepted, or Rework Accepted units can be reviewed.'
@@ -5458,9 +5459,6 @@ export const getResponsesByForm = async (req, res) => {
     if (tvsStatusParam) {
       query.isDispatched = true;
       const ts = String(tvsStatusParam).toLowerCase().trim();
-      if (!query.status || ts === 'rework' || ts === 'defects' || ts === 'rejected' || ts === 'pending') {
-        query.status = { $nin: ['Rework', 'Rework 1', 'Rework 2', 'Rejected', 'rework', 'rework 1', 'rework 2', 'rejected'] };
-      }
 
       // Memory cache for Review.distinct queries with 15s TTL to eliminate redundant collection scans
       if (!global._tvsReviewDistinctCache) {
@@ -5504,9 +5502,16 @@ export const getResponsesByForm = async (req, res) => {
           { 'review.reviewOption': 'Accepted' }
         ];
         if (reviewDocIds.length > 0) {
-          orConditions.push({ id: { $in: reviewDocIds } });
           const validObjIds = reviewDocIds.filter(rid => mongoose.Types.ObjectId.isValid(rid)).map(rid => new mongoose.Types.ObjectId(rid));
-          if (validObjIds.length > 0) orConditions.push({ _id: { $in: validObjIds } });
+          const idMatchOr = [{ id: { $in: reviewDocIds } }];
+          if (validObjIds.length > 0) idMatchOr.push({ _id: { $in: validObjIds } });
+          orConditions.push({
+            $and: [
+              { 'review.status': { $nin: ['Rework', 'Reworked', 'Rejected'] } },
+              { 'review.reviewOption': { $nin: ['Rework', 'Reworked', 'Rejected'] } },
+              { $or: idMatchOr }
+            ]
+          });
         }
         if (!query.$and) query.$and = [];
         query.$and.push({ $or: orConditions });
@@ -5522,9 +5527,16 @@ export const getResponsesByForm = async (req, res) => {
           { 'review.reviewOption': { $in: ['Rework', 'Reworked', 'Rejected'] } }
         ];
         if (reviewDocIds.length > 0) {
-          orConditions.push({ id: { $in: reviewDocIds } });
           const validObjIds = reviewDocIds.filter(rid => mongoose.Types.ObjectId.isValid(rid)).map(rid => new mongoose.Types.ObjectId(rid));
-          if (validObjIds.length > 0) orConditions.push({ _id: { $in: validObjIds } });
+          const idMatchOr = [{ id: { $in: reviewDocIds } }];
+          if (validObjIds.length > 0) idMatchOr.push({ _id: { $in: validObjIds } });
+          orConditions.push({
+            $and: [
+              { 'review.status': { $nin: ['Accepted'] } },
+              { 'review.reviewOption': { $nin: ['Accepted'] } },
+              { $or: idMatchOr }
+            ]
+          });
         }
         if (!query.$and) query.$and = [];
         query.$and.push({ $or: orConditions });
@@ -6101,8 +6113,8 @@ export const getResponsesByForm = async (req, res) => {
     );
 
     // Query parent/child matches if we have responses on this page and this form has parent/child relationships or follow-up responses
-    // Skip for analytics queries because charts do not need table parent/child column linkage
-    if (!isAnalytics && responses.length > 0 && (isChildForm || isParentForm || hasFollowUpResponsesInBatch)) {
+    // Skip for analytics queries unless includeParentMatch=true is explicitly requested
+    if ((!isAnalytics || req.query.includeParentMatch === 'true') && responses.length > 0 && (isChildForm || isParentForm || hasFollowUpResponsesInBatch)) {
       const pageChassisList = responses.map(r => getChassisFromDoc(r)).filter(Boolean);
       const chassisStringsSet = new Set();
       pageChassisList.forEach(c => {

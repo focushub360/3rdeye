@@ -1,0 +1,453 @@
+import * as XLSX from 'xlsx-js-style';
+
+export interface DailyReportInput {
+  summary: any;
+  formsSummary: any[];
+  inspectors: any[];
+  defectBreakdown: any[];
+  rawResponses: any[];
+  performanceUsers?: any[];
+  selectedFormNames?: string;
+  dateLabel?: string;
+}
+
+const THIN_BORDER = {
+  top: { style: 'thin', color: { rgb: '000000' } },
+  bottom: { style: 'thin', color: { rgb: '000000' } },
+  left: { style: 'thin', color: { rgb: '000000' } },
+  right: { style: 'thin', color: { rgb: '000000' } }
+};
+
+const STYLE_YELLOW_BANNER = {
+  font: { name: 'Arial', sz: 11, bold: true, color: { rgb: '000000' } },
+  fill: { patternType: 'solid', fgColor: { rgb: 'FFFF00' } },
+  alignment: { horizontal: 'center', vertical: 'center' },
+  border: THIN_BORDER
+};
+
+const STYLE_GREEN_BANNER = {
+  font: { name: 'Arial', sz: 12, bold: true, color: { rgb: '000000' } },
+  fill: { patternType: 'solid', fgColor: { rgb: 'C6EFCE' } },
+  alignment: { horizontal: 'left', vertical: 'center' },
+  border: THIN_BORDER
+};
+
+const STYLE_GREEN_CENTER = {
+  font: { name: 'Arial', sz: 11, bold: true, color: { rgb: '000000' } },
+  fill: { patternType: 'solid', fgColor: { rgb: 'C6EFCE' } },
+  alignment: { horizontal: 'center', vertical: 'center' },
+  border: THIN_BORDER
+};
+
+const STYLE_PEACH_HEADER = {
+  font: { name: 'Arial', sz: 10, bold: true, color: { rgb: '000000' } },
+  fill: { patternType: 'solid', fgColor: { rgb: 'FCE4D6' } },
+  alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+  border: THIN_BORDER
+};
+
+const STYLE_CELL_CENTER = {
+  font: { name: 'Arial', sz: 10, color: { rgb: '000000' } },
+  alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+  border: THIN_BORDER
+};
+
+const STYLE_CELL_LEFT = {
+  font: { name: 'Arial', sz: 10, color: { rgb: '000000' } },
+  alignment: { horizontal: 'left', vertical: 'center', wrapText: true },
+  border: THIN_BORDER
+};
+
+const STYLE_CELL_BOLD = {
+  font: { name: 'Arial', sz: 10, bold: true, color: { rgb: '000000' } },
+  alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+  border: THIN_BORDER
+};
+
+function applyCellStyles(ws: any, range: { s: { r: number; c: number }; e: { r: number; c: number } }, style: any) {
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const ref = XLSX.utils.encode_cell({ r, c });
+      if (!ws[ref]) ws[ref] = { t: 's', v: '' };
+      ws[ref].s = style;
+    }
+  }
+}
+
+function deriveShift(dateStr?: string, userShift?: string): string {
+  if (userShift && userShift !== 'None' && userShift !== '-') {
+    return String(userShift).replace(/^Shift\s*/i, '');
+  }
+  if (!dateStr) return 'General';
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return 'General';
+  const h = d.getHours();
+  if (h >= 6 && h < 14) return '1';
+  if (h >= 14 && h < 22) return '2';
+  return '3';
+}
+
+function isPaintedForm(title: string): boolean {
+  const t = String(title || '').toLowerCase();
+  return t.includes('paint') || t.includes('saify') || t.includes('aft') || t.includes('ed ');
+}
+
+function sanitizeSheetName(name: string, used: Set<string>): string {
+  let clean = String(name || 'Sheet')
+    .replace(/[\\/?*[\]:]/g, '-')
+    .trim()
+    .slice(0, 31);
+  if (!clean) clean = 'Form';
+  let candidate = clean;
+  let idx = 2;
+  while (used.has(candidate.toLowerCase())) {
+    const suffix = ` ${idx++}`;
+    candidate = clean.slice(0, 31 - suffix.length) + suffix;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export function buildDailyReportWorkbook(input: DailyReportInput) {
+  const wb = XLSX.utils.book_new();
+  const usedSheetNames = new Set<string>(['summary']);
+  const dateLabel = input.dateLabel || new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
+
+  const forms = input.formsSummary || [];
+  const perfUsers = input.performanceUsers || [];
+  const rawResponses = input.rawResponses || [];
+
+  // Build per-form inspector rows from performanceUsers.formBreakdown (or fallback to formsSummary)
+  const formRowsMap = new Map<string, any[]>();
+  forms.forEach(f => formRowsMap.set(f.title, []));
+
+  if (perfUsers.length > 0) {
+    for (const u of perfUsers) {
+      const breakdown = u.formBreakdown || {};
+      for (const [fId, stats] of Object.entries(breakdown) as Array<[string, any]>) {
+        const matchedForm = forms.find(f => f.id === fId || f._id === fId || f.title === stats.formTitle);
+        if (!matchedForm) continue;
+        const arr = formRowsMap.get(matchedForm.title) || [];
+        arr.push({
+          location: matchedForm.title,
+          shift: deriveShift(undefined, u.shift),
+          inspector: u.name || u.username || 'Unknown',
+          total: stats.totalSubmitted ?? stats.totalChecked ?? 0,
+          directOk: stats.directOk ?? stats.accepted ?? 0,
+          reworkCompleted: stats.reworkAccepted ?? 0,
+          reworkPending: stats.reworkPending ?? 0,
+          rejected: stats.rejected ?? 0,
+          dispatched: stats.dispatched ?? 0,
+          biwAccepted: stats.biwAccepted ?? 0,
+          biwReworked: stats.biwReworked ?? 0,
+          biwRejected: stats.biwRejected ?? 0,
+          tvsAccepted: stats.tvsAccepted ?? 0,
+          tvsReworked: stats.tvsReworked ?? 0,
+          tvsRejected: stats.tvsRejected ?? 0
+        });
+        formRowsMap.set(matchedForm.title, arr);
+      }
+    }
+  }
+
+  // Fallback if performanceUsers wasn't loaded or had no breakdown for a form
+  for (const f of forms) {
+    const existing = formRowsMap.get(f.title) || [];
+    if (existing.length === 0) {
+      existing.push({
+        location: f.title,
+        shift: 'General',
+        inspector: `${f.totalInspectors || 0} Inspectors`,
+        total: f.totalChecked ?? 0,
+        directOk: f.directOkCount ?? f.acceptCount ?? 0,
+        reworkCompleted: f.reworkAcceptedCount ?? 0,
+        reworkPending: f.rework1Count ?? 0,
+        rejected: f.rejectedCount ?? 0,
+        dispatched: f.dispatchedCount ?? 0,
+        biwAccepted: f.biwAcceptCount ?? 0,
+        biwReworked: f.biwDefectCount ?? 0,
+        biwRejected: 0,
+        tvsAccepted: f.tvsAcceptCount ?? 0,
+        tvsReworked: f.tvsReworkCount ?? 0,
+        tvsRejected: f.tvsRejectCount ?? 0
+      });
+      formRowsMap.set(f.title, existing);
+    }
+  }
+
+  // =========================================================================
+  // SHEET 1: Summary (Daily Report_Hosur style)
+  // =========================================================================
+  const summaryRows: any[][] = [];
+  const summaryMerges: any[] = [];
+  const summaryStylesToApply: Array<{ r: number; cStart: number; cEnd: number; style: any }> = [];
+
+  // Blank top row + Yellow Title Banner
+  summaryRows.push([]);
+  const titleRowIdx = summaryRows.length;
+  summaryRows.push(['Summary', '', '', '', '', '', '', `Date: ${dateLabel}`, '']);
+  summaryMerges.push({ s: { r: titleRowIdx, c: 0 }, e: { r: titleRowIdx, c: 6 } });
+  summaryMerges.push({ s: { r: titleRowIdx, c: 7 }, e: { r: titleRowIdx, c: 8 } });
+  summaryStylesToApply.push({ r: titleRowIdx, cStart: 0, cEnd: 8, style: STYLE_YELLOW_BANNER });
+
+  const unpaintedForms = forms.filter(f => !isPaintedForm(f.title));
+  const paintedForms = forms.filter(f => isPaintedForm(f.title));
+
+  // Block A: Unpainted / BIW Locations
+  if (unpaintedForms.length > 0) {
+    const hdrRow = summaryRows.length;
+    summaryRows.push([
+      'Location',
+      'Shifts',
+      'QC Inspector',
+      'Total Inspection',
+      'Direct Ok',
+      'Rework QC Completed',
+      'Rework QC Pending',
+      'Rejected',
+      'Dispacted'
+    ]);
+    summaryStylesToApply.push({ r: hdrRow, cStart: 0, cEnd: 8, style: STYLE_PEACH_HEADER });
+
+    for (const f of unpaintedForms) {
+      const rows = formRowsMap.get(f.title) || [];
+      const startRow = summaryRows.length;
+      for (const r of rows) {
+        const rowIdx = summaryRows.length;
+        summaryRows.push([
+          r.location,
+          r.shift,
+          r.inspector,
+          r.total,
+          r.directOk,
+          r.reworkCompleted,
+          r.reworkPending,
+          r.rejected,
+          r.dispatched
+        ]);
+        summaryStylesToApply.push({ r: rowIdx, cStart: 0, cEnd: 8, style: STYLE_CELL_CENTER });
+      }
+      if (rows.length > 1) {
+        summaryMerges.push({ s: { r: startRow, c: 0 }, e: { r: summaryRows.length - 1, c: 0 } });
+      }
+    }
+    summaryRows.push([]);
+  }
+
+  // Block B: Painted / Multi-Stage Locations
+  if (paintedForms.length > 0) {
+    for (const f of paintedForms) {
+      const hdrRow = summaryRows.length;
+      summaryRows.push([
+        'Location',
+        'Shifts',
+        'QC Inspector',
+        'Total Inspection',
+        'Biw Direct ok to ed',
+        'Biw Rework',
+        'Biw Reject',
+        'After ed ok',
+        'After ed Rework',
+        'After ed Reject',
+        'Powder painting Direct ok',
+        'Powder painting Rework',
+        'Powder painting Reject'
+      ]);
+      summaryStylesToApply.push({ r: hdrRow, cStart: 0, cEnd: 12, style: STYLE_PEACH_HEADER });
+
+      const rows = formRowsMap.get(f.title) || [];
+      const startRow = summaryRows.length;
+      for (const r of rows) {
+        const rowIdx = summaryRows.length;
+        summaryRows.push([
+          r.location,
+          r.shift,
+          r.inspector,
+          r.total,
+          r.biwAccepted,
+          r.biwReworked,
+          r.biwRejected,
+          r.directOk,
+          r.reworkCompleted + r.reworkPending,
+          r.rejected,
+          r.tvsAccepted,
+          r.tvsReworked,
+          r.tvsRejected
+        ]);
+        summaryStylesToApply.push({ r: rowIdx, cStart: 0, cEnd: 12, style: STYLE_CELL_CENTER });
+      }
+      if (rows.length > 1) {
+        summaryMerges.push({ s: { r: startRow, c: 0 }, e: { r: summaryRows.length - 1, c: 0 } });
+      }
+      summaryRows.push([]);
+    }
+  }
+
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary['!merges'] = summaryMerges;
+  wsSummary['!cols'] = [
+    { wch: 24 }, { wch: 10 }, { wch: 22 }, { wch: 16 },
+    { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 14 },
+    { wch: 16 }, { wch: 15 }, { wch: 22 }, { wch: 20 }, { wch: 18 }
+  ];
+  for (const s of summaryStylesToApply) {
+    applyCellStyles(wsSummary, { s: { r: s.r, c: s.cStart }, e: { r: s.r, c: s.cEnd } }, s.style);
+  }
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+
+  // =========================================================================
+  // INDIVIDUAL FORM SHEETS (Chassis - LMPL, Load body - sreedevi, etc.)
+  // =========================================================================
+  for (const f of forms) {
+    const sheetName = sanitizeSheetName(f.title, usedSheetNames);
+    const formRaw = rawResponses.filter(r => r.formId === f.id || r.formId === f._id || r.formTitle === f.title);
+
+    // Aggregate shift counts from rawResponses if available, else put totals under General
+    const shiftBuckets: Record<string, { inspected: number; rework: number; rejected: number; inspectors: Set<string> }> = {
+      A: { inspected: 0, rework: 0, rejected: 0, inspectors: new Set() },
+      B: { inspected: 0, rework: 0, rejected: 0, inspectors: new Set() },
+      C: { inspected: 0, rework: 0, rejected: 0, inspectors: new Set() },
+      General: { inspected: 0, rework: 0, rejected: 0, inspectors: new Set() }
+    };
+
+    const formInspectorRows = formRowsMap.get(f.title) || [];
+    for (const r of formInspectorRows) {
+      const key = r.shift === '1' ? 'A' : r.shift === '2' ? 'B' : r.shift === '3' ? 'C' : 'General';
+      shiftBuckets[key].inspected += r.total || 0;
+      shiftBuckets[key].rework += (r.reworkCompleted || 0) + (r.reworkPending || 0);
+      shiftBuckets[key].rejected += r.rejected || 0;
+      if (r.inspector) shiftBuckets[key].inspectors.add(r.inspector);
+    }
+
+    // Build defect details table
+    const defectMap = new Map<string, { desc: string; shift: string; count: number; photo: string }>();
+    for (const r of formRaw) {
+      const sh = deriveShift(r.date);
+      const shiftLetter = sh === '1' ? 'A' : sh === '2' ? 'B' : sh === '3' ? 'C' : 'A';
+      const defs: string[] = Array.isArray(r.defects) ? r.defects : [];
+      for (const d of defs) {
+        const key = `${d}||${shiftLetter}`;
+        const existing = defectMap.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          defectMap.set(key, { desc: d, shift: shiftLetter, count: 1, photo: '-' });
+        }
+      }
+    }
+
+    // Fallback to global defectBreakdown if rawResponses had no defects for this form
+    if (defectMap.size === 0 && (f.defectCount > 0 || f.rework1Count > 0) && input.defectBreakdown?.length > 0) {
+      input.defectBreakdown.slice(0, 10).forEach((d: any) => {
+        defectMap.set(`${d.name}||A`, { desc: d.name, shift: 'A', count: d.count || 1, photo: '-' });
+      });
+    }
+
+    const rows: any[][] = [];
+    const merges: any[] = [];
+    const styles: Array<{ r: number; cStart: number; cEnd: number; style: any }> = [];
+
+    rows.push([`Part name: ${f.title}`, '', '', '', '', '']);
+    merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } });
+    styles.push({ r: 0, cStart: 0, cEnd: 5, style: STYLE_GREEN_BANNER });
+
+    rows.push([`Part number: ${f.id || f._id || ''}`, '', '', '', '', '']);
+    merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: 5 } });
+    styles.push({ r: 1, cStart: 0, cEnd: 5, style: STYLE_GREEN_BANNER });
+
+    rows.push(['Location:', f.title, '', '', 'Date:', dateLabel]);
+    styles.push({ r: 2, cStart: 0, cEnd: 1, style: STYLE_CELL_BOLD });
+    styles.push({ r: 2, cStart: 4, cEnd: 5, style: STYLE_CELL_BOLD });
+
+    rows.push(['', 'Shift A', 'Shift B', 'Shift C', 'General / Total', 'Inspectors']);
+    styles.push({ r: 3, cStart: 1, cEnd: 5, style: STYLE_CELL_BOLD });
+
+    const totalInspected = f.totalChecked ?? (shiftBuckets.A.inspected + shiftBuckets.B.inspected + shiftBuckets.C.inspected + shiftBuckets.General.inspected);
+    const totalRework = (f.rework1Count ?? 0) + (f.reworkAcceptedCount ?? 0);
+    const totalRejected = f.rejectedCount ?? 0;
+
+    rows.push([
+      'Total inspected numbers',
+      shiftBuckets.A.inspected,
+      shiftBuckets.B.inspected,
+      shiftBuckets.C.inspected,
+      totalInspected,
+      Array.from(new Set([
+        ...shiftBuckets.A.inspectors,
+        ...shiftBuckets.B.inspectors,
+        ...shiftBuckets.C.inspectors,
+        ...shiftBuckets.General.inspectors
+      ])).join(', ') || '-'
+    ]);
+    styles.push({ r: 4, cStart: 0, cEnd: 5, style: STYLE_CELL_CENTER });
+
+    rows.push([
+      'Total Rejected & reworked numbers',
+      shiftBuckets.A.rework,
+      shiftBuckets.B.rework,
+      shiftBuckets.C.rework,
+      totalRework,
+      ''
+    ]);
+    styles.push({ r: 5, cStart: 0, cEnd: 4, style: STYLE_CELL_CENTER });
+
+    rows.push([
+      'Total Rejected & non reworkable numbers',
+      shiftBuckets.A.rejected,
+      shiftBuckets.B.rejected,
+      shiftBuckets.C.rejected,
+      totalRejected,
+      ''
+    ]);
+    styles.push({ r: 6, cStart: 0, cEnd: 4, style: STYLE_CELL_CENTER });
+
+    rows.push([]);
+    const bannerRow = rows.length;
+    rows.push(['Defect details summary for the shift', '', '', '', '', '']);
+    merges.push({ s: { r: bannerRow, c: 0 }, e: { r: bannerRow, c: 5 } });
+    styles.push({ r: bannerRow, cStart: 0, cEnd: 5, style: STYLE_GREEN_CENTER });
+
+    const defHdrRow = rows.length;
+    rows.push([
+      'Sl.no',
+      'Defect description',
+      'Shift (A/B)',
+      "No's",
+      'Defect photos',
+      'Defect category (NEW/REPEATED)'
+    ]);
+    styles.push({ r: defHdrRow, cStart: 0, cEnd: 5, style: STYLE_PEACH_HEADER });
+
+    const defectEntries = Array.from(defectMap.values());
+    if (defectEntries.length === 0) {
+      const rIdx = rows.length;
+      rows.push([1, 'No defects recorded', '-', 0, '-', '-']);
+      styles.push({ r: rIdx, cStart: 0, cEnd: 5, style: STYLE_CELL_CENTER });
+    } else {
+      defectEntries.forEach((d, idx) => {
+        const rIdx = rows.length;
+        rows.push([
+          idx + 1,
+          d.desc,
+          d.shift,
+          d.count,
+          d.photo,
+          d.count > 1 ? 'Repeated' : 'New'
+        ]);
+        styles.push({ r: rIdx, cStart: 0, cEnd: 5, style: STYLE_CELL_CENTER });
+      });
+    }
+
+    const wsForm = XLSX.utils.aoa_to_sheet(rows);
+    wsForm['!merges'] = merges;
+    wsForm['!cols'] = [
+      { wch: 34 }, { wch: 28 }, { wch: 14 }, { wch: 12 }, { wch: 22 }, { wch: 28 }
+    ];
+    for (const s of styles) {
+      applyCellStyles(wsForm, { s: { r: s.r, c: s.cStart }, e: { r: s.r, c: s.cEnd } }, s.style);
+    }
+    XLSX.utils.book_append_sheet(wb, wsForm, sheetName);
+  }
+
+  return wb;
+}

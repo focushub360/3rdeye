@@ -390,10 +390,62 @@ class MailService {
 
   async sendAnalyticsInvite(
     recipientEmail, formTitle, inviteLink, otp, tenantName,
-    customMessage, isOTPRequest = false, pdfAttachment = null, includeLink = true, ccEmails = [], excelAttachment = null
+    customMessage, isOTPRequest = false, pdfAttachment = null, includeLink = true, ccEmails = [], excelAttachment = null, extraAttachments = []
   ) {
     try {
       console.log('📧 Sending analytics invite to:', recipientEmail, '| OTP request:', isOTPRequest, '| Attachments: PDF=', !!pdfAttachment, 'Excel=', !!excelAttachment);
+
+      const reportDateStr = new Date().toLocaleDateString('en-GB', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric'
+      });
+
+      const isDailyReportDispatch = !isOTPRequest && (excelAttachment || pdfAttachment) && !includeLink;
+
+      const defaultMsg = 'Please review the inspection responses report.';
+      const extraNote = customMessage && customMessage.trim() && customMessage.trim() !== defaultMsg
+        ? `<p style="margin: 0 0 14px; color: #374151;">${customMessage.trim().replace(/\n/g, '<br/>')}</p>`
+        : '';
+
+      const dailyReportHtml = `
+        <div style="font-family: Calibri, Arial, sans-serif; font-size: 14px; color: #111827; line-height: 1.6; max-width: 700px;">
+          <p style="margin: 0 0 14px;">Good Morning Sir,</p>
+          <p style="margin: 0 0 14px;">Have a great day.</p>
+          <p style="margin: 0 0 14px;">
+            Please find the daily Inspection reports of <strong>${reportDateStr}</strong> for your reference.
+          </p>
+          ${extraNote}
+          <p style="margin: 0 0 20px;">Thank you.</p>
+
+          <div style="margin-top: 18px;">
+            <p style="margin: 0; font-weight: bold;">Regards,</p>
+            <p style="margin: 2px 0 0; font-weight: bold;">${tenantName || 'Focus Engineering'},</p>
+            <div style="margin-top: 14px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #1f2937;">
+              <table cellpadding="0" cellspacing="0" style="border-collapse: collapse; width: 100%; max-width: 680px;">
+                <tr>
+                  <td style="vertical-align: top; padding-right: 16px; width: 34%;">
+                    <strong>Focus Engineering</strong><br/>
+                    107, Vijay Ikon, Huskur Gate,<br/>
+                    no. 40, Murugan Kovil Road,<br/>
+                    Bangalore, Karnataka, India.
+                  </td>
+                  <td style="vertical-align: top; padding-right: 16px; width: 33%;">
+                    <strong>Focus Technologies</strong><br/>
+                    48 Burj Gate, Dubai,<br/>
+                    United Arab Emirates.
+                  </td>
+                  <td style="vertical-align: top; width: 33%;">
+                    <strong>Focus Aspire - Focus Rural Entrepreneurship Centre</strong><br/>
+                    13, new Athanavur, Yelagiri.<br/>
+                    TamilNadu, India.
+                  </td>
+                </tr>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
 
       const body = `
         <p style="font-size: 16px; color: #111827; margin: 0 0 6px;">Hello,</p>
@@ -463,12 +515,16 @@ class MailService {
       // Subject: never include the raw OTP in the subject line (shows in logs)
       const subject = isOTPRequest
         ? `Your Verification Code — ${tenantName}`
-        : `📊 Inspection Responses & Analytics — ${formTitle}`;
+        : isDailyReportDispatch
+          ? `Daily Inspection Report - ${reportDateStr}`
+          : `📊 Inspection Responses & Analytics — ${formTitle}`;
 
-      const html = this._baseWrapper(
-        isOTPRequest ? 'Email Verification' : 'Inspection Responses & Analytics',
-        '#2563eb', '#f5c518', body
-      );
+      const html = isDailyReportDispatch
+        ? dailyReportHtml
+        : this._baseWrapper(
+            isOTPRequest ? 'Email Verification' : 'Inspection Responses & Analytics',
+            '#2563eb', '#f5c518', body
+          );
 
       // ── Try MailerSend first ──────────────────────────────────────────────
       if (this.useMailerSend) {
@@ -495,6 +551,17 @@ class MailService {
               excelAttachment.filename || `${formTitle.replace(/[^a-zA-Z0-9_-]/g, '_')}_Responses.xlsx`,
               'attachment'
             ));
+          }
+          if (Array.isArray(extraAttachments)) {
+            for (const att of extraAttachments) {
+              if (att?.content && att?.filename) {
+                attachments.push(new Attachment(
+                  att.content.toString('base64'),
+                  att.filename,
+                  'attachment'
+                ));
+              }
+            }
           }
 
           const emailParams = new EmailParams()
@@ -534,8 +601,19 @@ class MailService {
         smtpAttachments.push({
           filename:    excelAttachment.filename || `${formTitle.replace(/[^a-zA-Z0-9_-]/g, '_')}_Responses.xlsx`,
           content:     excelAttachment.content,
-          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          contentType: excelAttachment.contentType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         });
+      }
+      if (Array.isArray(extraAttachments)) {
+        for (const att of extraAttachments) {
+          if (att?.content && att?.filename) {
+            smtpAttachments.push({
+              filename: att.filename,
+              content: att.content,
+              contentType: att.contentType || 'application/octet-stream',
+            });
+          }
+        }
       }
 
       return await this._sendViaSMTP({

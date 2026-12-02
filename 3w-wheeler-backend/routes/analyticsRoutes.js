@@ -15,7 +15,8 @@ import {
   getPerformanceTable,
   getOverallAnalytics,
   getQualitySummary,
-  getInspectorActivityHistory
+  getInspectorActivityHistory,
+  getDefectTracker
 } from '../controllers/analyticsController.js';
 import { authenticate, adminOnly, superAdminOnly, inspectorOrAdmin, authenticateGuest } from '../middleware/auth.js';
 import { addTenantFilter } from '../middleware/tenantIsolation.js';
@@ -66,6 +67,7 @@ router.get('/inspector-summary', inspectorOrAdmin, cacheMiddleware(60), getInspe
 router.get('/my-review-stats', inspectorOrAdmin, cacheMiddleware(60), getMyReviewStats);
 router.get('/performance-table', inspectorOrAdmin, cacheMiddleware(60), getPerformanceTable);
 router.get('/quality-summary', inspectorOrAdmin, getQualitySummary);
+router.get('/defect-tracker', inspectorOrAdmin, getDefectTracker);
 router.get('/inspector-activity-history', superAdminOnly, getInspectorActivityHistory);
 
 export default router;

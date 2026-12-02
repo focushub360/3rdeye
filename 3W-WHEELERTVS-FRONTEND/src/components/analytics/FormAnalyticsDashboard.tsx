@@ -2424,6 +2424,14 @@ export default function FormAnalyticsDashboard({
     const sp = new URLSearchParams(window.location.search);
     const uStart = sp.get("startDate") || sp.get("rangeStart");
     const uEnd = sp.get("endDate") || sp.get("rangeEnd");
+    const uDateRange = sp.get("dateRange");
+    if (uDateRange === "all" || (sp.get("metricLabel") && !uStart && !uEnd)) {
+      return {
+        type: "all",
+        startDate: "",
+        endDate: "",
+      };
+    }
     if (uStart || uEnd) {
       return {
         type: "range",
@@ -3968,6 +3976,13 @@ export default function FormAnalyticsDashboard({
       loadedDateKeyRef.current = `${id}|${df.type}|${currentStartDate}|${currentEndDate}`;
       const responsesData = await apiClient.getAllFormResponses(id, {
         analytics: true,
+        includeParentMatch: Boolean(
+          form?.parentFormId ||
+          (form?.childForms && form.childForms.length > 0) ||
+          relatedFormData?.parentForm ||
+          relatedFormData?.childForms?.length > 0 ||
+          showParentMatchColumn
+        ),
         forceNetwork: true,
         ...(currentBatchId ? { batchId: currentBatchId } : {}),
         ...(isUploadOnly ? { uploadOnly: true } : {}),
@@ -4842,6 +4857,7 @@ export default function FormAnalyticsDashboard({
         if (rawStatus === "Rejected") {
           calculatedStatus = "Rejected";
         } else if (rawStatus === "Rework Accepted" || rawStatus === "Rework Completed") {
+          hasBeenReworked = true;
           calculatedStatus = "Rework Accepted";
         } else if (rawStatus === "Direct Ok") {
           calculatedStatus = "Direct Ok";
@@ -6227,7 +6243,7 @@ export default function FormAnalyticsDashboard({
         if (avLower === "no review yet" || avLower === "pending review" || avLower === "unreviewed" || avLower === "pending" || avLower === "-") {
           // 🔒 Rework units are not eligible for review and are NOT counted in pending review accountability
           if (!isReviewEligibleResponse(response)) return false;
-          return activeStatuses.length === 0;
+          return !selfStatus || selfStatus === "pending" || selfStatus === "no review yet" || selfStatus === "-";
         }
         if (avLower === "reviewed") {
           return activeStatuses.length > 0;
@@ -6476,9 +6492,13 @@ export default function FormAnalyticsDashboard({
     return result;
   }, [scopeFilteredResponses, deferredSearchTerm, responseStatuses, columnFilters, chassisAttemptRanks, tableDisplayStatuses, chassisQuestionId, resolvedReworkChassisSet, targetUnitsSet]);
 
+  const columnFiltersKey = useMemo(() => JSON.stringify(columnFilters), [columnFilters]);
+  const tableSortKey = useMemo(() => JSON.stringify(tableSort), [tableSort]);
+  const targetUnitsKey = useMemo(() => Array.from(targetUnitsSet).join(","), [targetUnitsSet]);
+
   useEffect(() => {
-    setResponsesPage(1);
-  }, [dateFilter, selectedInspectorForTrend, id, responsesSearchTerm, columnFilters, tableSort, targetUnitsSet]);
+    setResponsesPage((prev) => (prev === 1 ? prev : 1));
+  }, [dateFilter.type, dateFilter.startDate, dateFilter.endDate, selectedInspectorForTrend, id, responsesSearchTerm, columnFiltersKey, tableSortKey, targetUnitsKey]);
 
   // Check if any client-side filters (column filters, search term, date, or inspector) or sort are active
   const hasActiveFiltersOrSort = useMemo(() => {

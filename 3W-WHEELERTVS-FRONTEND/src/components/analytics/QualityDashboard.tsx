@@ -24,9 +24,10 @@ import {
   Filter,
   Users,
   PieChart as PieChartIcon,
-  Wrench
+  Wrench,
+  Mail
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import * as XLSX from 'xlsx-js-style';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Chart as ChartJS, ArcElement, Tooltip as ChartTooltip, Legend as ChartLegend } from 'chart.js';
 import { Doughnut } from 'react-chartjs-2';
@@ -35,6 +36,10 @@ import { OverallResponsesTable } from './OverallResponsesTable';
 import FormAnalyticsDashboard from './FormAnalyticsDashboard';
 import { CombinedDashboard } from './CombinedDashboard';
 import PerformanceTable from '../PerformanceTable';
+import ShareAnalyticsModal from './ShareAnalyticsModal';
+import { buildDailyReportWorkbook } from '../../utils/dailyReportExcel';
+import { buildDefectTrackerWorkbook, buildDefectTrackerBase64WithCharts } from '../../utils/defectTrackerExcel';
+import { buildDefectTrackPpt } from '../../utils/defectTrackPpt';
 
 ChartJS.register(ArcElement, ChartTooltip, ChartLegend);
 
@@ -218,6 +223,7 @@ export const QualityDashboard: React.FC = () => {
     if (initialFormIds.length > 1) return 'combined-dashboard';
     return 'data';
   });
+  const [showMailModal, setShowMailModal] = useState(false);
   const [dateRange, setDateRange] = useState<string>(() => {
     try {
       const param = searchParams.get('dateRange') || searchParams.get('range') || searchParams.get('days');
@@ -1630,61 +1636,234 @@ export const QualityDashboard: React.FC = () => {
     };
   }, [isFormDropdownOpen]);
 
-  const handleExportExcel = () => {
-    if (!data) return;
+  const combinedReportTitle = useMemo(() => {
+    if (selectedFormIds.length === 0) return 'Combined Quality Summary (All Forms)';
+    const titles = selectedFormIds
+      .map(id => allAvailableForms.find(f => f.id === id || f._id === id)?.title)
+      .filter(Boolean);
+    if (titles.length === 0) return `Combined Quality Summary (${selectedFormIds.length} Forms)`;
+    if (titles.length <= 3) return titles.join(' + ');
+    return `${titles.slice(0, 2).join(' + ')} + ${titles.length - 2} more`;
+  }, [selectedFormIds, allAvailableForms]);
 
-    // Summary Sheet
-    const summaryRows = [
-      ['Quality & Performance Summary'],
-      ['Generated On', new Date().toLocaleString()],
-      [''],
-      ['METRIC', 'VALUE'],
-      ['Total Units Checked', data.summary.totalChecked],
-      ['Total Units Accepted', data.summary.totalAccepted],
-      ['Total Defects', data.summary.totalDefects],
-      ['Overall Accept Rate', `${data.summary.overallAcceptRate}%`],
-      ['Overall Defect Rate', `${data.summary.overallDefectRate}%`],
-    ];
+  const buildCombinedExcelWorkbook = async () => {
+    if (!data) return null;
 
-    // Staff Performance Sheet
-    const staffRows = [
-      ['Inspector Name', 'Total Checked', 'Accepted', 'Defects', 'Accept Rate', 'Performance Tier', 'Top Defect'],
-      ...data.inspectors.map(i => [
-        i.name,
-        i.totalChecked,
-        i.acceptCount,
-        i.defectCount,
-        `${i.acceptRate}%`,
-        i.performanceStatus,
-        i.topDefects && i.topDefects.length > 0 ? i.topDefects[0].name : 'None'
-      ])
-    ];
+    let performanceUsers: any[] = [];
+    try {
+      const ptRes: any = await apiClient.getPerformanceTable({
+        startDate,
+        endDate,
+        formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+        limit: 500,
+        bypassCache: true
+      });
+      performanceUsers = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
+      if (!Array.isArray(performanceUsers)) performanceUsers = [];
+    } catch (err) {
+      console.warn('Could not load performance table breakdown for daily report:', err);
+    }
 
-    // Raw Forms Data Sheet (Excel-Like Grid)
-    const rawDataRows = [
-      ['Date', 'Form Name', 'Chassis Number', 'Chassis / VIN', 'Inspector', 'Final Status', 'BIW Review', 'Defects Found'],
-      ...(data.rawResponses || []).map(r => [
-        r.date,
-        r.formTitle || 'Unknown Form',
-        r.chassisNumber || 'N/A',
-        r.chassisVin && r.chassisVin !== 'N/A' ? r.chassisVin : (r.partDescription || '-'),
-        r.submittedBy || 'Unknown',
-        r.status || 'pending',
-        r.biwReviewStatus || 'Pending',
-        r.defects && r.defects.length > 0 ? r.defects.join(', ') : 'None'
-      ])
-    ];
+    const selectedSet = new Set(selectedFormIds.map(id => String(id).trim()));
+    const filteredFormsSummary = selectedSet.size > 0
+      ? (data.formsSummary || []).filter(f => selectedSet.has(String(f.id)) || selectedSet.has(String(f._id)))
+      : (data.formsSummary || []);
 
-    const wb = XLSX.utils.book_new();
-    const ws1 = XLSX.utils.aoa_to_sheet(summaryRows);
-    const ws2 = XLSX.utils.aoa_to_sheet(staffRows);
-    const ws3 = XLSX.utils.aoa_to_sheet(rawDataRows);
+    const filteredRawResponses = selectedSet.size > 0
+      ? (data.rawResponses || []).filter((r: any) => !r.formId || selectedSet.has(String(r.formId)) || filteredFormsSummary.some(f => f.title === r.formTitle))
+      : (data.rawResponses || []);
 
-    XLSX.utils.book_append_sheet(wb, ws1, "Summary");
-    XLSX.utils.book_append_sheet(wb, ws2, "Staff Performance");
-    XLSX.utils.book_append_sheet(wb, ws3, "Raw Data");
+    const fmtDmy = (iso: string) => iso.split('-').reverse().join('-');
+    const dateLabel = dateRange === 'all'
+      ? 'All Time'
+      : (startDate && endDate)
+        ? (startDate === endDate ? fmtDmy(endDate) : `${fmtDmy(startDate)} to ${fmtDmy(endDate)}`)
+        : new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
 
-    XLSX.writeFile(wb, `Quality_Summary_${new Date().toISOString().split('T')[0]}.xlsx`);
+    return buildDailyReportWorkbook({
+      summary: data.summary,
+      formsSummary: filteredFormsSummary,
+      inspectors: data.inspectors || [],
+      defectBreakdown: data.defectBreakdown || [],
+      rawResponses: filteredRawResponses,
+      performanceUsers,
+      dateLabel
+    });
+  };
+
+  const getDailyReportFileName = () => {
+    const dateStr = new Date().toISOString().split('T')[0];
+    const rangeTag = dateRange === 'custom' && startDate && endDate ? `${startDate}_to_${endDate}` : dateRange;
+    if (selectedFormIds.length === 1) {
+      const title = allAvailableForms.find(f => f.id === selectedFormIds[0] || f._id === selectedFormIds[0])?.title || 'Form';
+      const safeTitle = title.replace(/[^a-zA-Z0-9_-]/g, '_');
+      return `${safeTitle}_Daily_Report_${rangeTag}_${dateStr}.xlsx`;
+    }
+    const prefix = selectedFormIds.length > 1 ? `Daily_Report_${selectedFormIds.length}_Forms` : 'Daily_Report_All_Forms';
+    return `${prefix}_${rangeTag}_${dateStr}.xlsx`;
+  };
+
+  const handleExportExcel = async () => {
+    const wb = await buildCombinedExcelWorkbook();
+    if (!wb) return;
+    XLSX.writeFile(wb, getDailyReportFileName());
+  };
+
+  const generateCombinedExcelBase64 = async () => {
+    const wb = await buildCombinedExcelWorkbook();
+    const fileName = getDailyReportFileName();
+    if (!wb) {
+      return { base64: '', fileName };
+    }
+    const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+    return { base64, fileName, wb };
+  };
+
+  const generateDefectTrackerBase64 = async (opts?: { previewOnly?: boolean }) => {
+    const dateStr = new Date().toISOString().split('T')[0];
+    const rangeTag = dateRange === 'custom' && startDate && endDate ? `${startDate}_to_${endDate}` : dateRange;
+    const prefix = selectedFormIds.length === 1
+      ? (allAvailableForms.find(f => f.id === selectedFormIds[0] || f._id === selectedFormIds[0])?.title || 'Form').replace(/[^a-zA-Z0-9_-]/g, '_')
+      : selectedFormIds.length > 1
+        ? `${selectedFormIds.length}_Forms`
+        : 'All_Forms';
+    const fileName = `TVS_Hosur_Defect_Tracker_${prefix}_${rangeTag}_${dateStr}.xlsx`;
+
+    try {
+      const [res, ptRes]: any[] = await Promise.all([
+        apiClient.getDefectTracker({
+          startDate,
+          endDate,
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined
+        }),
+        opts?.previewOnly
+          ? Promise.resolve(null)
+          : apiClient.getPerformanceTable({
+              startDate,
+              endDate,
+              formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+              limit: 500
+            }).catch(() => null)
+      ]);
+      const trackerData = res?.data || { forms: [], monthLabel: '' };
+      const perfUsers: any[] = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
+      const enrichedForms = (trackerData.forms || []).map((f: any) => {
+        const formInspectors: any[] = [];
+        if (Array.isArray(perfUsers)) {
+          perfUsers.forEach(u => {
+            const st = u.formBreakdown?.[f.id] || u.formBreakdown?.[f._id];
+            if (st && (st.totalSubmitted || st.totalChecked)) {
+              formInspectors.push({
+                name: u.name || u.username || 'Unknown',
+                total: st.totalSubmitted ?? st.totalChecked ?? 0,
+                directOk: st.directOk ?? st.accepted ?? 0,
+                rework: (st.reworkPending ?? 0) + (st.reworkAccepted ?? 0),
+                rejected: st.rejected ?? 0,
+                dispatched: st.dispatched ?? 0,
+                biwAccepted: st.biwAccepted ?? 0,
+                biwReworked: st.biwReworked ?? 0,
+                tvsAccepted: st.tvsAccepted ?? 0,
+                tvsReworked: st.tvsReworked ?? 0
+              });
+            }
+          });
+        }
+        return { ...f, inspectors: formInspectors };
+      });
+      const selectedSet = new Set(selectedFormIds.map(id => String(id).trim()));
+      const filteredFormsSummary = selectedSet.size > 0
+        ? (data?.formsSummary || []).filter(f => selectedSet.has(String(f.id)) || selectedSet.has(String(f._id)))
+        : (data?.formsSummary || []);
+      const wb = buildDefectTrackerWorkbook({
+        forms: enrichedForms,
+        monthLabel: trackerData.monthLabel,
+        dashboardSummary: data?.summary,
+        formsSummary: filteredFormsSummary
+      });
+      if (opts?.previewOnly) {
+        return { base64: '', fileName, wb };
+      }
+      const base64 = await buildDefectTrackerBase64WithCharts({
+        forms: enrichedForms,
+        monthLabel: trackerData.monthLabel,
+        dashboardSummary: data?.summary,
+        formsSummary: filteredFormsSummary
+      });
+      return { base64, fileName, wb };
+    } catch (err) {
+      console.error('Failed to generate defect tracker Excel:', err);
+      return { base64: '', fileName };
+    }
+  };
+
+  const generateDefectTrackPptBase64 = async (opts?: { previewOnly?: boolean }) => {
+    const dateStr = new Date().toISOString().split('T')[0];
+    const rangeTag = dateRange === 'custom' && startDate && endDate ? `${startDate}_to_${endDate}` : dateRange;
+    const prefix = selectedFormIds.length === 1
+      ? (allAvailableForms.find(f => f.id === selectedFormIds[0] || f._id === selectedFormIds[0])?.title || 'Form').replace(/[^a-zA-Z0-9_-]/g, '_')
+      : selectedFormIds.length > 1
+        ? `${selectedFormIds.length}_Forms`
+        : 'All_Forms';
+    const fileName = `Defect_track_${prefix}_${rangeTag}_${dateStr}.pptx`;
+
+    try {
+      const [trackerRes, ptRes]: any[] = await Promise.all([
+        apiClient.getDefectTracker({
+          startDate,
+          endDate,
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined
+        }),
+        apiClient.getPerformanceTable({
+          startDate,
+          endDate,
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          limit: 500
+        }).catch(() => null)
+      ]);
+
+      const trackerData = trackerRes?.data || { forms: [], monthLabel: '' };
+      const perfUsers: any[] = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
+
+      const pptForms = (trackerData.forms || []).map((f: any) => {
+        const formInspectors: Array<{ name: string; total: number; directOk: number }> = [];
+        if (Array.isArray(perfUsers)) {
+          perfUsers.forEach(u => {
+            const st = u.formBreakdown?.[f.id] || u.formBreakdown?.[f._id];
+            if (st && (st.totalSubmitted || st.totalChecked)) {
+              formInspectors.push({
+                name: u.name || u.username || 'Unknown',
+                total: st.totalSubmitted ?? st.totalChecked ?? 0,
+                directOk: st.directOk ?? st.accepted ?? 0
+              });
+            }
+          });
+        }
+        return {
+          id: f.id,
+          title: f.title,
+          dailyTotals: f.dailyTotals || {},
+          topDefects: f.topDefects || [],
+          dailyEfficiency: f.dailyEfficiency || [],
+          inspectors: formInspectors
+        };
+      });
+
+      const periodLabel = dateRange === 'all'
+        ? 'All Time'
+        : (startDate && endDate ? `${startDate} to ${endDate}` : dateStr);
+
+      const { base64, slides } = await buildDefectTrackPpt({
+        forms: pptForms,
+        monthLabel: trackerData.monthLabel || new Date().toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }),
+        periodLabel,
+        previewOnly: opts?.previewOnly
+      });
+
+      return { base64, fileName, pptSlides: slides };
+    } catch (err) {
+      console.error('Failed to generate Defect Track PPT:', err);
+      return { base64: '', fileName, pptSlides: [] };
+    }
   };
 
   const getTierColor = (tier: string) => {
@@ -2136,6 +2315,16 @@ export const QualityDashboard: React.FC = () => {
               <span>Filtering ({loadingProgress}%)...</span>
             </span>
           )}
+
+          <button
+            onClick={() => setShowMailModal(true)}
+            disabled={!data}
+            className="flex items-center px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg font-medium text-sm transition-colors cursor-pointer shadow-xs"
+            title="Send Combined Excel Report via Email"
+          >
+            <Mail className="w-4 h-4 mr-2" />
+            Mail Excel
+          </button>
 
           <button
             onClick={handleExportExcel}
@@ -4769,6 +4958,36 @@ export const QualityDashboard: React.FC = () => {
         )}
 
       </div>
+
+      {/* Mail Combined Excel Report Modal */}
+      <ShareAnalyticsModal
+        isOpen={showMailModal}
+        onClose={() => setShowMailModal(false)}
+        formId={selectedFormIds[0] || data?.formsSummary?.[0]?.id || allAvailableForms?.[0]?.id || ''}
+        formTitle={combinedReportTitle}
+        analyticsData={data?.summary}
+        customExcelGenerator={generateCombinedExcelBase64}
+        reportTemplates={[
+          {
+            id: 'daily_report',
+            label: 'Daily Report (.xlsx)',
+            description: 'Summary sheet + per-form shift & defect breakdown tabs.',
+            generate: generateCombinedExcelBase64
+          },
+          {
+            id: 'defect_tracker',
+            label: 'Defect Tracker (.xlsx)',
+            description: 'TVS Hosur Defect Tracker: Day 1–31 defect matrix, totals, and Top 10 defects per form.',
+            generate: generateDefectTrackerBase64
+          },
+          {
+            id: 'defect_track_ppt',
+            label: 'Defect Track (.pptx)',
+            description: 'TVS PowerPoint deck: Location cover + 2 slides per form (Defect Tracking & Efficiency Tracker).',
+            generate: generateDefectTrackPptBase64
+          }
+        ]}
+      />
     </div>
   );
 };

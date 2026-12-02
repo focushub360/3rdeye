@@ -2515,7 +2515,9 @@ export const getPerformanceTable = async (req, res) => {
     if (formIdList.length > 0) {
       formDocs = formLookupResult || [];
       const matchedParents = formDocs.map(f => f._id?.toString() || f.id).filter(Boolean);
-      const childDocs = matchedParents.length > 0 ? await Form.find({
+      // When explicit formIds are selected (Combined Dashboard), strictly query those selected forms
+      // so totals match Quality Summary / Pie Chart 1:1 without pulling in un-selected child forms.
+      const childDocs = (!req.query.formIds && matchedParents.length > 0) ? await Form.find({
         $or: [
           { parentFormId: { $in: matchedParents } },
           { parentFormId: { $in: formIdList } }
@@ -2574,7 +2576,9 @@ export const getPerformanceTable = async (req, res) => {
         }
       });
 
-      const childDocs = linkedChildIds.length > 0 ? await Form.find({
+      // Only expand linked child/parent forms in single-form mode; when explicit formIds are selected,
+      // match getQualitySummary by querying strictly the selected forms.
+      const childDocs = (!req.query.formIds && linkedChildIds.length > 0) ? await Form.find({
         $or: [
           { id: { $in: linkedChildIds } },
           { _id: { $in: linkedChildIds.filter(id => mongoose.Types.ObjectId.isValid(id)).map(id => new mongoose.Types.ObjectId(id)) } }
@@ -2828,7 +2832,6 @@ export const getPerformanceTable = async (req, res) => {
                   {
                     $and: [
                       { $eq: ['$isDispatched', true] },
-                      { $not: [{ $in: ['$status', ['Rework 1', 'Rework 2', 'rework', 'Rejected', 'rejected']] }] },
                       {
                         $not: [
                           { $or: [{ $in: ['$review.status', ['Accepted', 'Rejected', 'Rework', 'Reworked']] }, { $in: ['$review.reviewOption', ['Accepted', 'Rejected', 'Rework', 'Reworked']] }] }
@@ -3060,7 +3063,8 @@ export const getPerformanceTable = async (req, res) => {
     };
 
     const reviews = await Review.find(reviewQuery)
-      .select('_id responseId response_id submitterId status reviewOption revieweeId createdBy userId submittedBy')
+      .select('_id responseId response_id submitterId status reviewOption revieweeId createdBy userId submittedBy updatedAt createdAt')
+      .sort({ updatedAt: -1, createdAt: -1 })
       .maxTimeMS(15000)
       .lean();
     console.log(`[Performance Table] Found ${reviews.length} reviews`);
@@ -3174,31 +3178,31 @@ export const getPerformanceTable = async (req, res) => {
 
     console.log(`[Performance Table] Reviews by response ID map has ${reviewsByResponseId.size} entries`);
 
-    // Helper: Determine inspection status
+    // Helper: Determine inspection status (matches getQualitySummary / Pie Chart lifecycle truth & Rule 5D)
     const getInspectionStatus = (response) => {
+      const rawStatus = String(response.status || '').toLowerCase().trim();
+      // Rule 5D: Post-Dispatch Status Immutability — dispatched units are always Approved (Direct Ok / Rework QC Completed)
+      if (response.isDispatched) {
+        if (rawStatus.includes('rework')) return 'Rework QC Completed';
+        return 'Direct Ok';
+      }
+      if (rawStatus && rawStatus !== 'pending') {
+        if (rawStatus.includes('reject')) return 'Rejected';
+        if (rawStatus.includes('rework accept') || rawStatus.includes('rework complete')) {
+          return 'Rework QC Completed';
+        }
+        if (rawStatus.includes('rework') || rawStatus.includes('defect') || rawStatus.includes('fail')) {
+          return 'Rework QC Pending';
+        }
+        if (rawStatus === 'direct ok' || rawStatus === 'accepted' || rawStatus === 'ok') {
+          return 'Direct Ok';
+        }
+      }
+
       let isRework = false;
       let isAccepted = false;
       let isRejected = false;
       let foundStatus = null;
-
-      // Check TVS Review (by response ID in reviewsByResponseId or on response document)
-      const rId1 = response._id ? response._id.toString() : '';
-      const rId2 = response.id ? String(response.id) : '';
-      const tvsReview = reviewsByResponseId.get(rId1) || reviewsByResponseId.get(rId2) || response.tvsReview || response.review;
-      const tvsStatus = tvsReview?.reviewOption || tvsReview?.status;
-      if (tvsStatus) {
-        const ts = String(tvsStatus).toLowerCase();
-        if (ts.includes('reject')) isRejected = true;
-        else if (ts.includes('rework')) isRework = true;
-        else if (ts.includes('accept') || ts.includes('ok')) isAccepted = true;
-      }
-
-      if (response.biwReview?.status) {
-        const bs = String(response.biwReview.status).toLowerCase();
-        if (bs === 'accepted') isAccepted = true;
-        else if (bs === 'rejected') isRejected = true;
-        else if (bs === 'reworked' || bs === 'rework') isRework = true;
-      }
 
       const answersObj = response.answers instanceof Map ? Object.fromEntries(response.answers) : response.answers;
 
@@ -3216,18 +3220,17 @@ export const getPerformanceTable = async (req, res) => {
           if (!s) return;
           const sl = s.toLowerCase();
 
-          if (sl === 'rework' || sl === 'reworked' || sl.includes('re-rework') || sl === 'defect' || sl === 'not ok') {
+          if (sl === 'rework' || sl === 'reworked' || sl === 'rework 1' || sl === 'rework 2' || sl.includes('re-rework')) {
             isRework = true;
           } else if (
             sl === 'accepted' ||
             sl === 'rework completed' ||
             sl === 'verified' ||
-            sl === 'yes' ||
             sl === 'direct ok' ||
             sl === 'rework accepted'
           ) {
             isAccepted = true;
-          } else if (sl === 'rejected' || sl === 'no' || sl === 'fail') {
+          } else if (sl === 'rejected' || sl === 'reject') {
             isRejected = true;
           } else {
             foundStatus = s;
@@ -3238,13 +3241,6 @@ export const getPerformanceTable = async (req, res) => {
       if (isRejected) return 'Rejected';
       if (isRework) return 'Rework QC Pending';
       if (isAccepted) return 'Direct Ok';
-
-      if (response.status && response.status.toLowerCase() !== 'pending') {
-        const rsl = response.status.toLowerCase();
-        if (rsl.includes('reject')) return 'Rejected';
-        if (rsl.includes('rework')) return 'Rework QC Pending';
-        return response.status;
-      }
 
       if (foundStatus) return foundStatus;
       return 'Direct Ok';
@@ -3501,6 +3497,10 @@ export const getPerformanceTable = async (req, res) => {
         stats.directOk++;
         formStat.directOk++;
         if (timeStat) timeStat.directOk++;
+      } else if (status === 'Rework QC Completed') {
+        stats.reworkQcCompleted++;
+        formStat.reworkQcCompleted++;
+        if (timeStat) timeStat.reworkQcCompleted++;
       } else if (status === 'Rework QC Pending') {
         stats.reworkQcPending++;
         formStat.reworkQcPending++;
@@ -3649,11 +3649,14 @@ export const getPerformanceTable = async (req, res) => {
         }
       }
 
-      // 2. TVS Review outcomes (strictly for dispatched approved units, matching Rule 5E and Quality Summary)
+      // 2. TVS Review outcomes (strictly for dispatched units, matching Rule 5D & 5E: dispatched units are always cleared/approved)
       if (response.isDispatched) {
-        const isDispatchedApproved = !['Rework 1', 'Rework 2', 'rework', 'Rejected', 'rejected'].includes(response.status);
+        const isDispatchedApproved = true;
         if (isDispatchedApproved) {
-          const tvsReview = reviewsByResponseId.get(rId1) || reviewsByResponseId.get(rId2) || response.tvsReview || response.review;
+          const respTvsRev = (response.tvsReview?.status || response.tvsReview?.reviewOption)
+            ? response.tvsReview
+            : ((response.review?.status || response.review?.reviewOption) ? response.review : null);
+          const tvsReview = respTvsRev || reviewsByResponseId.get(rId1) || reviewsByResponseId.get(rId2);
           const tvsStatus = tvsReview?.reviewOption || tvsReview?.status;
           const tvsFormStat = getOrCreateFormStat(stats, response.questionId);
 
@@ -3709,20 +3712,27 @@ export const getPerformanceTable = async (req, res) => {
       }
     });
 
+    const normalizePersonName = (val) => String(val || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+
     // Build lookup from inspector DB aggregation
     const aggMap = new Map();
     (aggregatedInspectors || []).forEach(ai => {
       const nameKey = (ai._id || '').trim();
+      const normKey = normalizePersonName(nameKey);
       if (nameKey) {
         aggMap.set(nameKey, ai);
         aggMap.set(nameKey.toLowerCase(), ai);
+        if (normKey) aggMap.set(normKey, ai);
       }
     });
 
-    // Calculate final metrics strictly reconciled with DB aggregation truth
+    // Calculate final metrics: when allResponses holds the full dataset (<= 50,000 rows),
+    // preserve the exact per-inspector counts computed from allResponses so Total Submitted,
+    // Accepted, Rework, Dispatched, TVS Review, and formBreakdown match Quality Summary 1:1.
+    const isTruncatedByLimit = totalResponsesInRange > allResponses.length;
     for (const [userId, stats] of userStatsMap) {
-      const matchAgg = aggMap.get(stats.userName) || aggMap.get((stats.userName || '').toLowerCase());
-      if (matchAgg) {
+      const matchAgg = aggMap.get(stats.userName) || aggMap.get((stats.userName || '').toLowerCase()) || aggMap.get(normalizePersonName(stats.userName));
+      if (matchAgg && isTruncatedByLimit) {
         stats.totalSubmitted = matchAgg.totalSubmitted || stats.totalSubmitted;
         stats.defectCount = matchAgg.defectCount || 0;
         stats.directOk = Math.max(0, stats.totalSubmitted - stats.defectCount);
@@ -3731,7 +3741,6 @@ export const getPerformanceTable = async (req, res) => {
         stats.rejected = matchAgg.rejectedCount || 0;
         stats.dispatched = matchAgg.dispatched !== undefined ? matchAgg.dispatched : (stats.dispatched || 0);
         stats.dispatchPending = Math.max(0, stats.directOk + stats.reworkQcCompleted - stats.dispatched);
-        // Preserve individual reviewer-credited BIW stats; fallback to matchAgg only if not set
         stats.biwTotalReviewed = stats.biwTotalReviewed !== undefined ? stats.biwTotalReviewed : (matchAgg.biwTotalReviewed || 0);
         stats.biwAccepted = stats.biwAccepted !== undefined ? stats.biwAccepted : (matchAgg.biwAccepted || 0);
         stats.biwRejected = stats.biwRejected !== undefined ? stats.biwRejected : (matchAgg.biwRejected || 0);
@@ -3741,7 +3750,7 @@ export const getPerformanceTable = async (req, res) => {
         stats.tvsRejected = Math.max(stats.tvsRejected || 0, matchAgg.tvsRejected || 0);
         stats.tvsReworked = Math.max(stats.tvsReworked || 0, matchAgg.tvsReworked || 0);
       } else {
-        stats.dispatchPending = Math.max(0, stats.directOk + stats.reworkQcCompleted - stats.dispatched);
+        stats.dispatchPending = Math.max(0, (stats.directOk || 0) + (stats.reworkQcCompleted || 0) - (stats.dispatched || 0));
       }
 
       // 🔒 Review Accountability: Active rework and rejected units do NOT receive BIW/TVS review
@@ -3749,10 +3758,13 @@ export const getPerformanceTable = async (req, res) => {
       const reviewAccountable = Math.max(0, (stats.directOk || 0) + (stats.reworkQcCompleted || 0));
       stats.biwReviewPending = Math.max(0, reviewAccountable - stats.biwTotalReviewed);
       stats.reviewPending = stats.biwReviewPending;
-      // TVS Review Pending: strictly count dispatched units awaiting TVS review
-      stats.tvsReviewPending = matchAgg?.tvsReviewPending !== undefined
-        ? matchAgg.tvsReviewPending
-        : Math.max(0, (stats.dispatched || 0) - (stats.tvsTotalReviewed || 0));
+      // TVS Review Pending: keep exact count computed from allResponses (checks Review collection + response.review + isDispatchedApproved)
+      // so inspector row, plant total, and formBreakdown are always 100% synced.
+      stats.tvsReviewPending = stats.tvsReviewPending !== undefined
+        ? stats.tvsReviewPending
+        : (matchAgg?.tvsReviewPending !== undefined
+          ? matchAgg.tvsReviewPending
+          : Math.max(0, (stats.dispatched || 0) - (stats.tvsTotalReviewed || 0)));
 
       const totalReviewed = stats.biwTotalReviewed + stats.tvsTotalReviewed;
       const totalAccepted = stats.biwAccepted + stats.tvsAccepted;
@@ -3770,12 +3782,13 @@ export const getPerformanceTable = async (req, res) => {
     // Add any submitters from aggregatedInspectors not yet in userStatsMap
     for (const ai of (aggregatedInspectors || [])) {
       const nameKey = (ai._id || '').trim();
-      if (!nameKey || nameKey.toLowerCase() === 'unknown submitter') continue;
+      const normKey = normalizePersonName(nameKey);
+      if (!nameKey || normKey === 'unknown submitter') continue;
       const lower = nameKey.toLowerCase();
-      const existing = Array.from(userStatsMap.values()).find(s => (s.userName || '').toLowerCase() === lower);
+      const existing = Array.from(userStatsMap.values()).find(s => normalizePersonName(s.userName) === normKey);
       if (!existing && ai.totalSubmitted > 0) {
-        const u = users.find(u => `${u.firstName || ''} ${u.lastName || ''}`.trim().toLowerCase() === lower || u.username?.toLowerCase() === lower);
-        const sampleResp = allResponses.find(r => (r.submittedBy || '').trim().toLowerCase() === lower);
+        const u = users.find(u => normalizePersonName(`${u.firstName || ''} ${u.lastName || ''}`) === normKey || normalizePersonName(u.username) === normKey);
+        const sampleResp = allResponses.find(r => normalizePersonName(r.submittedBy) === normKey);
         const respTId = sampleResp?.tenantId?.toString() || (sampleResp?.questionId && formTenantMap.get(sampleResp.questionId.toString()));
         const uTId = u?.tenantId?._id?.toString() || u?.tenantId?.toString() || respTId;
         const tenantName = (uTId && tenantNameMap.get(uTId)) || u?.tenantId?.companyName || u?.tenantId?.name || 'Unknown Plant';
@@ -6709,5 +6722,267 @@ export const getInspectorActivityHistory = async (req, res) => {
   } catch (error) {
     console.error('getInspectorActivityHistory error:', error);
     res.status(500).json({ success: false, message: 'Internal server error calculating inspector history' });
+  }
+};
+
+/**
+ * GET /api/analytics/defect-tracker
+ * Returns per-form defect matrix by day of month (1..31) for TVS Hosur Defect Tracker Excel.
+ */
+export const getDefectTracker = async (req, res) => {
+  try {
+    const { formIds, formId, startDate, endDate } = req.query;
+    const rawIds = formIds || formId;
+    const selectedIds = rawIds && rawIds !== 'all'
+      ? String(rawIds).split(',').map(s => s.trim()).filter(Boolean)
+      : [];
+
+    const formQuery = selectedIds.length > 0
+      ? {
+          $or: [
+            { id: { $in: selectedIds } },
+            { _id: { $in: selectedIds.filter(id => mongoose.Types.ObjectId.isValid(id)) } }
+          ]
+        }
+      : (req.user?.tenantId && req.user?.role !== 'superadmin'
+          ? {
+              $or: [
+                { tenantId: req.user.tenantId },
+                { isGlobal: true },
+                { sharedWithTenants: req.user.tenantId }
+              ]
+            }
+          : {});
+
+    const forms = await Form.find(formQuery)
+      .select('id _id title sections questions')
+      .lean();
+
+    if (!forms || forms.length === 0) {
+      return res.json({ success: true, data: { forms: [], monthLabel: '' } });
+    }
+
+    const allFormLookupIds = [];
+    const formMap = new Map();
+
+    for (const f of forms) {
+      const fId = f.id || f._id.toString();
+      allFormLookupIds.push(f.id, f._id.toString());
+      const qTitleMap = {};
+      const allDefectNames = [];
+
+      const collectQuestions = (qs) => {
+        if (!Array.isArray(qs)) return;
+        for (const q of qs) {
+          const qId = q.id || q._id?.toString();
+          const title = (q.text || q.title || q.question || q.label || '').trim();
+          const qType = q.type || '';
+          if (qId && title) {
+            qTitleMap[qId] = title;
+            const low = title.toLowerCase();
+            if (
+              qType !== 'chassis' &&
+              qType !== 'chassisWithZone' &&
+              qType !== 'chassisWithoutZone' &&
+              !low.includes('chassis') &&
+              !low.includes('vin') &&
+              !low.includes('shift') &&
+              !low.includes('date') &&
+              !low.includes('remark')
+            ) {
+              allDefectNames.push(title);
+            }
+          }
+        }
+      };
+
+      if (Array.isArray(f.sections)) {
+        f.sections.forEach(sec => collectQuestions(sec.questions));
+      }
+      collectQuestions(f.questions);
+
+      const entry = {
+        id: fId,
+        _id: f._id.toString(),
+        title: f.title || 'Unknown Form',
+        qTitleMap,
+        defectMatrix: new Map(),
+        dailyTotals: {}
+      };
+      // Seed known form defect questions so 0-count items can still appear if needed
+      allDefectNames.forEach(name => {
+        if (!entry.defectMatrix.has(name)) {
+          entry.defectMatrix.set(name, { name, byDay: {}, total: 0 });
+        }
+      });
+
+      formMap.set(f.id, entry);
+      formMap.set(f._id.toString(), entry);
+    }
+
+    const respFilter = {
+      isSectionSubmit: { $ne: true },
+      $and: [
+        {
+          $or: [
+            { questionId: { $in: allFormLookupIds } },
+            { formId: { $in: allFormLookupIds } }
+          ]
+        },
+        {
+          $or: [
+            { hasDefectInAnswers: true },
+            { status: { $in: ['Rework', 'Rework 1', 'Rework 2', 'Rejected', 'Defect', 'Fail', 'rework', 'rework 1', 'rework 2', 'rejected'] } }
+          ]
+        }
+      ]
+    };
+
+    if (startDate || endDate) {
+      respFilter.createdAt = {};
+      if (startDate) respFilter.createdAt.$gte = new Date(`${String(startDate).slice(0, 10)}T00:00:00.000Z`);
+      if (endDate) respFilter.createdAt.$lte = new Date(`${String(endDate).slice(0, 10)}T23:59:59.999Z`);
+    }
+
+    const responses = await Response.find(respFilter)
+      .select('questionId formId createdAt answers')
+      .lean();
+
+    const defectTokens = new Set(['rework', 'reworked', 'defect', 'rejected', 'no', 'not ok']);
+
+    for (const r of responses) {
+      const fEntry = formMap.get(String(r.questionId)) || formMap.get(String(r.formId));
+      if (!fEntry) continue;
+
+      const dt = r.createdAt ? new Date(r.createdAt) : new Date();
+      // Convert to IST (+05:30) day-of-month
+      const istDate = new Date(dt.getTime() + 330 * 60 * 1000);
+      const day = istDate.getUTCDate();
+
+      const aObj = r.answers instanceof Map ? Object.fromEntries(r.answers) : (r.answers || {});
+      for (const [key, val] of Object.entries(aObj)) {
+        if (!val || key === 'chassis_number' || key === 'chassis') continue;
+        let isDef = false;
+        if (typeof val === 'object' && val.status) {
+          isDef = defectTokens.has(String(val.status).trim().toLowerCase());
+        } else if (typeof val === 'string') {
+          isDef = defectTokens.has(val.trim().toLowerCase());
+        }
+        if (!isDef) continue;
+
+        const defectName = fEntry.qTitleMap[key] || key;
+        if (!fEntry.defectMatrix.has(defectName)) {
+          fEntry.defectMatrix.set(defectName, { name: defectName, byDay: {}, total: 0 });
+        }
+        const row = fEntry.defectMatrix.get(defectName);
+        row.byDay[day] = (row.byDay[day] || 0) + 1;
+        row.total += 1;
+        fEntry.dailyTotals[day] = (fEntry.dailyTotals[day] || 0) + 1;
+      }
+    }
+
+    const uniqueForms = Array.from(new Set(formMap.values())).map(fEntry => {
+      const defects = Array.from(fEntry.defectMatrix.values())
+        .sort((a, b) => b.total - a.total);
+      const grandTotal = defects.reduce((sum, d) => sum + d.total, 0);
+      const topDefects = defects
+        .filter(d => d.total > 0)
+        .slice(0, 10)
+        .map(d => ({ name: d.name, qty: d.total }));
+      return {
+        id: fEntry.id,
+        _id: fEntry._id,
+        title: fEntry.title,
+        defects,
+        dailyTotals: fEntry.dailyTotals,
+        grandTotal,
+        topDefects
+      };
+    });
+
+    // Aggregate daily efficiency per form (Total, Direct Ok, Dispatched, Rejected)
+    const effMatch = {
+      isSectionSubmit: { $ne: true },
+      $or: [
+        { questionId: { $in: allFormLookupIds } },
+        { formId: { $in: allFormLookupIds } }
+      ]
+    };
+    if (startDate || endDate) {
+      effMatch.createdAt = respFilter.createdAt;
+    }
+
+    const effDocs = await Response.aggregate([
+      { $match: effMatch },
+      {
+        $project: {
+          fKey: { $ifNull: ['$questionId', '$formId'] },
+          dateStr: {
+            $dateToString: {
+              format: '%d-%m-%Y',
+              date: { $add: ['$createdAt', 330 * 60 * 1000] }
+            }
+          },
+          isDispatched: { $eq: ['$isDispatched', true] },
+          isRejected: {
+            $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'rejected']
+          },
+          isRework: {
+            $or: [
+              { $eq: ['$hasDefectInAnswers', true] },
+              { $regexMatch: { input: { $toLower: { $ifNull: ['$status', ''] } }, regex: 'rework|reject' } }
+            ]
+          }
+        }
+      },
+      {
+        $group: {
+          _id: { fKey: '$fKey', dateStr: '$dateStr' },
+          total: { $sum: 1 },
+          dispatched: { $sum: { $cond: ['$isDispatched', 1, 0] } },
+          rejected: { $sum: { $cond: ['$isRejected', 1, 0] } },
+          directOk: { $sum: { $cond: ['$isRework', 0, 1] } }
+        }
+      },
+      { $sort: { '_id.dateStr': 1 } }
+    ]);
+
+    const effByFormId = new Map();
+    for (const row of effDocs) {
+      const fEntry = formMap.get(String(row._id.fKey));
+      if (!fEntry) continue;
+      if (!effByFormId.has(fEntry.id)) effByFormId.set(fEntry.id, []);
+      effByFormId.get(fEntry.id).push({
+        date: row._id.dateStr,
+        total: row.total,
+        dispatched: row.dispatched,
+        rejected: row.rejected,
+        directOk: row.directOk
+      });
+    }
+
+    uniqueForms.forEach(uf => {
+      const list = effByFormId.get(uf.id) || [];
+      list.sort((a, b) => {
+        const [da, ma, ya] = a.date.split('-').map(Number);
+        const [db, mb, yb] = b.date.split('-').map(Number);
+        return new Date(ya, ma - 1, da).getTime() - new Date(yb, mb - 1, db).getTime();
+      });
+      uf.dailyEfficiency = list;
+    });
+
+    const refDate = endDate ? new Date(`${String(endDate).slice(0, 10)}T00:00:00Z`) : new Date();
+    const monthLabel = refDate.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' }).replace(' ', ' - ');
+
+    res.json({
+      success: true,
+      data: {
+        forms: uniqueForms,
+        monthLabel
+      }
+    });
+  } catch (error) {
+    console.error('getDefectTracker error:', error);
+    res.status(500).json({ success: false, message: 'Failed to generate defect tracker data' });
   }
 };

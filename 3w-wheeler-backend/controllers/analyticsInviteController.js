@@ -160,7 +160,8 @@ export const sendAnalyticsInvites = async (req, res) => {
       pdfHtml,
       shareMode = 'excel',
       excelBase64,
-      excelFileName
+      excelFileName,
+      extraAttachments = []
     } = req.body;
     
     if (!Array.isArray(invites) || invites.length === 0) {
@@ -212,15 +213,41 @@ export const sendAnalyticsInvites = async (req, res) => {
         const excelBuffer = Buffer.from(excelBase64, 'base64');
         if (excelBuffer && excelBuffer.length > 0) {
           const safeTitle = (form.title || 'Responses').replace(/[^a-zA-Z0-9_-]/g, '_');
+          const finalName = excelFileName || `${safeTitle}_Responses_${new Date().toISOString().slice(0, 10)}.xlsx`;
           excelAttachment = {
-            filename: excelFileName || `${safeTitle}_Responses_${new Date().toISOString().slice(0, 10)}.xlsx`,
+            filename: finalName,
             content: excelBuffer,
-            contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            contentType: finalName.toLowerCase().endsWith('.pptx')
+              ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+              : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
           };
           console.log(`✅ Excel attachment created (${(excelBuffer.length / 1024).toFixed(2)} KB): ${excelAttachment.filename}`);
         }
       } catch (excelErr) {
         console.error('❌ Failed to process Excel base64 attachment:', excelErr);
+      }
+    }
+
+    // Handle any extra attachments (e.g. Defect Tracker + PPT alongside Daily Report)
+    const parsedExtraAttachments = [];
+    if (Array.isArray(extraAttachments) && channels.includes('email')) {
+      for (const att of extraAttachments) {
+        if (att?.base64 && att?.fileName) {
+          try {
+            const buf = Buffer.from(att.base64, 'base64');
+            if (buf.length > 0) {
+              parsedExtraAttachments.push({
+                filename: att.fileName,
+                content: buf,
+                contentType: String(att.fileName).toLowerCase().endsWith('.pptx')
+                  ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+                  : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              });
+            }
+          } catch (e) {
+            console.warn('Skipping invalid extra attachment:', att?.fileName, e.message);
+          }
+        }
       }
     }
     
@@ -300,7 +327,8 @@ export const sendAnalyticsInvites = async (req, res) => {
             pdfAttachment, 
             includeLink, 
             relevantCc,
-            excelAttachment
+            excelAttachment,
+            parsedExtraAttachments
           );
           emailSent = mailResult.success;
           if (!emailSent) {

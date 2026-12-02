@@ -947,12 +947,11 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
     setIsConfirmed(false);
   };
 
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+
   if (!isOpen) return null;
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const processSelectedFile = async (file: File) => {
     setSelectedFile(file);
     setIsParsing(true);
     setImportResult(null);
@@ -983,6 +982,26 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
     } finally {
       setIsParsing(false);
     }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await processSelectedFile(file);
+  };
+
+  const handleFileDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (!/\.(xlsx|xls)$/i.test(file.name)) {
+      setInvalidExcelError("Please drop a valid .xlsx or .xls Excel file.");
+      return;
+    }
+    await processSelectedFile(file);
   };
 
   const handleDownloadTemplate = async () => {
@@ -1629,7 +1648,22 @@ export const BiwReviewExcelModal: React.FC<BiwReviewExcelModalProps> = ({
               {/* File Drop Area */}
               <div
                 onClick={() => fileInputRef.current?.click()}
-                className="cursor-pointer border-2 border-dashed border-indigo-200 dark:border-indigo-800 hover:border-indigo-500 dark:hover:border-indigo-500 rounded-2xl p-5 text-center bg-indigo-50/30 dark:bg-indigo-950/20 hover:bg-indigo-50/70 transition-all group"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!isDraggingFile) setIsDraggingFile(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDraggingFile(false);
+                }}
+                onDrop={handleFileDrop}
+                className={`cursor-pointer border-2 border-dashed rounded-2xl p-5 text-center transition-all group ${
+                  isDraggingFile
+                    ? "border-indigo-500 bg-indigo-100/70 dark:bg-indigo-900/40 scale-[1.01]"
+                    : "border-indigo-200 dark:border-indigo-800 hover:border-indigo-500 dark:hover:border-indigo-500 bg-indigo-50/30 dark:bg-indigo-950/20 hover:bg-indigo-50/70"
+                }`}
               >
                 <input
                   type="file"

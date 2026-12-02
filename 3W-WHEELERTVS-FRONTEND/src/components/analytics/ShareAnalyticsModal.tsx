@@ -18,10 +18,19 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
-  Layers
+  Layers,
+  Eye
 } from 'lucide-react';
 import * as XLSX from 'xlsx-js-style';
 import { apiClient } from '../../api/client';
+import type { PptSlidePreview } from '../../utils/defectTrackPpt';
+
+export interface ReportTemplateOption {
+  id: string;
+  label: string;
+  description: string;
+  generate: (opts?: { previewOnly?: boolean }) => Promise<{ base64: string; fileName: string; wb?: any; pptSlides?: PptSlidePreview[] }> | { base64: string; fileName: string; wb?: any; pptSlides?: PptSlidePreview[] };
+}
 
 interface ShareAnalyticsModalProps {
   isOpen: boolean;
@@ -31,6 +40,8 @@ interface ShareAnalyticsModalProps {
   analyticsData?: any;
   responses?: any[];
   formSchema?: any;
+  customExcelGenerator?: () => Promise<{ base64: string; fileName: string; wb?: any }> | { base64: string; fileName: string; wb?: any };
+  reportTemplates?: ReportTemplateOption[];
 }
 
 export interface InviteItem {
@@ -276,7 +287,9 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   formTitle,
   analyticsData,
   responses = [],
-  formSchema
+  formSchema,
+  customExcelGenerator,
+  reportTemplates
 }) => {
   // State declarations
   // Dedicated recipient state: 1 Main (To) and 1 CC Sender ready for instant input
@@ -293,6 +306,18 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   const [showBulkUpload, setShowBulkUpload] = useState(false);
   const [uploadStats, setUploadStats] = useState<{ total: number; toCount: number; ccCount: number } | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [downloadingPreview, setDownloadingPreview] = useState(false);
+  const [previewWorkbook, setPreviewWorkbook] = useState<{ wb: any; fileName: string; base64: string } | null>(null);
+  const [previewPpt, setPreviewPpt] = useState<{ slides: PptSlidePreview[]; fileName: string } | null>(null);
+  const [activePptSlideIdx, setActivePptSlideIdx] = useState<number>(0);
+  const [activePreviewSheet, setActivePreviewSheet] = useState<string>('');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(reportTemplates?.[0]?.id || '');
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>(() => (reportTemplates || []).map(t => t.id));
+  const [unifiedPreview, setUnifiedPreview] = useState<Record<string, { wb?: any; pptSlides?: PptSlidePreview[]; fileName: string; base64: string }> | null>(null);
+  const [activeUnifiedTab, setActiveUnifiedTab] = useState<string>(reportTemplates?.[0]?.id || '');
+
+  const activeTemplate = reportTemplates?.find(t => t.id === selectedTemplateId) || reportTemplates?.[0];
 
   // Local responses and schema fallback
   const [localResponses, setLocalResponses] = useState<any[]>(responses);
@@ -300,6 +325,20 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
   // Sync props or fetch if missing
   useEffect(() => {
+    if (!isOpen) {
+      setPreviewWorkbook(null);
+      setPreviewPpt(null);
+      setUnifiedPreview(null);
+      setActivePptSlideIdx(0);
+      setActivePreviewSheet('');
+    } else if (reportTemplates && reportTemplates.length > 0) {
+      setSelectedTemplateIds(prev => (prev.length > 0 ? prev : reportTemplates.map(t => t.id)));
+      setActiveUnifiedTab(prev => prev || reportTemplates[0].id);
+    }
+  }, [isOpen, formId, formTitle]);
+
+  useEffect(() => {
+    if (customExcelGenerator) return;
     if (responses && responses.length > 0) {
       setLocalResponses(responses);
     } else if (isOpen && formId) {
@@ -482,14 +521,37 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         pdfHtml = generateAnalyticsPDFHtml(formTitle, analyticsData);
       }
 
-      // Generate Excel workbook Base64 directly from responses tab data
+      // Generate Excel/PPT attachments (supports multiple selected reportTemplates!)
       let excelBase64 = '';
       let excelFileName = '';
-      if (shareMode === 'excel' || shareMode === 'all') {
-        const safeTitle = (formTitle || 'inspection').replace(/[^a-zA-Z0-9_-]/g, '_');
-        excelFileName = `${safeTitle}_Responses_${new Date().toISOString().slice(0, 10)}.xlsx`;
-        excelBase64 = generateResponsesTabExcelBase64(localResponses, localForm, formTitle);
-        console.log(`📊 Generated Excel Base64 for Responses Tab: ${excelFileName} (length: ${excelBase64.length})`);
+      const extraAttachments: Array<{ base64: string; fileName: string }> = [];
+
+      if (reportTemplates && reportTemplates.length > 0) {
+        const chosen = reportTemplates.filter(t => selectedTemplateIds.includes(t.id));
+        const targets = chosen.length > 0 ? chosen : [reportTemplates[0]];
+        for (let i = 0; i < targets.length; i++) {
+          setSendingStep(`Building ${targets[i].label} (${i + 1}/${targets.length})...`);
+          const generated = await targets[i].generate({ previewOnly: false });
+          if (generated.base64) {
+            if (!excelBase64) {
+              excelBase64 = generated.base64;
+              excelFileName = generated.fileName;
+            } else {
+              extraAttachments.push({ base64: generated.base64, fileName: generated.fileName });
+            }
+          }
+        }
+      } else if (shareMode === 'excel' || shareMode === 'all') {
+        if (customExcelGenerator) {
+          const generated = await customExcelGenerator();
+          excelBase64 = generated.base64;
+          excelFileName = generated.fileName;
+        } else {
+          const safeTitle = (formTitle || 'inspection').replace(/[^a-zA-Z0-9_-]/g, '_');
+          excelFileName = `${safeTitle}_Responses_${new Date().toISOString().slice(0, 10)}.xlsx`;
+          excelBase64 = generateResponsesTabExcelBase64(localResponses, localForm, formTitle);
+        }
+        console.log(`📊 Generated Excel Base64: ${excelFileName} (length: ${excelBase64.length})`);
       }
 
       setSendingStep('Dispatching automated email via server...');
@@ -501,9 +563,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         channels,
         customMessage || 'Please review the inspection responses report.',
         pdfHtml,
-        shareMode,
+        reportTemplates && reportTemplates.length > 0 ? 'excel' : shareMode,
         excelBase64,
-        excelFileName
+        excelFileName,
+        extraAttachments
       );
 
       console.log('📥 Send Analytics Invites API Response:', result);
@@ -576,6 +639,169 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
     `;
   };
 
+  const handlePreviewAllReports = async (initialTabId?: string) => {
+    if (!reportTemplates || reportTemplates.length === 0) {
+      return handlePreviewExcel();
+    }
+    try {
+      setPreviewLoading(true);
+      const entries = await Promise.all(
+        reportTemplates.map(async (tpl) => {
+          const gen = await tpl.generate({ previewOnly: true });
+          return [tpl.id, gen] as const;
+        })
+      );
+      const map: Record<string, { wb?: any; pptSlides?: PptSlidePreview[]; fileName: string; base64: string }> = {};
+      entries.forEach(([id, gen]) => {
+        map[id] = {
+          wb: gen.wb,
+          pptSlides: gen.pptSlides,
+          fileName: gen.fileName,
+          base64: gen.base64
+        };
+      });
+      setUnifiedPreview(map);
+      const firstId = initialTabId || reportTemplates[0].id;
+      setActiveUnifiedTab(firstId);
+      setActivePptSlideIdx(0);
+      const firstWb = map[firstId]?.wb;
+      if (firstWb?.SheetNames?.length) {
+        setActivePreviewSheet(firstWb.SheetNames[0]);
+      }
+    } catch (err: any) {
+      console.error('Unified preview error:', err);
+      showToast(err?.message || 'Failed to build report preview', 'error');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleDownloadUnifiedItem = async (tplId: string) => {
+    if (!reportTemplates) return;
+    const tpl = reportTemplates.find(t => t.id === tplId);
+    if (!tpl) return;
+    try {
+      setDownloadingPreview(true);
+      const gen = await tpl.generate({ previewOnly: false });
+      const isPpt = gen.fileName.toLowerCase().endsWith('.pptx');
+      if (gen.base64 && (isPpt || gen.base64.startsWith('UEsDB'))) {
+        const byteChars = atob(gen.base64);
+        const byteArr = new Uint8Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) byteArr[i] = byteChars.charCodeAt(i);
+        const blob = new Blob([byteArr], {
+          type: isPpt
+            ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+            : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = gen.fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      } else if (gen.wb) {
+        XLSX.writeFile(gen.wb, gen.fileName);
+      }
+    } finally {
+      setDownloadingPreview(false);
+    }
+  };
+
+  const handlePreviewExcel = async () => {
+    try {
+      setPreviewLoading(true);
+      let base64 = '';
+      let fileName = '';
+      let directWb: any = null;
+      const generator = activeTemplate?.generate || customExcelGenerator;
+      if (generator) {
+        const generated = await generator({ previewOnly: true });
+        base64 = generated.base64;
+        fileName = generated.fileName;
+        directWb = generated.wb || null;
+        if (generated.pptSlides && generated.pptSlides.length > 0) {
+          setPreviewPpt({ slides: generated.pptSlides, fileName });
+          setActivePptSlideIdx(0);
+          return;
+        }
+      } else {
+        const safeTitle = (formTitle || 'inspection').replace(/[^a-zA-Z0-9_-]/g, '_');
+        fileName = `${safeTitle}_Responses_${new Date().toISOString().slice(0, 10)}.xlsx`;
+        base64 = generateResponsesTabExcelBase64(localResponses, localForm, formTitle);
+      }
+      if (!base64 && !directWb) {
+        showToast('No Excel data available to preview yet.', 'error');
+        return;
+      }
+      const wb = directWb || XLSX.read(base64, { type: 'base64', cellStyles: true });
+      setPreviewWorkbook({ wb, fileName, base64 });
+      setActivePreviewSheet(wb.SheetNames[0] || '');
+    } catch (err: any) {
+      console.error('Excel preview error:', err);
+      showToast(err?.message || 'Failed to generate Excel preview', 'error');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleDownloadPreviewExcel = async () => {
+    if (!previewWorkbook) return;
+    let base64 = previewWorkbook.base64;
+    if (!base64 && activeTemplate?.generate) {
+      try {
+        setDownloadingPreview(true);
+        const generated = await activeTemplate.generate({ previewOnly: false });
+        base64 = generated.base64;
+      } finally {
+        setDownloadingPreview(false);
+      }
+    }
+    if (base64 && base64.startsWith('UEsDB')) {
+      const byteChars = atob(base64);
+      const byteArr = new Uint8Array(byteChars.length);
+      for (let i = 0; i < byteChars.length; i++) byteArr[i] = byteChars.charCodeAt(i);
+      const blob = new Blob([byteArr], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = previewWorkbook.fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return;
+    }
+    XLSX.writeFile(previewWorkbook.wb, previewWorkbook.fileName);
+  };
+
+  const handleDownloadPpt = async () => {
+    if (!previewPpt || !activeTemplate?.generate) return;
+    try {
+      setDownloadingPreview(true);
+      const generated = await activeTemplate.generate({ previewOnly: false });
+      if (!generated.base64) {
+        showToast('Failed to generate PowerPoint file.', 'error');
+        return;
+      }
+      const byteChars = atob(generated.base64);
+      const byteArr = new Uint8Array(byteChars.length);
+      for (let i = 0; i < byteChars.length; i++) byteArr[i] = byteChars.charCodeAt(i);
+      const blob = new Blob([byteArr], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = previewPpt.fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } finally {
+      setDownloadingPreview(false);
+    }
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -616,6 +842,113 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           
           {/* SHARE CONTENT FORMAT */}
+          {reportTemplates && reportTemplates.length > 0 ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="block text-sm font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200">
+                    Report Attachments ({selectedTemplateIds.length}/{reportTemplates.length} Selected)
+                  </label>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                    Select which reports to attach to the Outlook-formatted Daily Inspection Report email
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allSelected = selectedTemplateIds.length === reportTemplates.length;
+                      setSelectedTemplateIds(allSelected ? [reportTemplates[0].id] : reportTemplates.map(t => t.id));
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer"
+                  >
+                    {selectedTemplateIds.length === reportTemplates.length ? 'Select 1 Only' : 'Select All (3)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePreviewAllReports()}
+                    disabled={previewLoading}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                  >
+                    {previewLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
+                    {previewLoading ? 'Loading Preview...' : `Preview All (${reportTemplates.length})`}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {reportTemplates.map((tpl) => {
+                  const isChecked = selectedTemplateIds.includes(tpl.id);
+                  const isPpt = tpl.id.includes('ppt');
+                  const isTracker = tpl.id.includes('tracker');
+                  return (
+                    <div
+                      key={tpl.id}
+                      onClick={() => {
+                        setSelectedTemplateIds(prev => {
+                          if (prev.includes(tpl.id)) {
+                            return prev.length > 1 ? prev.filter(x => x !== tpl.id) : prev;
+                          }
+                          return [...prev, tpl.id];
+                        });
+                      }}
+                      className={`p-3.5 rounded-xl border cursor-pointer transition-all flex flex-col justify-between gap-2.5 ${
+                        isChecked
+                          ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/35 dark:border-emerald-600 ring-2 ring-emerald-500/15 shadow-2xs'
+                          : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/60'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => {}}
+                          className="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            {isPpt ? (
+                              <FileText className="w-4 h-4 text-rose-600 shrink-0" />
+                            ) : isTracker ? (
+                              <Layers className="w-4 h-4 text-indigo-600 shrink-0" />
+                            ) : (
+                              <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                            )}
+                            <span className="text-xs sm:text-sm font-bold text-gray-900 dark:text-white truncate">
+                              {tpl.label}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-gray-600 dark:text-gray-300 mt-1 leading-snug">
+                            {tpl.description}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePreviewAllReports(tpl.id);
+                        }}
+                        className="w-full py-1 px-2 rounded-md text-[11px] font-semibold bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 inline-flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Eye className="w-3 h-3" />
+                        Preview This
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center justify-between gap-2 text-xs text-emerald-900 dark:text-emerald-100">
+                <span>
+                  <strong>Live Scope:</strong> {analyticsData?.totalChecked ?? responsesCount} inspection records included across selected form(s) &amp; date range.
+                </span>
+                <span className="font-bold text-emerald-700 dark:text-emerald-300 shrink-0">
+                  {selectedTemplateIds.length} file{selectedTemplateIds.length === 1 ? '' : 's'} attached
+                </span>
+              </div>
+            </div>
+          ) : (
           <div>
             <label className="block text-sm font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200 mb-2.5">
               Share Content Format
@@ -694,19 +1027,67 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
             {/* Auto-attached confirmation banner */}
             {(shareMode === 'excel' || shareMode === 'all') && (
-              <div className="mt-3.5 p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-start gap-3 text-sm text-emerald-900 dark:text-emerald-100">
-                <FileSpreadsheet className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <strong>Auto-Generated Responses Sheet:</strong> Live data from the Responses Tab (
-                  <span className="font-bold underline">{responsesCount} inspection record{responsesCount === 1 ? '' : 's'}</span>
-                  ) will be converted to <strong>{formTitle.replace(/\s+/g, '_')}_Responses.xlsx</strong> and attached to the email.
-                  <span className="block text-xs font-medium text-emerald-700 dark:text-emerald-300 mt-1 leading-normal">
-                    No file selection needed — the system compiles all inspection answers, chassis numbers, and defects straight away!
-                  </span>
+              <div className="mt-3.5 p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-2.5 text-sm text-emerald-900 dark:text-emerald-100">
+                {reportTemplates && reportTemplates.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-emerald-200/80 dark:border-emerald-800/60">
+                    <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 mr-1">
+                      Excel Format:
+                    </span>
+                    {reportTemplates.map(tpl => {
+                      const active = (activeTemplate?.id || '') === tpl.id;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTemplateId(tpl.id);
+                            setPreviewWorkbook(null);
+                          }}
+                          className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-emerald-600 text-white shadow-2xs'
+                              : 'bg-white dark:bg-gray-800 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
+                          }`}
+                        >
+                          {tpl.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 flex-1">
+                    <FileSpreadsheet className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                    <div className="flex-1">
+                      <strong>{activeTemplate ? activeTemplate.label : (customExcelGenerator ? 'Auto-Generated Daily Report Excel:' : 'Auto-Generated Responses Sheet:')}</strong>{' '}
+                      Live data (
+                      <span className="font-bold underline">
+                        {customExcelGenerator ? (analyticsData?.totalChecked ?? responsesCount) : responsesCount} inspection record{(customExcelGenerator ? (analyticsData?.totalChecked ?? responsesCount) : responsesCount) === 1 ? '' : 's'}
+                      </span>
+                      ) will be attached to the email.
+                      <span className="block text-xs font-medium text-emerald-700 dark:text-emerald-300 mt-1 leading-normal">
+                        {activeTemplate
+                          ? activeTemplate.description
+                          : customExcelGenerator
+                            ? 'Includes Summary sheet + per-form shift & defect breakdown tabs.'
+                            : 'No file selection needed — the system compiles all inspection answers, chassis numbers, and defects straight away!'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handlePreviewExcel}
+                    disabled={previewLoading}
+                    className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-gray-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {previewLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
+                    Preview Excel
+                  </button>
                 </div>
               </div>
             )}
           </div>
+          )}
 
           {/* RECIPIENTS SECTION */}
           <div className="space-y-3.5">
@@ -1045,6 +1426,648 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Unified 3-in-1 Report Preview Modal */}
+      {unifiedPreview && reportTemplates && (() => {
+        const activeItem = unifiedPreview[activeUnifiedTab];
+        const isPpt = Boolean(activeItem?.pptSlides && activeItem.pptSlides.length > 0);
+        const wb = activeItem?.wb;
+        const activeSheetName = wb?.SheetNames?.includes(activePreviewSheet)
+          ? activePreviewSheet
+          : (wb?.SheetNames?.[0] || '');
+        const ws = wb?.Sheets?.[activeSheetName];
+        const ref = ws?.['!ref'];
+        const range = ref ? XLSX.utils.decode_range(ref) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+        const merges: Array<{ s: { r: number; c: number }; e: { r: number; c: number } }> = ws?.['!merges'] || [];
+        const covered = new Set<string>();
+        const mergeTopLeft = new Map<string, { colSpan: number; rowSpan: number }>();
+        merges.forEach(m => {
+          mergeTopLeft.set(`${m.s.r}:${m.s.c}`, { colSpan: m.e.c - m.s.c + 1, rowSpan: m.e.r - m.s.r + 1 });
+          for (let r = m.s.r; r <= m.e.r; r++) {
+            for (let c = m.s.c; c <= m.e.c; c++) {
+              if (r !== m.s.r || c !== m.s.c) covered.add(`${r}:${c}`);
+            }
+          }
+        });
+        const maxRows = Math.min(range.e.r, 150);
+        const maxCols = Math.min(range.e.c, 38);
+        const slide = isPpt ? (activeItem!.pptSlides![activePptSlideIdx] || activeItem!.pptSlides![0]) : null;
+
+        return (
+          <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/70 backdrop-blur-xs p-3 sm:p-5">
+            <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-6xl h-[90vh] flex flex-col overflow-hidden border border-gray-200 dark:border-gray-700">
+              {/* Top Bar with 3 Report Tabs */}
+              <div className="px-4 sm:px-5 py-3 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-1.5 overflow-x-auto">
+                  {reportTemplates.map(tpl => {
+                    const isTabActive = tpl.id === activeUnifiedTab;
+                    const tabIsPpt = tpl.id.includes('ppt');
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveUnifiedTab(tpl.id);
+                          setActivePptSlideIdx(0);
+                          const nextWb = unifiedPreview[tpl.id]?.wb;
+                          if (nextWb?.SheetNames?.length) setActivePreviewSheet(nextWb.SheetNames[0]);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                          isTabActive
+                            ? tabIsPpt
+                              ? 'bg-rose-600 text-white shadow-sm'
+                              : 'bg-emerald-600 text-white shadow-sm'
+                            : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700'
+                        }`}
+                      >
+                        {tabIsPpt ? <FileText className="w-3.5 h-3.5" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+                        {tpl.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="hidden md:inline text-xs text-gray-500 dark:text-gray-400 truncate max-w-[220px]">
+                    {activeItem?.fileName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadUnifiedItem(activeUnifiedTab)}
+                    disabled={downloadingPreview}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      isPpt ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
+                  >
+                    {downloadingPreview ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    {downloadingPreview ? 'Building...' : `Download ${isPpt ? '.pptx' : '.xlsx'}`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUnifiedPreview(null)}
+                    className="p-1.5 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white rounded-lg hover:bg-gray-200/70 dark:hover:bg-gray-700 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Body: Either PPT Slide View or Excel Sheet View */}
+              {isPpt && slide ? (
+                <>
+                  <div className="flex-1 overflow-auto p-6 bg-gray-200 dark:bg-gray-950 flex items-center justify-center">
+                    {slide.kind === 'cover' ? (
+                      <div className="w-full max-w-4xl aspect-video bg-[#004A98] rounded-lg shadow-xl relative overflow-hidden flex flex-col justify-center px-16 text-white">
+                        <div className="absolute top-6 right-10 text-3xl font-black italic tracking-tight">TVS</div>
+                        <div className="text-rose-500 text-2xl font-serif italic font-bold mb-4">Location :</div>
+                        <ul className="space-y-2.5 text-xl font-serif italic font-bold pl-4">
+                          {(slide.locations || []).map((loc, i) => (
+                            <li key={i}>➢ &nbsp; {loc}</li>
+                          ))}
+                        </ul>
+                        <div className="absolute bottom-0 left-0 right-0 h-14 bg-white border-t-[6px] border-rose-600" />
+                      </div>
+                    ) : (
+                      <div className="w-full max-w-4xl aspect-video bg-white rounded-lg shadow-xl p-5 flex flex-col justify-between border border-gray-300">
+                        <div>
+                          <div className="flex items-center gap-3 pb-1.5 border-b-2 border-rose-600">
+                            <span className="text-xl font-black italic text-[#0F2C67]">TVS</span>
+                            <span className="text-sm sm:text-base font-bold text-[#0F2C67]">{slide.title}</span>
+                          </div>
+                          {slide.kind === 'defect' ? (
+                            <div className="mt-2 space-y-2">
+                              <div className="grid grid-cols-12 gap-2 items-start">
+                                <div className="col-span-8">
+                                  {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Day wise Trend" className="w-full h-auto border border-gray-200" />}
+                                </div>
+                                <div className="col-span-4 border-l border-gray-300 pl-3 pt-1 text-xs text-gray-800 whitespace-pre-line">
+                                  {slide.paretoNote}
+                                </div>
+                              </div>
+                              {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Top Defect Pareto" className="w-full h-44 object-contain border border-gray-200" />}
+                            </div>
+                          ) : (
+                            <div className="mt-2 space-y-2">
+                              {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Unit Efficiency" className="w-full h-44 object-contain" />}
+                              {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Inspectors Efficiency" className="w-full h-44 object-contain" />}
+                            </div>
+                          )}
+                        </div>
+                        <div className="pt-1 border-t border-[#0F2C67] text-[10px] text-blue-900">
+                          Classification: Internal
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <div className="px-4 py-2.5 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActivePptSlideIdx(i => Math.max(0, i - 1))}
+                      disabled={activePptSlideIdx === 0}
+                      className="px-3 py-1 rounded-md text-xs font-bold bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      ◀ Prev Slide
+                    </button>
+                    <div className="flex items-center gap-1.5 overflow-x-auto">
+                      {activeItem!.pptSlides!.map((_, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setActivePptSlideIdx(idx)}
+                          className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${
+                            idx === activePptSlideIdx ? 'bg-rose-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'
+                          }`}
+                        >
+                          {idx + 1}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActivePptSlideIdx(i => Math.min(activeItem!.pptSlides!.length - 1, i + 1))}
+                      disabled={activePptSlideIdx >= activeItem!.pptSlides!.length - 1}
+                      className="px-3 py-1 rounded-md text-xs font-bold bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      Next Slide ▶
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex-1 overflow-auto p-4 bg-gray-100 dark:bg-gray-950 space-y-4">
+                    {(ws as any)?.['!chartData'] && (() => {
+                      const cd = (ws as any)['!chartData'];
+                      const daysArr = Array.from({ length: 31 }, (_, i) => i + 1);
+                      const dayVals = daysArr.map(d => Number(cd.dailyTotals?.[d] || 0));
+                      const maxDay = Math.max(...dayVals, 5);
+                      const topList: Array<{ name: string; qty: number }> = cd.topDefects || [];
+                      const maxPareto = Math.max(...topList.map(t => t.qty), 5);
+                      const lw = 560, lh = 175, lPadL = 36, lPadR = 16, lPadT = 24, lPadB = 30;
+                      const plotW = lw - lPadL - lPadR, plotH = lh - lPadT - lPadB;
+                      const points = dayVals.map((v, idx) => ({
+                        x: lPadL + (idx / 30) * plotW,
+                        y: lPadT + plotH - (v / maxDay) * plotH,
+                        v,
+                        d: idx + 1
+                      }));
+                      const polylinePts = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+                      const pw = 560, ph = 175, pPadL = 32, pPadR = 16, pPadT = 26, pPadB = 46;
+                      const pPlotW = pw - pPadL - pPadR, pPlotH = ph - pPadT - pPadB;
+
+                      return (
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 bg-white p-3 border border-gray-300 shadow-2xs">
+                          <div className="border border-gray-300 p-2 bg-white">
+                            <div className="flex items-center justify-between text-[11px] font-bold mb-1">
+                              <span className="text-gray-800">{cd.title} — Day wise Trend</span>
+                              <span className="text-blue-700">UOM: No of defects</span>
+                            </div>
+                            <svg viewBox={`0 0 ${lw} ${lh}`} className="w-full h-44">
+                              <line x1={lPadL} y1={lPadT} x2={lPadL} y2={lPadT + plotH} stroke="#111827" strokeWidth="1" />
+                              <line x1={lPadL} y1={lPadT + plotH} x2={lPadL + plotW} y2={lPadT + plotH} stroke="#111827" strokeWidth="1" />
+                              <polyline fill="none" stroke="#ef4444" strokeWidth="2" points={polylinePts} />
+                              {points.map(p => (
+                                <g key={p.d}>
+                                  <circle cx={p.x} cy={p.y} r="2.5" fill="#111827" />
+                                  {p.v > 0 && <text x={p.x} y={p.y - 6} textAnchor="middle" fontSize="8.5" fontWeight="bold" fill="#111827">{p.v}</text>}
+                                  <text x={p.x} y={lPadT + plotH + 12} textAnchor="middle" fontSize="8" fill="#374151">{p.d}</text>
+                                </g>
+                              ))}
+                            </svg>
+                          </div>
+                          <div className="border border-gray-300 p-2 bg-white">
+                            <div className="text-center text-xs font-bold text-gray-700 mb-1">
+                              Top Defect Pareto ({cd.title}) - {cd.monthLabel}
+                            </div>
+                            <svg viewBox={`0 0 ${pw} ${ph}`} className="w-full h-44">
+                              <line x1={pPadL} y1={pPadT} x2={pPadL} y2={pPadT + pPlotH} stroke="#111827" strokeWidth="1" />
+                              <line x1={pPadL} y1={pPadT + pPlotH} x2={pPadL + pPlotW} y2={pPadT + pPlotH} stroke="#111827" strokeWidth="1" />
+                              {topList.map((item, idx) => {
+                                const slotW = pPlotW / Math.max(topList.length, 1);
+                                const barW = Math.min(28, slotW * 0.55);
+                                const x = pPadL + idx * slotW + (slotW - barW) / 2;
+                                const barH = (item.qty / maxPareto) * pPlotH;
+                                const y = pPadT + pPlotH - barH;
+                                const shortName = item.name.length > 14 ? `${item.name.slice(0, 13)}…` : item.name;
+                                return (
+                                  <g key={idx}>
+                                    <rect x={x} y={y} width={barW} height={barH} fill="#ef4444" />
+                                    <text x={x + barW / 2} y={y - 5} textAnchor="middle" fontSize="9" fontWeight="bold" fill="#111827">{item.qty}</text>
+                                    <text x={x + barW / 2} y={pPadT + pPlotH + 12} textAnchor="middle" fontSize="7.5" fill="#374151">{shortName}</text>
+                                  </g>
+                                );
+                              })}
+                            </svg>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    <div className="inline-block min-w-full bg-white shadow-xs border border-gray-300">
+                      <table className="border-collapse w-full text-xs font-sans">
+                        <tbody>
+                          {Array.from({ length: maxRows - range.s.r + 1 }, (_, rOffset) => {
+                            const r = range.s.r + rOffset;
+                            return (
+                              <tr key={r}>
+                                {Array.from({ length: maxCols - range.s.c + 1 }, (_, cOffset) => {
+                                  const c = range.s.c + cOffset;
+                                  const key = `${r}:${c}`;
+                                  if (covered.has(key)) return null;
+                                  const addr = XLSX.utils.encode_cell({ r, c });
+                                  const cell = ws?.[addr];
+                                  const span = mergeTopLeft.get(key);
+                                  const rawBg = cell?.s?.fill?.fgColor?.rgb;
+                                  const bg = rawBg ? `#${String(rawBg).replace(/^FF/i, '')}` : undefined;
+                                  const isBold = Boolean(cell?.s?.font?.bold);
+                                  const hasBorder = Boolean(cell?.s?.border?.top || cell?.s?.border?.bottom || cell?.s?.border?.left || cell?.s?.border?.right);
+                                  const align = cell?.s?.alignment?.horizontal || (typeof cell?.v === 'number' ? 'center' : 'left');
+                                  const val = cell?.v !== undefined && cell?.v !== null ? String(cell.v) : '';
+                                  return (
+                                    <td
+                                      key={key}
+                                      colSpan={span?.colSpan}
+                                      rowSpan={span?.rowSpan}
+                                      style={{ backgroundColor: bg, textAlign: align as any }}
+                                      className={`px-2.5 py-1.5 whitespace-nowrap ${hasBorder ? 'border border-gray-800' : 'border border-gray-200'} ${isBold ? 'font-bold text-gray-900' : 'text-gray-800'}`}
+                                    >
+                                      {val || '\u00A0'}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                  {wb?.SheetNames?.length > 0 && (
+                    <div className="px-4 py-2 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center gap-1.5 overflow-x-auto shrink-0">
+                      {wb.SheetNames.map((sName: string) => (
+                        <button
+                          key={sName}
+                          type="button"
+                          onClick={() => setActivePreviewSheet(sName)}
+                          className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                            sName === activeSheetName
+                              ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-400 border border-emerald-500 shadow-2xs'
+                              : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-gray-700'
+                          }`}
+                        >
+                          {sName}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Excel Preview Modal */}
+      {previewWorkbook && (() => {
+        const ws = previewWorkbook.wb.Sheets[activePreviewSheet] || previewWorkbook.wb.Sheets[previewWorkbook.wb.SheetNames[0]];
+        const ref = ws?.['!ref'];
+        const range = ref ? XLSX.utils.decode_range(ref) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+        const merges: Array<{ s: { r: number; c: number }; e: { r: number; c: number } }> = ws?.['!merges'] || [];
+        const covered = new Set<string>();
+        const mergeTopLeft = new Map<string, { colSpan: number; rowSpan: number }>();
+        merges.forEach(m => {
+          mergeTopLeft.set(`${m.s.r}:${m.s.c}`, {
+            colSpan: m.e.c - m.s.c + 1,
+            rowSpan: m.e.r - m.s.r + 1
+          });
+          for (let r = m.s.r; r <= m.e.r; r++) {
+            for (let c = m.s.c; c <= m.e.c; c++) {
+              if (r !== m.s.r || c !== m.s.c) covered.add(`${r}:${c}`);
+            }
+          }
+        });
+
+        const maxRows = Math.min(range.e.r, 150);
+        const maxCols = Math.min(range.e.c, 25);
+
+        return (
+          <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/65 backdrop-blur-xs p-3 sm:p-6">
+            <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-6xl h-[88vh] flex flex-col overflow-hidden border border-gray-200 dark:border-gray-700">
+              {/* Preview Header */}
+              <div className="px-5 py-3.5 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileSpreadsheet className="w-5 h-5 text-emerald-600 shrink-0" />
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-gray-900 dark:text-white truncate">
+                      Excel Preview — {previewWorkbook.fileName}
+                    </h4>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Exact workbook layout that will be attached to the email
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPreviewExcel}
+                    disabled={downloadingPreview}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    {downloadingPreview ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    {downloadingPreview ? 'Building .xlsx...' : 'Download .xlsx'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewWorkbook(null)}
+                    className="p-1.5 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white rounded-lg hover:bg-gray-200/70 dark:hover:bg-gray-700 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Spreadsheet Grid */}
+              <div className="flex-1 overflow-auto p-4 bg-gray-100 dark:bg-gray-950 space-y-4">
+                {(ws as any)?.['!chartData'] && (() => {
+                  const cd = (ws as any)['!chartData'];
+                  const daysArr = Array.from({ length: 31 }, (_, i) => i + 1);
+                  const dayVals = daysArr.map(d => Number(cd.dailyTotals?.[d] || 0));
+                  const maxDay = Math.max(...dayVals, 5);
+                  const topList: Array<{ name: string; qty: number }> = cd.topDefects || [];
+                  const maxPareto = Math.max(...topList.map(t => t.qty), 5);
+
+                  // SVG Line Chart coordinates (width 560, height 180)
+                  const lw = 560, lh = 175, lPadL = 36, lPadR = 16, lPadT = 24, lPadB = 30;
+                  const plotW = lw - lPadL - lPadR;
+                  const plotH = lh - lPadT - lPadB;
+                  const points = dayVals.map((v, idx) => {
+                    const x = lPadL + (idx / 30) * plotW;
+                    const y = lPadT + plotH - (v / maxDay) * plotH;
+                    return { x, y, v, d: idx + 1 };
+                  });
+                  const polylinePts = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+
+                  // SVG Pareto Bar Chart coordinates
+                  const pw = 560, ph = 175, pPadL = 32, pPadR = 16, pPadT = 26, pPadB = 46;
+                  const pPlotW = pw - pPadL - pPadR;
+                  const pPlotH = ph - pPadT - pPadB;
+
+                  return (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 bg-white p-3 border border-gray-300 shadow-2xs">
+                      {/* Left: Day wise Trend */}
+                      <div className="border border-gray-300 p-2 bg-white">
+                        <div className="flex items-center justify-between text-[11px] font-bold mb-1">
+                          <span className="text-gray-800">{cd.title} — Day wise Trend</span>
+                          <span className="text-blue-700">UOM: No of defects</span>
+                        </div>
+                        <svg viewBox={`0 0 ${lw} ${lh}`} className="w-full h-44">
+                          <line x1={lPadL} y1={lPadT} x2={lPadL} y2={lPadT + plotH} stroke="#111827" strokeWidth="1" />
+                          <line x1={lPadL} y1={lPadT + plotH} x2={lPadL + plotW} y2={lPadT + plotH} stroke="#111827" strokeWidth="1" />
+                          <polyline fill="none" stroke="#ef4444" strokeWidth="2" points={polylinePts} />
+                          {points.map(p => (
+                            <g key={p.d}>
+                              <circle cx={p.x} cy={p.y} r="2.5" fill="#111827" />
+                              {p.v > 0 && (
+                                <text x={p.x} y={p.y - 6} textAnchor="middle" fontSize="8.5" fontWeight="bold" fill="#111827">
+                                  {p.v}
+                                </text>
+                              )}
+                              <text x={p.x} y={lPadT + plotH + 12} textAnchor="middle" fontSize="8" fill="#374151">
+                                {p.d}
+                              </text>
+                            </g>
+                          ))}
+                          <text x={lPadL + plotW / 2} y={lh - 3} textAnchor="middle" fontSize="9.5" fontWeight="bold" fill="#111827">
+                            Day wise Trend
+                          </text>
+                        </svg>
+                      </div>
+
+                      {/* Right: Top Defect Pareto */}
+                      <div className="border border-gray-300 p-2 bg-white">
+                        <div className="text-center text-xs font-bold text-gray-700 mb-1">
+                          Top Defect Pareto ({cd.title}) - {cd.monthLabel}
+                        </div>
+                        <svg viewBox={`0 0 ${pw} ${ph}`} className="w-full h-44">
+                          <line x1={pPadL} y1={pPadT} x2={pPadL} y2={pPadT + pPlotH} stroke="#111827" strokeWidth="1" />
+                          <line x1={pPadL} y1={pPadT + pPlotH} x2={pPadL + pPlotW} y2={pPadT + pPlotH} stroke="#111827" strokeWidth="1" />
+                          {topList.map((item, idx) => {
+                            const slotW = pPlotW / Math.max(topList.length, 1);
+                            const barW = Math.min(28, slotW * 0.55);
+                            const x = pPadL + idx * slotW + (slotW - barW) / 2;
+                            const barH = (item.qty / maxPareto) * pPlotH;
+                            const y = pPadT + pPlotH - barH;
+                            const shortName = item.name.length > 14 ? `${item.name.slice(0, 13)}…` : item.name;
+                            return (
+                              <g key={idx}>
+                                <rect x={x} y={y} width={barW} height={barH} fill="#ef4444" />
+                                <text x={x + barW / 2} y={y - 5} textAnchor="middle" fontSize="9" fontWeight="bold" fill="#111827">
+                                  {item.qty}
+                                </text>
+                                <text x={x + barW / 2} y={pPadT + pPlotH + 12} textAnchor="middle" fontSize="7.5" fill="#374151">
+                                  {shortName}
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </svg>
+                      </div>
+                    </div>
+                  );
+                })()}
+                <div className="inline-block min-w-full bg-white shadow-xs border border-gray-300">
+                  <table className="border-collapse w-full text-xs font-sans">
+                    <tbody>
+                      {Array.from({ length: maxRows - range.s.r + 1 }, (_, rOffset) => {
+                        const r = range.s.r + rOffset;
+                        return (
+                          <tr key={r}>
+                            {Array.from({ length: maxCols - range.s.c + 1 }, (_, cOffset) => {
+                              const c = range.s.c + cOffset;
+                              const key = `${r}:${c}`;
+                              if (covered.has(key)) return null;
+                              const addr = XLSX.utils.encode_cell({ r, c });
+                              const cell = ws?.[addr];
+                              const span = mergeTopLeft.get(key);
+                              const rawBg = cell?.s?.fill?.fgColor?.rgb;
+                              const bg = rawBg ? `#${String(rawBg).replace(/^FF/i, '')}` : undefined;
+                              const isBold = Boolean(cell?.s?.font?.bold);
+                              const hasBorder = Boolean(cell?.s?.border?.top || cell?.s?.border?.bottom || cell?.s?.border?.left || cell?.s?.border?.right);
+                              const align = cell?.s?.alignment?.horizontal || (typeof cell?.v === 'number' ? 'center' : 'left');
+                              const val = cell?.v !== undefined && cell?.v !== null ? String(cell.v) : '';
+
+                              return (
+                                <td
+                                  key={key}
+                                  colSpan={span?.colSpan}
+                                  rowSpan={span?.rowSpan}
+                                  style={{
+                                    backgroundColor: bg,
+                                    textAlign: align as any,
+                                  }}
+                                  className={`px-2.5 py-1.5 whitespace-nowrap ${
+                                    hasBorder ? 'border border-gray-800' : 'border border-gray-200'
+                                  } ${isBold ? 'font-bold text-gray-900' : 'text-gray-800'}`}
+                                >
+                                  {val || '\u00A0'}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Excel Sheet Tabs Footer */}
+              <div className="px-4 py-2 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center gap-1.5 overflow-x-auto shrink-0">
+                {previewWorkbook.wb.SheetNames.map((sName: string) => {
+                  const isActive = sName === activePreviewSheet;
+                  return (
+                    <button
+                      key={sName}
+                      type="button"
+                      onClick={() => setActivePreviewSheet(sName)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-400 border border-emerald-500 shadow-2xs'
+                          : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      {sName}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* PowerPoint Slide-by-Slide Preview Modal */}
+      {previewPpt && previewPpt.slides.length > 0 && (() => {
+        const slide = previewPpt.slides[activePptSlideIdx] || previewPpt.slides[0];
+        return (
+          <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/65 backdrop-blur-xs p-3 sm:p-6">
+            <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-5xl h-[88vh] flex flex-col overflow-hidden border border-gray-200 dark:border-gray-700">
+              {/* PPT Preview Header */}
+              <div className="px-5 py-3.5 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileText className="w-5 h-5 text-rose-600 shrink-0" />
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-gray-900 dark:text-white truncate">
+                      PowerPoint Preview — {previewPpt.fileName}
+                    </h4>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Slide {activePptSlideIdx + 1} of {previewPpt.slides.length}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPpt}
+                    disabled={downloadingPreview}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    {downloadingPreview ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    {downloadingPreview ? 'Building .pptx...' : 'Download .pptx'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPpt(null)}
+                    className="p-1.5 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white rounded-lg hover:bg-gray-200/70 dark:hover:bg-gray-700 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Active 16:9 Slide Canvas */}
+              <div className="flex-1 overflow-auto p-6 bg-gray-200 dark:bg-gray-950 flex items-center justify-center">
+                {slide.kind === 'cover' ? (
+                  <div className="w-full max-w-4xl aspect-video bg-[#004A98] rounded-lg shadow-xl relative overflow-hidden flex flex-col justify-center px-16 text-white">
+                    <div className="absolute top-6 right-10 text-3xl font-black italic tracking-tight">TVS</div>
+                    <div className="text-rose-500 text-2xl font-serif italic font-bold mb-4">Location :</div>
+                    <ul className="space-y-2.5 text-xl font-serif italic font-bold pl-4">
+                      {(slide.locations || []).map((loc, i) => (
+                        <li key={i}>➢ &nbsp; {loc}</li>
+                      ))}
+                    </ul>
+                    <div className="absolute bottom-0 left-0 right-0 h-14 bg-white border-t-[6px] border-rose-600" />
+                  </div>
+                ) : (
+                  <div className="w-full max-w-4xl aspect-video bg-white rounded-lg shadow-xl p-5 flex flex-col justify-between border border-gray-300">
+                    <div>
+                      <div className="flex items-center gap-3 pb-1.5 border-b-2 border-rose-600">
+                        <span className="text-xl font-black italic text-[#0F2C67]">TVS</span>
+                        <span className="text-sm sm:text-base font-bold text-[#0F2C67]">{slide.title}</span>
+                      </div>
+                      {slide.kind === 'defect' ? (
+                        <div className="mt-2 space-y-2">
+                          <div className="grid grid-cols-12 gap-2 items-start">
+                            <div className="col-span-8">
+                              {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Day wise Trend" className="w-full h-auto border border-gray-200" />}
+                            </div>
+                            <div className="col-span-4 border-l border-gray-300 pl-3 pt-1 text-xs text-gray-800 whitespace-pre-line">
+                              {slide.paretoNote}
+                            </div>
+                          </div>
+                          {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Top Defect Pareto" className="w-full h-44 object-contain border border-gray-200" />}
+                        </div>
+                      ) : (
+                        <div className="mt-2 space-y-2">
+                          {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Unit Efficiency" className="w-full h-44 object-contain" />}
+                          {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Inspectors Efficiency" className="w-full h-44 object-contain" />}
+                        </div>
+                      )}
+                    </div>
+                    <div className="pt-1 border-t border-[#0F2C67] text-[10px] text-blue-900">
+                      Classification: Internal
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Slide Navigation Footer */}
+              <div className="px-4 py-2.5 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActivePptSlideIdx(i => Math.max(0, i - 1))}
+                  disabled={activePptSlideIdx === 0}
+                  className="px-3 py-1 rounded-md text-xs font-bold bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 disabled:opacity-40 cursor-pointer"
+                >
+                  ◀ Prev Slide
+                </button>
+                <div className="flex items-center gap-1.5 overflow-x-auto">
+                  {previewPpt.slides.map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setActivePptSlideIdx(idx)}
+                      className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${
+                        idx === activePptSlideIdx
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'
+                      }`}
+                    >
+                      {idx + 1}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActivePptSlideIdx(i => Math.min(previewPpt.slides.length - 1, i + 1))}
+                  disabled={activePptSlideIdx >= previewPpt.slides.length - 1}
+                  className="px-3 py-1 rounded-md text-xs font-bold bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Next Slide ▶
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Toast Notification */}
       {toast && (

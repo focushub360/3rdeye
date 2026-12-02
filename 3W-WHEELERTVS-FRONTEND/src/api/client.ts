@@ -1243,6 +1243,7 @@ class ApiClient {
     formId: string,
     options?: {
       analytics?: boolean;
+      includeParentMatch?: boolean;
       page?: number;
       limit?: number;
       status?: string;
@@ -1272,6 +1273,7 @@ class ApiClient {
   ) {
     const query = new URLSearchParams();
     if (options?.analytics) query.set("analytics", "true");
+    if (options?.includeParentMatch) query.set("includeParentMatch", "true");
     if (options?.page) query.set("page", options.page.toString());
     if (options?.limit) query.set("limit", options.limit.toString());
     if (options?.status) query.set("status", options.status);
@@ -1649,6 +1651,25 @@ class ApiClient {
       rework: number;
       performanceScore: number;
     }>("/analytics/my-review-stats");
+  }
+
+  async getDefectTracker(params?: {
+    startDate?: string;
+    endDate?: string;
+    formIds?: string[] | string;
+  }) {
+    const searchParams = new URLSearchParams();
+    if (params?.startDate) searchParams.append("startDate", params.startDate);
+    if (params?.endDate) searchParams.append("endDate", params.endDate);
+    if (params?.formIds) {
+      const idsStr = Array.isArray(params.formIds) ? params.formIds.join(",") : params.formIds;
+      if (idsStr) searchParams.append("formIds", idsStr);
+    }
+    const query = searchParams.toString();
+    return this.get<{
+      success: boolean;
+      data: { forms: any[]; monthLabel: string };
+    }>(`/analytics/defect-tracker${query ? `?${query}` : ""}`);
   }
 
   async getPerformanceTable(params?: {
@@ -3474,6 +3495,7 @@ class ApiClient {
     shareMode: string = "excel",
     excelBase64?: string,
     excelFileName?: string,
+    extraAttachments?: Array<{ base64: string; fileName: string }>,
   ) {
     console.log('📤 [API] sendAnalyticsInvites called with:', {
       formId,
@@ -3508,6 +3530,7 @@ class ApiClient {
           shareMode,
           excelBase64,
           excelFileName,
+          extraAttachments,
         }),
       });
 
@@ -3756,6 +3779,7 @@ class ApiClient {
       status?: string;
       includePartial?: boolean;
       analytics?: boolean;
+      includeParentMatch?: boolean;
       forceNetwork?: boolean;
       startDate?: string;
       endDate?: string;
@@ -3797,6 +3821,7 @@ class ApiClient {
       status: options?.status,
       includePartial: options?.includePartial,
       analytics: options?.analytics,
+      includeParentMatch: options?.includeParentMatch,
       page: 1,
       limit: pageLimit,
       forceNetwork: options?.forceNetwork,
@@ -3844,6 +3869,7 @@ class ApiClient {
               status: options?.status,
               includePartial: options?.includePartial,
               analytics: options?.analytics,
+              includeParentMatch: options?.includeParentMatch,
               page: p,
               limit: pageLimit,
               forceNetwork: options?.forceNetwork,
