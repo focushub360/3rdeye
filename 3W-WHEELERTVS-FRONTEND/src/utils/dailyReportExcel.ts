@@ -130,11 +130,13 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
         const matchedForm = forms.find(f => f.id === fId || f._id === fId || f.title === stats.formTitle);
         if (!matchedForm) continue;
         const arr = formRowsMap.get(matchedForm.title) || [];
+        const totalVal = stats.totalSubmitted ?? stats.totalChecked ?? 0;
+        if (totalVal <= 0) continue;
         arr.push({
           location: matchedForm.title,
           shift: deriveShift(undefined, u.shift),
           inspector: u.name || u.username || 'Unknown',
-          total: stats.totalSubmitted ?? stats.totalChecked ?? 0,
+          total: totalVal,
           directOk: stats.directOk ?? stats.accepted ?? 0,
           reworkCompleted: stats.reworkAccepted ?? 0,
           reworkPending: stats.reworkPending ?? 0,

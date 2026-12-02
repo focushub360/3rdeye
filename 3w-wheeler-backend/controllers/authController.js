@@ -212,6 +212,53 @@ export const login = async (req, res) => {
     const userAgent = req.headers['user-agent'];
     const sessionLogId = new mongoose.Types.ObjectId();
 
+    // Auto-assign shift based on IST login time (prompt user if multiple shifts overlap)
+    let requiresShiftSelection = false;
+    let overlappingShifts = [];
+    let assignedShiftInfo = null;
+    try {
+      if (user.role !== 'superadmin' && user.tenantId) {
+        const allShifts = await Shift.find({ tenantId: user.tenantId, isActive: true });
+        const matchingShifts = findMatchingShiftsIST(allShifts, 15);
+
+        if (matchingShifts.length === 1) {
+          const currentShift = matchingShifts[0];
+          assignedShiftInfo = {
+            _id: currentShift._id,
+            name: currentShift.name,
+            displayName: currentShift.displayName,
+            startTime: currentShift.startTime,
+            endTime: currentShift.endTime
+          };
+          const alreadyInShift = currentShift.assignedInspectors.some(
+            id => id.toString() === user._id.toString()
+          );
+          if (!alreadyInShift) {
+            await Shift.updateMany(
+              { tenantId: user.tenantId },
+              { $pull: { assignedInspectors: user._id } }
+            );
+            await Shift.updateOne(
+              { _id: currentShift._id },
+              { $addToSet: { assignedInspectors: user._id } }
+            );
+            console.log(`[Auto-Assign Shift IST] User ${user.username} assigned to ${currentShift.name}`);
+          }
+        } else if (matchingShifts.length > 1) {
+          requiresShiftSelection = true;
+          overlappingShifts = matchingShifts.map(s => ({
+            _id: s._id,
+            name: s.name,
+            displayName: s.displayName,
+            startTime: s.startTime,
+            endTime: s.endTime
+          }));
+        }
+      }
+    } catch (shiftErr) {
+      console.error('Failed to auto-assign shift:', shiftErr);
+    }
+
     // Async background logging (does not block user login response speed)
     setImmediate(async () => {
       try {
@@ -219,53 +266,6 @@ export const login = async (req, res) => {
         await user.save();
       } catch (e) {
         console.error('Failed to update lastLogin:', e);
-      }
-
-      // Auto-assign shift based on IST login time (prompt user if multiple shifts overlap)
-      let requiresShiftSelection = false;
-      let overlappingShifts = [];
-      let assignedShiftInfo = null;
-      try {
-        if (user.role !== 'superadmin' && user.tenantId) {
-          const allShifts = await Shift.find({ tenantId: user.tenantId, isActive: true });
-          const matchingShifts = findMatchingShiftsIST(allShifts, 15);
-
-          if (matchingShifts.length === 1) {
-            const currentShift = matchingShifts[0];
-            assignedShiftInfo = {
-              _id: currentShift._id,
-              name: currentShift.name,
-              displayName: currentShift.displayName,
-              startTime: currentShift.startTime,
-              endTime: currentShift.endTime
-            };
-            const alreadyInShift = currentShift.assignedInspectors.some(
-              id => id.toString() === user._id.toString()
-            );
-            if (!alreadyInShift) {
-              await Shift.updateMany(
-                { tenantId: user.tenantId },
-                { $pull: { assignedInspectors: user._id } }
-              );
-              await Shift.updateOne(
-                { _id: currentShift._id },
-                { $addToSet: { assignedInspectors: user._id } }
-              );
-              console.log(`[Auto-Assign Shift IST] User ${user.username} assigned to ${currentShift.name}`);
-            }
-          } else if (matchingShifts.length > 1) {
-            requiresShiftSelection = true;
-            overlappingShifts = matchingShifts.map(s => ({
-              _id: s._id,
-              name: s.name,
-              displayName: s.displayName,
-              startTime: s.startTime,
-              endTime: s.endTime
-            }));
-          }
-        }
-      } catch (shiftErr) {
-        console.error('Failed to auto-assign shift:', shiftErr);
       }
 
       try {

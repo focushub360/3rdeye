@@ -227,11 +227,11 @@ export const QualityDashboard: React.FC = () => {
   const [dateRange, setDateRange] = useState<string>(() => {
     try {
       const param = searchParams.get('dateRange') || searchParams.get('range') || searchParams.get('days');
-      if (param && ['all', 'today', '7d', '30d', '60d', '90d', 'this_month', 'last_month', 'custom'].includes(param)) {
+      if (param && ['all', 'today', '7d', '30d', '60d', '90d', 'this_month', 'last_month', 'cycle_24', 'custom'].includes(param)) {
         return param;
       }
       const stored = sessionStorage.getItem('quality_dashboard_date_range');
-      if (stored && ['all', 'today', '7d', '30d', '60d', '90d', 'this_month', 'last_month', 'custom'].includes(stored)) {
+      if (stored && ['all', 'today', '7d', '30d', '60d', '90d', 'this_month', 'last_month', 'cycle_24', 'custom'].includes(stored)) {
         return stored;
       }
     } catch (_) { }
@@ -423,7 +423,7 @@ export const QualityDashboard: React.FC = () => {
     }
 
     const rawRange = searchParams.get('dateRange') || searchParams.get('range') || searchParams.get('days');
-    if (rawRange && rawRange !== dateRange && ['all', 'today', '7d', '30d', '60d', '90d', 'this_month', 'last_month', 'custom'].includes(rawRange)) {
+    if (rawRange && rawRange !== dateRange && ['all', 'today', '7d', '30d', '60d', '90d', 'this_month', 'last_month', 'cycle_24', 'custom'].includes(rawRange)) {
       setDateRange(rawRange);
       try { sessionStorage.setItem('quality_dashboard_date_range', rawRange); } catch (_) { }
     }
@@ -1386,6 +1386,12 @@ export const QualityDashboard: React.FC = () => {
       start.setDate(start.getDate() - 90);
     } else if (dateRange === 'this_month') {
       start.setDate(1);
+    } else if (dateRange === 'cycle_24') {
+      const cycleStart = today.getDate() <= 24
+        ? new Date(today.getFullYear(), today.getMonth() - 1, 24)
+        : new Date(today.getFullYear(), today.getMonth(), 24);
+      const sStr = `${cycleStart.getFullYear()}-${String(cycleStart.getMonth() + 1).padStart(2, '0')}-${String(cycleStart.getDate()).padStart(2, '0')}`;
+      return { startDate: sStr, endDate: endStr };
     } else if (dateRange === 'last_month') {
       const firstDayPrev = new Date(today.getFullYear(), today.getMonth() - 1, 1);
       const lastDayPrev = new Date(today.getFullYear(), today.getMonth(), 0);
@@ -2230,6 +2236,7 @@ export const QualityDashboard: React.FC = () => {
               <option value="90d">Last 90 Days</option>
               <option value="this_month">This Month</option>
               <option value="last_month">Last Month</option>
+              <option value="cycle_24">24th to 24th (Cycle)</option>
               <option value="custom">Custom Calendar...</option>
             </select>
 

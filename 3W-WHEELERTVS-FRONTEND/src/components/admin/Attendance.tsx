@@ -363,7 +363,7 @@ export default function Attendance() {
     'Rejected': false
   });
   const [swappingInProgress, setSwappingInProgress] = useState(false);
-  const [dateRangeMode, setDateRangeMode] = useState<'month' | '7d' | '30d' | 'custom'>('month');
+  const [dateRangeMode, setDateRangeMode] = useState<'month' | '7d' | '30d' | 'cycle_24' | 'custom'>('month');
   const [rangeStartDate, setRangeStartDate] = useState<string>(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
@@ -391,6 +391,13 @@ export default function Attendance() {
       d.setDate(d.getDate() - 29);
       return fmtIsoLocal(d);
     }
+    if (dateRangeMode === 'cycle_24') {
+      const today = new Date();
+      const cycleStart = today.getDate() <= 24
+        ? new Date(today.getFullYear(), today.getMonth() - 1, 24)
+        : new Date(today.getFullYear(), today.getMonth(), 24);
+      return fmtIsoLocal(cycleStart);
+    }
     if (dateRangeMode === 'custom' && rangeStartDate) {
       return rangeStartDate;
     }
@@ -398,7 +405,7 @@ export default function Attendance() {
   }, [dateRangeMode, rangeStartDate, year, month]);
 
   const endDate = useMemo(() => {
-    if (dateRangeMode === '7d' || dateRangeMode === '30d') {
+    if (dateRangeMode === '7d' || dateRangeMode === '30d' || dateRangeMode === 'cycle_24') {
       return fmtIsoLocal(new Date());
     }
     if (dateRangeMode === 'custom' && rangeEndDate) {
@@ -1394,7 +1401,8 @@ export default function Attendance() {
     return html;
   };
 
-  const generateSummaryExcelHTML = () => {
+  const generateSummaryExcelHTML = (perfMap: Map<string, { score: number | string; category: string }> = new Map()) => {
+    const normKey = (s: string) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const rowsHtml = filteredUsers.map((user, idx) => {
       let pCount = 0;
       let haCount = 0;
@@ -1418,12 +1426,18 @@ export default function Attendance() {
       const minutes = Math.round((totalHoursDecimal - wholeHours) * 60);
       const formattedHours = `${wholeHours}h ${minutes}m`;
       const shiftAllotment = getMostFrequentShift(user.attendance);
+      const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim();
+      const perf = perfMap.get(normKey(fullName)) || perfMap.get(normKey(user.username)) || perfMap.get(String(user.userId));
+      const scoreDisplay = perf && perf.score !== undefined && perf.score !== null && perf.score !== 'N/A'
+        ? `${perf.score}%`
+        : '-';
+      const categoryDisplay = perf?.category || '-';
 
       return `
         <tr>
           <td>${idx + 1}</td>
           <td>${user.tenantId?.companyName || user.tenantId?.name || "No Vendor"}</td>
-          <td>${user.firstName} ${user.lastName}</td>
+          <td>${fullName}</td>
           <td>${shiftAllotment}</td>
           <td>${formatDate(startDate)}</td>
           <td>${formatDate(endDate)}</td>
@@ -1432,6 +1446,8 @@ export default function Attendance() {
           <td style="color:#d97706;font-weight:bold;">${haCount}</td>
           <td style="color:#dc2626;font-weight:bold;">${aCount}</td>
           <td style="font-weight:bold;">${formattedHours}</td>
+          <td style="color:#1d4ed8;font-weight:bold;">${scoreDisplay}</td>
+          <td>${categoryDisplay}</td>
         </tr>
       `;
     }).join('');
@@ -1440,13 +1456,14 @@ export default function Attendance() {
       <html>
         <head><meta charset="UTF-8"><title>Attendance Summary (${startDate} to ${endDate})</title></head>
         <body style="font-family:Segoe UI,Arial,sans-serif;">
-          <h2>Attendance Summary (${formatDate(startDate)} to ${formatDate(endDate)})</h2>
+          <h2>Attendance &amp; Performance Summary (${formatDate(startDate)} to ${formatDate(endDate)})</h2>
           <table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;width:100%;font-size:12px;">
             <thead style="background:#1f2937;color:#ffffff;">
               <tr>
                 <th>S.No</th><th>Vendor Name</th><th>Name</th><th>Shift Allotment</th>
                 <th>From</th><th>To</th><th>Actual Org Working Days</th>
                 <th>Present</th><th>Half Day</th><th>Absent</th><th>Hours</th>
+                <th>Performance Score</th><th>Performance Tier</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -1461,7 +1478,31 @@ export default function Attendance() {
     setExporting(true);
     try {
       const isSummary = activeTab === "attendance-summary";
-      const htmlContent = isSummary ? generateSummaryExcelHTML() : generateStyledExcelHTML();
+      const perfMap = new Map<string, { score: number | string; category: string }>();
+      if (isSummary) {
+        try {
+          const ptRes: any = await apiClient.getPerformanceTable({
+            startDate,
+            endDate,
+            limit: 500,
+            bypassCache: true
+          });
+          const rows: any[] = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
+          const normKey = (s: string) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          if (Array.isArray(rows)) {
+            rows.forEach((r) => {
+              const score = r.performanceScore ?? r.score ?? 'N/A';
+              const category = r.category || r.performanceCategory || '-';
+              if (r.name) perfMap.set(normKey(r.name), { score, category });
+              if (r.username) perfMap.set(normKey(r.username), { score, category });
+              if (r.userId || r._id) perfMap.set(String(r.userId || r._id), { score, category });
+            });
+          }
+        } catch (perfErr) {
+          console.warn("Could not load tenant performance scores for attendance export:", perfErr);
+        }
+      }
+      const htmlContent = isSummary ? generateSummaryExcelHTML(perfMap) : generateStyledExcelHTML();
       const blob = new Blob([htmlContent], {
         type: "application/vnd.ms-excel",
       });
@@ -2079,6 +2120,7 @@ export default function Attendance() {
                 <option value="month">Monthly</option>
                 <option value="7d">Last 7 Days</option>
                 <option value="30d">Last 30 Days</option>
+                <option value="cycle_24">24th to 24th (Cycle)</option>
                 <option value="custom">Custom Range</option>
               </select>
 

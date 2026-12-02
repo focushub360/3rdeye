@@ -535,8 +535,6 @@ const router = createBrowserRouter(
           path: "/shifts",
           element: withAccessControl(<ShiftManagement />, {
             allowedRoles: ["admin", "subadmin"],
-            requiredPermission: TREE_PERMISSIONS.HR_SHIFTS,
-            permissionCheckRoles: ["subadmin"],
           }),
         },
         {

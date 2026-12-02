@@ -445,7 +445,7 @@ export default function Header() {
           description: "Manage short leave and gate pass",
           roles: ["admin", "subadmin"],
         },
-        (user.role === "admin" || permissionSet.has("hr:shifts")) && {
+        (user.role === "admin" || user.role === "subadmin" || permissionSet.has("hr:shifts")) && {
           title: "Shifts",
           icon: CalendarDays,
           path: "/shifts",
