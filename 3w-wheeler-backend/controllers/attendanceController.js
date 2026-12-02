@@ -39,34 +39,18 @@ const toMins = (t) => {
 /**
  * Centered Shift Detection Logic with Buffer
  */
-const findShiftByTime = (currentMins, shifts, bufferMins = 15) => {
-  console.log(`findShiftByTime - currentMins: ${currentMins}, shiftsCount: ${shifts.length}, buffer: ${bufferMins}`);
-
-  return shifts.find(s => {
+const findMatchingShifts = (currentMins, shifts, bufferMins = 15) => {
+  return (shifts || []).filter(s => {
     const startMins = toMins(s.startTime);
     const endMins = toMins(s.endTime);
+    if (startMins === null || endMins === null) return false;
     const isNight = s.isNightShift || startMins > endMins;
-
-    // Buffer allows checking in slightly before the shift starts
     const bufferedStart = (startMins - bufferMins + 1440) % 1440;
 
-    let isMatch = false;
-    if (isNight) {
-      if (bufferedStart > endMins) {
-        isMatch = currentMins >= bufferedStart || currentMins < endMins;
-      } else {
-        isMatch = currentMins >= bufferedStart && currentMins < endMins;
-      }
-    } else {
-      if (bufferedStart > endMins) {
-        isMatch = currentMins >= bufferedStart || currentMins < endMins;
-      } else {
-        isMatch = currentMins >= bufferedStart && currentMins < endMins;
-      }
+    if (isNight || bufferedStart > endMins) {
+      return currentMins >= bufferedStart || currentMins < endMins;
     }
-
-    console.log(`Checking shift ${s.displayName || s.name} (${s.startTime}-${s.endTime}): bufferedStart=${bufferedStart}, endMins=${endMins}, isNight=${isNight} -> Match: ${isMatch}`);
-    return isMatch;
+    return currentMins >= bufferedStart && currentMins < endMins;
   });
 };
 
@@ -75,7 +59,7 @@ const findShiftByTime = (currentMins, shifts, bufferMins = 15) => {
  */
 export const checkIn = async (req, res) => {
   try {
-    const { lat, lng, accuracy, otp } = req.body;
+    const { lat, lng, accuracy, otp, shiftId: requestedShiftId } = req.body;
     const inspectorId = req.user._id;
     let tenantId = req.user.tenantId;
     if (!tenantId) {
@@ -119,7 +103,37 @@ export const checkIn = async (req, res) => {
     const allShifts = tenantId ? await Shift.find({ tenantId, isActive: true }) : await Shift.find({ isActive: true });
     const currentMins = now.getHours() * 60 + now.getMinutes();
 
-    let shift = findShiftByTime(currentMins, allShifts, 30); // 30 mins buffer for smooth punch-in window
+    let shift = null;
+    if (requestedShiftId) {
+      shift = allShifts.find(s => s._id.toString() === String(requestedShiftId)) || await Shift.findById(requestedShiftId);
+    }
+
+    if (!shift) {
+      const matchingShifts = findMatchingShifts(currentMins, allShifts, 30);
+      if (matchingShifts.length === 1) {
+        shift = matchingShifts[0];
+      } else if (matchingShifts.length > 1) {
+        const assignedMatch = matchingShifts.filter(s =>
+          (s.assignedInspectors || []).some(id => id.toString() === inspectorId.toString())
+        );
+        if (assignedMatch.length === 1) {
+          shift = assignedMatch[0];
+        } else {
+          return res.status(200).json({
+            success: false,
+            requiresShiftSelection: true,
+            message: 'Multiple shifts are active right now (IST). Please select your shift.',
+            matchingShifts: matchingShifts.map(s => ({
+              _id: s._id,
+              name: s.name,
+              displayName: s.displayName,
+              startTime: s.startTime,
+              endTime: s.endTime
+            }))
+          });
+        }
+      }
+    }
 
     // Overtime/Fallback Shift lookup
     if (!shift && existingAttendance && existingAttendance.shift) {
@@ -145,10 +159,10 @@ export const checkIn = async (req, res) => {
       try {
         shift = await Shift.create({
           tenantId,
-          name: 'general',
-          displayName: 'General Shift (09:00 - 18:00)',
+          name: 'General',
+          displayName: 'General',
           startTime: '09:00',
-          endTime: '18:00',
+          endTime: '17:00',
           gracePeriod: 15,
           lateMarkingAfter: 30,
           halfDayMarkingAfter: 120,

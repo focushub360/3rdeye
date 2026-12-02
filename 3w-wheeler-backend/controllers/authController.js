@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import Tenant from '../models/Tenant.js';
 import Shift from '../models/Shift.js';
+import { findMatchingShiftsIST } from './shiftController.js';
 import LoginLog from '../models/LoginLog.js';
 import Otp from '../models/Otp.js';
 import Form from '../models/Form.js';
@@ -116,18 +117,18 @@ export const login = async (req, res) => {
         message: 'Invalid credentials'
       });
     }
-    
-    console.log('User found in DB:', { 
-        id: user._id, 
-        email: user.email, 
-        role: user.role, 
-        isActive: user.isActive 
+
+    console.log('User found in DB:', {
+      id: user._id,
+      email: user.email,
+      role: user.role,
+      isActive: user.isActive
     });
 
     // Check access type
     const appType = (req.header('X-App-Type') || 'website').toLowerCase();
     const userAccessType = user.accessType || 'both';
-    
+
     if (userAccessType !== 'both') {
       if (userAccessType === 'website' && appType === 'mobile') {
         return res.status(403).json({
@@ -147,18 +148,18 @@ export const login = async (req, res) => {
     const tenantPromise = (user.role !== 'superadmin' && user.tenantId)
       ? (tenantSlug ? Tenant.findOne({ slug: tenantSlug }).lean() : Tenant.findById(user.tenantId).lean())
       : Promise.resolve(null);
-      
+
     const formsPromise = (user.role !== 'superadmin' && user.tenantId)
       ? Form.find({
-          tenantId: user.tenantId,
-          isGlobal: false,
-          ...(['inspector', 'subadmin', 'user'].includes(user.role) ? { isHidden: { $ne: true }, isVisible: { $ne: false } } : {})
-        })
-          .select('id _id title category isGlobal parentFormId childForms tenantId status isActive isHidden isVisible createdAt')
-          .sort({ createdAt: -1 })
-          .limit(50)
-          .lean()
-          .catch(() => [])
+        tenantId: user.tenantId,
+        isGlobal: false,
+        ...(['inspector', 'subadmin', 'user'].includes(user.role) ? { isHidden: { $ne: true }, isVisible: { $ne: false } } : {})
+      })
+        .select('id _id title category isGlobal parentFormId childForms tenantId status isActive isHidden isVisible createdAt')
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .lean()
+        .catch(() => [])
       : Promise.resolve([]);
 
     const [isPasswordValid, tenantResult, formsResult] = await Promise.all([
@@ -220,63 +221,47 @@ export const login = async (req, res) => {
         console.error('Failed to update lastLogin:', e);
       }
 
-      // Auto-assign shift based on login time
+      // Auto-assign shift based on IST login time (prompt user if multiple shifts overlap)
+      let requiresShiftSelection = false;
+      let overlappingShifts = [];
+      let assignedShiftInfo = null;
       try {
         if (user.role !== 'superadmin' && user.tenantId) {
-          const toMins = (t) => {
-            if (!t) return null;
-            const [h, m] = t.split(':').map(Number);
-            return h * 60 + m;
-          };
-          
-          const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-          const currentMins = now.getHours() * 60 + now.getMinutes();
-          
           const allShifts = await Shift.find({ tenantId: user.tenantId, isActive: true });
-          
-          const currentShift = allShifts.find(s => {
-            const startMins = toMins(s.startTime);
-            const endMins = toMins(s.endTime);
-            const isNight = s.isNightShift || startMins > endMins;
-            const bufferMins = 15;
-            const bufferedStart = (startMins - bufferMins + 1440) % 1440;
+          const matchingShifts = findMatchingShiftsIST(allShifts, 15);
 
-            let isMatch = false;
-            if (isNight) {
-              if (bufferedStart > endMins) {
-                isMatch = currentMins >= bufferedStart || currentMins < endMins;
-              } else {
-                isMatch = currentMins >= bufferedStart && currentMins < endMins;
-              }
-            } else {
-              if (bufferedStart > endMins) {
-                isMatch = currentMins >= bufferedStart || currentMins < endMins;
-              } else {
-                isMatch = currentMins >= bufferedStart && currentMins < endMins;
-              }
-            }
-            return isMatch;
-          });
-
-          if (currentShift) {
-            // Check if user is already in this shift
+          if (matchingShifts.length === 1) {
+            const currentShift = matchingShifts[0];
+            assignedShiftInfo = {
+              _id: currentShift._id,
+              name: currentShift.name,
+              displayName: currentShift.displayName,
+              startTime: currentShift.startTime,
+              endTime: currentShift.endTime
+            };
             const alreadyInShift = currentShift.assignedInspectors.some(
               id => id.toString() === user._id.toString()
             );
-            
             if (!alreadyInShift) {
-              // Remove user from all other shifts for this tenant
               await Shift.updateMany(
                 { tenantId: user.tenantId },
                 { $pull: { assignedInspectors: user._id } }
               );
-              // Add user to the current active shift
               await Shift.updateOne(
                 { _id: currentShift._id },
                 { $addToSet: { assignedInspectors: user._id } }
               );
-              console.log(`[Auto-Assign Shift] User ${user.username} assigned to ${currentShift.name}`);
+              console.log(`[Auto-Assign Shift IST] User ${user.username} assigned to ${currentShift.name}`);
             }
+          } else if (matchingShifts.length > 1) {
+            requiresShiftSelection = true;
+            overlappingShifts = matchingShifts.map(s => ({
+              _id: s._id,
+              name: s.name,
+              displayName: s.displayName,
+              startTime: s.startTime,
+              endTime: s.endTime
+            }));
           }
         }
       } catch (shiftErr) {
@@ -301,6 +286,9 @@ export const login = async (req, res) => {
     const responseData = {
       token,
       sessionLogId,
+      requiresShiftSelection,
+      overlappingShifts,
+      assignedShift: assignedShiftInfo,
       user: {
         id: user._id,
         username: user.username,
@@ -586,7 +574,7 @@ export const logout = async (req, res) => {
           if (decoded?.userId) {
             userId = decoded.userId;
           }
-        } catch {}
+        } catch { }
       }
     }
 
@@ -916,7 +904,7 @@ export const resendForgotOtp = async (req, res) => {
 
     // Rate limiting - check OTP resend attempts
     const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
-    
+
     const recentOtps = await Otp.find({
       email: normalizedEmail,
       createdAt: { $gte: fiveMinutesAgo },
@@ -947,8 +935,8 @@ export const resendForgotOtp = async (req, res) => {
 
     // Invalidate previous unverified OTPs
     await Otp.updateMany(
-      { 
-        email: normalizedEmail, 
+      {
+        email: normalizedEmail,
         otp: { $ne: otp },
         isVerified: false,
         purpose: 'password-reset'

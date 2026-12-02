@@ -7,6 +7,7 @@ export interface DailyReportInput {
   defectBreakdown: any[];
   rawResponses: any[];
   performanceUsers?: any[];
+  defectTrackerForms?: any[];
   selectedFormNames?: string;
   dateLabel?: string;
 }
@@ -116,6 +117,7 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
   const forms = input.formsSummary || [];
   const perfUsers = input.performanceUsers || [];
   const rawResponses = input.rawResponses || [];
+  const trackerForms = input.defectTrackerForms || [];
 
   // Build per-form inspector rows from performanceUsers.formBreakdown (or fallback to formsSummary)
   const formRowsMap = new Map<string, any[]>();
@@ -303,44 +305,71 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
     const formRaw = rawResponses.filter(r => r.formId === f.id || r.formId === f._id || r.formTitle === f.title);
 
     // Aggregate shift counts from rawResponses if available, else put totals under General
+    const trackerMatch = trackerForms.find(
+      tf => tf.id === f.id || tf._id === f._id || tf.title === f.title
+    );
+
     const shiftBuckets: Record<string, { inspected: number; rework: number; rejected: number; inspectors: Set<string> }> = {
-      A: { inspected: 0, rework: 0, rejected: 0, inspectors: new Set() },
-      B: { inspected: 0, rework: 0, rejected: 0, inspectors: new Set() },
-      C: { inspected: 0, rework: 0, rejected: 0, inspectors: new Set() },
+      A: {
+        inspected: trackerMatch?.shiftStats?.A?.inspected ?? 0,
+        rework: trackerMatch?.shiftStats?.A?.rework ?? 0,
+        rejected: trackerMatch?.shiftStats?.A?.rejected ?? 0,
+        inspectors: new Set()
+      },
+      B: {
+        inspected: trackerMatch?.shiftStats?.B?.inspected ?? 0,
+        rework: trackerMatch?.shiftStats?.B?.rework ?? 0,
+        rejected: trackerMatch?.shiftStats?.B?.rejected ?? 0,
+        inspectors: new Set()
+      },
+      C: {
+        inspected: trackerMatch?.shiftStats?.C?.inspected ?? 0,
+        rework: trackerMatch?.shiftStats?.C?.rework ?? 0,
+        rejected: trackerMatch?.shiftStats?.C?.rejected ?? 0,
+        inspectors: new Set()
+      },
       General: { inspected: 0, rework: 0, rejected: 0, inspectors: new Set() }
     };
 
     const formInspectorRows = formRowsMap.get(f.title) || [];
     for (const r of formInspectorRows) {
       const key = r.shift === '1' ? 'A' : r.shift === '2' ? 'B' : r.shift === '3' ? 'C' : 'General';
-      shiftBuckets[key].inspected += r.total || 0;
-      shiftBuckets[key].rework += (r.reworkCompleted || 0) + (r.reworkPending || 0);
-      shiftBuckets[key].rejected += r.rejected || 0;
+      if (!trackerMatch?.shiftStats) {
+        shiftBuckets[key].inspected += r.total || 0;
+        shiftBuckets[key].rework += (r.reworkCompleted || 0) + (r.reworkPending || 0);
+        shiftBuckets[key].rejected += r.rejected || 0;
+      }
       if (r.inspector) shiftBuckets[key].inspectors.add(r.inspector);
     }
 
-    // Build defect details table
+    // Build real per-form defect details table (no global cross-form fallback)
     const defectMap = new Map<string, { desc: string; shift: string; count: number; photo: string }>();
-    for (const r of formRaw) {
-      const sh = deriveShift(r.date);
-      const shiftLetter = sh === '1' ? 'A' : sh === '2' ? 'B' : sh === '3' ? 'C' : 'A';
-      const defs: string[] = Array.isArray(r.defects) ? r.defects : [];
-      for (const d of defs) {
-        const key = `${d}||${shiftLetter}`;
-        const existing = defectMap.get(key);
-        if (existing) {
-          existing.count += 1;
-        } else {
-          defectMap.set(key, { desc: d, shift: shiftLetter, count: 1, photo: '-' });
+    if (trackerMatch?.defectsByShift && Array.isArray(trackerMatch.defectsByShift)) {
+      for (const item of trackerMatch.defectsByShift) {
+        if (!item?.desc || !item?.count) continue;
+        const key = `${item.desc}||${item.shift || 'A'}`;
+        defectMap.set(key, {
+          desc: item.desc,
+          shift: item.shift || 'A',
+          count: item.count,
+          photo: '-'
+        });
+      }
+    } else {
+      for (const r of formRaw) {
+        const sh = deriveShift(r.date);
+        const shiftLetter = sh === '1' ? 'A' : sh === '2' ? 'B' : sh === '3' ? 'C' : 'A';
+        const defs: string[] = Array.isArray(r.defects) ? r.defects : [];
+        for (const d of defs) {
+          const key = `${d}||${shiftLetter}`;
+          const existing = defectMap.get(key);
+          if (existing) {
+            existing.count += 1;
+          } else {
+            defectMap.set(key, { desc: d, shift: shiftLetter, count: 1, photo: '-' });
+          }
         }
       }
-    }
-
-    // Fallback to global defectBreakdown if rawResponses had no defects for this form
-    if (defectMap.size === 0 && (f.defectCount > 0 || f.rework1Count > 0) && input.defectBreakdown?.length > 0) {
-      input.defectBreakdown.slice(0, 10).forEach((d: any) => {
-        defectMap.set(`${d.name}||A`, { desc: d.name, shift: 'A', count: d.count || 1, photo: '-' });
-      });
     }
 
     const rows: any[][] = [];

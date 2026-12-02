@@ -113,6 +113,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const hasCachedAuth = !!localStorage.getItem("auth_token") && !!localStorage.getItem("cached_user");
   const [loading, setLoading] = useState(!hasCachedAuth);
   const [error, setError] = useState<string | null>(null);
+  const [overlappingShiftsPrompt, setOverlappingShiftsPrompt] = useState<Array<{
+    _id: string;
+    name: string;
+    displayName: string;
+    startTime: string;
+    endTime: string;
+  }> | null>(null);
+  const [assigningSelfShift, setAssigningSelfShift] = useState(false);
 
   const updateTenantState = (nextTenant: Tenant | null) => {
     setTenant(nextTenant);
@@ -241,6 +249,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         localStorage.setItem("session_log_id", response.sessionLogId);
       }
 
+      const loginResAny = response as any;
+      if (loginResAny?.requiresShiftSelection && Array.isArray(loginResAny?.overlappingShifts) && loginResAny.overlappingShifts.length > 1) {
+        setOverlappingShiftsPrompt(loginResAny.overlappingShifts);
+      } else {
+        setOverlappingShiftsPrompt(null);
+      }
+
       setLoading(false);
       return response;
     } catch (err) {
@@ -332,6 +347,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       {children}
+      {overlappingShiftsPrompt && overlappingShiftsPrompt.length > 1 && (
+        <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/65 backdrop-blur-xs p-4">
+          <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 w-full max-w-md p-6 space-y-4">
+            <div>
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+                Select Your Active Shift (IST)
+              </h3>
+              <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 mt-1">
+                Multiple shifts overlap at the current IST time. Please select the shift you are logging in for:
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              {overlappingShiftsPrompt.map((sh) => (
+                <button
+                  key={sh._id}
+                  type="button"
+                  disabled={assigningSelfShift}
+                  onClick={async () => {
+                    try {
+                      setAssigningSelfShift(true);
+                      await apiClient.post("/hr/shifts/assign-self", { shiftId: sh._id });
+                      setOverlappingShiftsPrompt(null);
+                    } catch (e) {
+                      console.error("Failed to assign shift:", e);
+                      setOverlappingShiftsPrompt(null);
+                    } finally {
+                      setAssigningSelfShift(false);
+                    }
+                  }}
+                  className="w-full flex items-center justify-between px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-all text-left cursor-pointer disabled:opacity-50"
+                >
+                  <div>
+                    <div className="text-sm font-bold text-gray-900 dark:text-white">
+                      {sh.displayName || sh.name}
+                    </div>
+                    <div className="text-xs text-gray-500 dark:text-gray-400">
+                      {sh.startTime} – {sh.endTime} IST
+                    </div>
+                  </div>
+                  <span className="text-xs font-bold text-blue-600 dark:text-blue-400">
+                    Select →
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </AuthContext.Provider>
   );
 }

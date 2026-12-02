@@ -15,6 +15,7 @@ const router = express.Router();
  * SHIFT MANAGEMENT (Admin only)
  */
 router.post('/shifts', authenticate, adminOnly, shiftController.createShift);
+router.post('/shifts/assign-self', authenticate, shiftController.assignSelfShift);
 router.get('/shifts', authenticate, adminOnly, shiftController.getShifts);
 router.get('/shifts/available-inspectors', authenticate, adminOnly, shiftController.getAvailableInspectors);
 router.put('/shifts/:id', authenticate, adminOnly, shiftController.updateShift);

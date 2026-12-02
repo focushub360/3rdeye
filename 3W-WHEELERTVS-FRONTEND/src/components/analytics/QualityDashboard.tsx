@@ -1650,16 +1650,26 @@ export const QualityDashboard: React.FC = () => {
     if (!data) return null;
 
     let performanceUsers: any[] = [];
+    let defectTrackerForms: any[] = [];
     try {
-      const ptRes: any = await apiClient.getPerformanceTable({
-        startDate,
-        endDate,
-        formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
-        limit: 500,
-        bypassCache: true
-      });
+      const [ptRes, dtRes]: any[] = await Promise.all([
+        apiClient.getPerformanceTable({
+          startDate,
+          endDate,
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          limit: 500,
+          bypassCache: true
+        }),
+        apiClient.getDefectTracker({
+          startDate,
+          endDate,
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined
+        }).catch(() => null)
+      ]);
       performanceUsers = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
       if (!Array.isArray(performanceUsers)) performanceUsers = [];
+      defectTrackerForms = dtRes?.data?.forms || [];
+      if (!Array.isArray(defectTrackerForms)) defectTrackerForms = [];
     } catch (err) {
       console.warn('Could not load performance table breakdown for daily report:', err);
     }
@@ -1687,6 +1697,7 @@ export const QualityDashboard: React.FC = () => {
       defectBreakdown: data.defectBreakdown || [],
       rawResponses: filteredRawResponses,
       performanceUsers,
+      defectTrackerForms,
       dateLabel
     });
   };

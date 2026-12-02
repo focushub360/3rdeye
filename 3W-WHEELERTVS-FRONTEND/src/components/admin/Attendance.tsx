@@ -363,19 +363,50 @@ export default function Attendance() {
     'Rejected': false
   });
   const [swappingInProgress, setSwappingInProgress] = useState(false);
+  const [dateRangeMode, setDateRangeMode] = useState<'month' | '7d' | '30d' | 'custom'>('month');
+  const [rangeStartDate, setRangeStartDate] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [rangeEndDate, setRangeEndDate] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth() + 1;
   const currentMonth = currentDate.getMonth();
   const currentYear = currentDate.getFullYear();
 
+  const fmtIsoLocal = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
   const startDate = useMemo(() => {
+    if (dateRangeMode === '7d') {
+      const d = new Date();
+      d.setDate(d.getDate() - 6);
+      return fmtIsoLocal(d);
+    }
+    if (dateRangeMode === '30d') {
+      const d = new Date();
+      d.setDate(d.getDate() - 29);
+      return fmtIsoLocal(d);
+    }
+    if (dateRangeMode === 'custom' && rangeStartDate) {
+      return rangeStartDate;
+    }
     return `${year}-${String(month).padStart(2, '0')}-01`;
-  }, [year, month]);
+  }, [dateRangeMode, rangeStartDate, year, month]);
 
   const endDate = useMemo(() => {
+    if (dateRangeMode === '7d' || dateRangeMode === '30d') {
+      return fmtIsoLocal(new Date());
+    }
+    if (dateRangeMode === 'custom' && rangeEndDate) {
+      return rangeEndDate >= startDate ? rangeEndDate : startDate;
+    }
     const lastDay = new Date(year, month, 0).getDate();
     return `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-  }, [currentMonth, currentYear]);
+  }, [dateRangeMode, rangeEndDate, startDate, year, month]);
 
   // ─── Status Configuration ──────────────────────────────────────────────
   const STATUS_CONFIG = [
@@ -823,28 +854,35 @@ export default function Attendance() {
     };
   }, [currentMonth, year]);
 
-  // Compute dates to display for current month
+  // Compute dates to display for active month or range filter
   const visibleDates = useMemo(() => {
     const dates = [];
-    const daysInMonth = new Date(year, month, 0).getDate();
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    for (let d = 1; d <= daysInMonth; d++) {
-      const date = new Date(year, currentMonth, d);
-      const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const [sy, sm, sd] = startDate.split('-').map(Number);
+    const [ey, em, ed] = endDate.split('-').map(Number);
+    const cur = new Date(sy, (sm || 1) - 1, sd || 1);
+    const end = new Date(ey, (em || 1) - 1, ed || 1);
+
+    let guard = 0;
+    while (cur <= end && guard < 366) {
+      const date = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate());
+      const dateStr = fmtIsoLocal(date);
       dates.push({
         date,
         dateString: dateStr,
-        day: d,
+        day: date.getDate(),
         dayOfWeek: date.toLocaleDateString("en-US", { weekday: "short" }),
         isWeekend: date.getDay() === 0 || date.getDay() === 6,
         isToday: date.toDateString() === today.toDateString(),
         isFuture: date > today,
       });
+      cur.setDate(cur.getDate() + 1);
+      guard++;
     }
     return dates;
-  }, [year, currentMonth, month]);
+  }, [startDate, endDate]);
 
   // Fetch attendance data using HR report endpoint
   useEffect(() => {
@@ -1356,20 +1394,84 @@ export default function Attendance() {
     return html;
   };
 
+  const generateSummaryExcelHTML = () => {
+    const rowsHtml = filteredUsers.map((user, idx) => {
+      let pCount = 0;
+      let haCount = 0;
+      let aCount = 0;
+      let totalHoursDecimal = 0;
+
+      visibleDates.forEach((d) => {
+        const record = user.attendance?.[d.dateString];
+        if (record) {
+          totalHoursDecimal += record.workingHours || 0;
+          if (record.isPresent) {
+            if (record.presentStatus === "half-day" || record.presentStatus === "halfday") haCount += 1;
+            else pCount += 1;
+          } else if (record.presentStatus !== "weekly-off" && record.presentStatus !== "weekly_off") {
+            aCount += 1;
+          }
+        }
+      });
+
+      const wholeHours = Math.floor(totalHoursDecimal);
+      const minutes = Math.round((totalHoursDecimal - wholeHours) * 60);
+      const formattedHours = `${wholeHours}h ${minutes}m`;
+      const shiftAllotment = getMostFrequentShift(user.attendance);
+
+      return `
+        <tr>
+          <td>${idx + 1}</td>
+          <td>${user.tenantId?.companyName || user.tenantId?.name || "No Vendor"}</td>
+          <td>${user.firstName} ${user.lastName}</td>
+          <td>${shiftAllotment}</td>
+          <td>${formatDate(startDate)}</td>
+          <td>${formatDate(endDate)}</td>
+          <td>${visibleDates.length}</td>
+          <td style="color:#059669;font-weight:bold;">${pCount}</td>
+          <td style="color:#d97706;font-weight:bold;">${haCount}</td>
+          <td style="color:#dc2626;font-weight:bold;">${aCount}</td>
+          <td style="font-weight:bold;">${formattedHours}</td>
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <html>
+        <head><meta charset="UTF-8"><title>Attendance Summary (${startDate} to ${endDate})</title></head>
+        <body style="font-family:Segoe UI,Arial,sans-serif;">
+          <h2>Attendance Summary (${formatDate(startDate)} to ${formatDate(endDate)})</h2>
+          <table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;width:100%;font-size:12px;">
+            <thead style="background:#1f2937;color:#ffffff;">
+              <tr>
+                <th>S.No</th><th>Vendor Name</th><th>Name</th><th>Shift Allotment</th>
+                <th>From</th><th>To</th><th>Actual Org Working Days</th>
+                <th>Present</th><th>Half Day</th><th>Absent</th><th>Hours</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </body>
+      </html>
+    `;
+  };
+
   // Handle Export
   const handleExport = async () => {
     setExporting(true);
     try {
-      const htmlContent = generateStyledExcelHTML();
+      const isSummary = activeTab === "attendance-summary";
+      const htmlContent = isSummary ? generateSummaryExcelHTML() : generateStyledExcelHTML();
       const blob = new Blob([htmlContent], {
         type: "application/vnd.ms-excel",
       });
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
+      const rangeLabel = dateRangeMode === 'month' ? `${monthDetails.monthName}-${year}` : `${startDate}_to_${endDate}`;
       link.setAttribute(
         "download",
-        `attendance-${monthDetails.monthName}-${year}.xls`,
+        `${isSummary ? 'attendance-summary' : 'attendance'}-${rangeLabel}.xls`,
       );
       document.body.appendChild(link);
       link.click();
@@ -1941,7 +2043,7 @@ export default function Attendance() {
             <div className="flex items-center flex-wrap gap-2">
               <div className="flex items-center gap-2 bg-gray-100 dark:bg-gray-700 rounded-lg p-1">
                 <button
-                  onClick={handlePrevMonth}
+                  onClick={() => { setDateRangeMode('month'); handlePrevMonth(); }}
                   className="p-2 rounded-md hover:bg-white dark:hover:bg-gray-600 text-gray-600 dark:text-gray-300 transition-colors"
                 >
                   <ChevronLeft className="w-5 h-5" />
@@ -1950,12 +2052,12 @@ export default function Attendance() {
                 <div className="flex items-center gap-2 px-4 min-w-[160px] justify-center">
                   <Calendar className="w-4 h-4 text-gray-400" />
                   <span className="text-base font-semibold text-gray-900 dark:text-white whitespace-nowrap">
-                    {monthDetails.monthName} {year}
+                    {dateRangeMode === 'month' ? `${monthDetails.monthName} ${year}` : `${formatDate(startDate)} – ${formatDate(endDate)}`}
                   </span>
                 </div>
 
                 <button
-                  onClick={handleNextMonth}
+                  onClick={() => { setDateRangeMode('month'); handleNextMonth(); }}
                   className="p-2 rounded-md hover:bg-white dark:hover:bg-gray-600 text-gray-600 dark:text-gray-300 transition-colors"
                 >
                   <ChevronRight className="w-5 h-5" />
@@ -1963,11 +2065,41 @@ export default function Attendance() {
               </div>
 
               <button
-                onClick={() => setCurrentDate(new Date())}
+                onClick={() => { setDateRangeMode('month'); setCurrentDate(new Date()); }}
                 className="px-4 py-2 text-sm font-medium text-primary-600 hover:text-primary-700 border border-primary-200 rounded-lg hover:bg-primary-50 transition-colors bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-primary-400 dark:hover:bg-gray-700"
               >
                 Current Month
               </button>
+
+              <select
+                value={dateRangeMode}
+                onChange={(e) => setDateRangeMode(e.target.value as any)}
+                className="px-3 py-2 text-sm font-medium border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-white cursor-pointer"
+              >
+                <option value="month">Monthly</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="30d">Last 30 Days</option>
+                <option value="custom">Custom Range</option>
+              </select>
+
+              {dateRangeMode === 'custom' && (
+                <div className="flex items-center gap-2 bg-gray-50 dark:bg-gray-700/60 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600">
+                  <input
+                    type="date"
+                    value={rangeStartDate}
+                    onChange={(e) => setRangeStartDate(e.target.value)}
+                    className="text-xs sm:text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-gray-900 dark:text-white"
+                  />
+                  <span className="text-xs font-semibold text-gray-500">to</span>
+                  <input
+                    type="date"
+                    value={rangeEndDate}
+                    min={rangeStartDate}
+                    onChange={(e) => setRangeEndDate(e.target.value)}
+                    className="text-xs sm:text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-gray-900 dark:text-white"
+                  />
+                </div>
+              )}
             </div>
 
             {(activeTab === "attendance" || activeTab === "calendar-grid" || activeTab === "attendance-summary") && (
@@ -2459,6 +2591,7 @@ export default function Attendance() {
                       visibleDates.forEach((d) => {
                         const record = user.attendance?.[d.dateString];
                         if (record) {
+                          totalHoursDecimal += record.workingHours || 0;
                           if (record.isPresent) {
                             if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
                               haCount += 1;
@@ -2471,10 +2604,6 @@ export default function Attendance() {
                             }
                           }
                         }
-                      });
-
-                      Object.values(user.attendance || {}).forEach((rec) => {
-                        totalHoursDecimal += rec.workingHours || 0;
                       });
 
                       const wholeHours = Math.floor(totalHoursDecimal);
@@ -2584,6 +2713,7 @@ export default function Attendance() {
                             visibleDates.forEach((d) => {
                               const record = user.attendance?.[d.dateString];
                               if (record) {
+                                totalHoursDecimal += record.workingHours || 0;
                                 if (record.isPresent) {
                                   if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
                                     haCount += 1;
@@ -2596,10 +2726,6 @@ export default function Attendance() {
                                   }
                                 }
                               }
-                            });
-
-                            Object.values(user.attendance || {}).forEach((rec) => {
-                              totalHoursDecimal += rec.workingHours || 0;
                             });
 
                             const wholeHours = Math.floor(totalHoursDecimal);

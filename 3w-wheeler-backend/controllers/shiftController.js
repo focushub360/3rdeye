@@ -14,38 +14,30 @@ const toMins = (t) => {
 };
 
 /**
- * Helper to check if two shifts overlap
+ * Helper to get current IST minutes from midnight (Asia/Kolkata)
  */
-const shiftsOverlap = (s1, s2) => {
-  const start1 = toMins(s1.startTime);
-  const end1 = toMins(s1.endTime);
-  const isNight1 = s1.isNightShift || start1 > end1;
+export const getISTMinutesNow = () => {
+  const istNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  return istNow.getHours() * 60 + istNow.getMinutes();
+};
 
-  const start2 = toMins(s2.startTime);
-  const end2 = toMins(s2.endTime);
-  const isNight2 = s2.isNightShift || start2 > end2;
+/**
+ * Find all active shifts matching the current IST time (with optional buffer)
+ */
+export const findMatchingShiftsIST = (shifts, bufferMins = 15) => {
+  const currentMins = getISTMinutesNow();
+  return (shifts || []).filter((s) => {
+    const startMins = toMins(s.startTime);
+    const endMins = toMins(s.endTime);
+    if (startMins === null || endMins === null) return false;
+    const isNight = s.isNightShift || startMins > endMins;
+    const bufferedStart = (startMins - bufferMins + 1440) % 1440;
 
-  // Get ranges as sets of [start, end]
-  const getRanges = (start, end, isNight) => {
-    if (isNight) {
-      return [[start, 1440], [0, end]];
+    if (isNight || bufferedStart > endMins) {
+      return currentMins >= bufferedStart || currentMins < endMins;
     }
-    return [[start, end]];
-  };
-
-  const ranges1 = getRanges(start1, end1, isNight1);
-  const ranges2 = getRanges(start2, end2, isNight2);
-
-  for (const [r1s, r1e] of ranges1) {
-    for (const [r2s, r2e] of ranges2) {
-      // Strict non-overlap: max(start) < min(end)
-      // This allows touching boundaries (e.g. 17:00 and 17:00)
-      if (Math.max(r1s, r2s) < Math.min(r1e, r2e)) {
-        return true;
-      }
-    }
-  }
-  return false;
+    return currentMins >= bufferedStart && currentMins < endMins;
+  });
 };
 
 /**
@@ -70,17 +62,8 @@ export const createShift = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Shift name already exists' });
     }
 
-    // Validate overlaps
-    const allActiveShifts = await Shift.find({ tenantId, isActive: true });
-    const newShiftData = { startTime, endTime, isNightShift: isNightShift || toMins(startTime) > toMins(endTime) };
-    for (const s of allActiveShifts) {
-      if (shiftsOverlap(newShiftData, s)) {
-        return res.status(400).json({ 
-          success: false, 
-          message: `Shift overlaps with existing shift: ${s.name} (${s.startTime}-${s.endTime})` 
-        });
-      }
-    }
+    // Overlapping shifts (e.g. General 09:00-17:00 overlapping Morning 06:00-14:00) are allowed;
+    // login/check-in prompts the user when multiple shifts match.
 
     const shift = await Shift.create({
       name,
@@ -99,6 +82,50 @@ export const createShift = async (req, res) => {
     res.status(201).json({ success: true, data: shift });
   } catch (error) {
     console.error('Create shift error:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Allow logged-in user to select/assign their active shift (e.g., when shifts overlap in IST)
+ */
+export const assignSelfShift = async (req, res) => {
+  try {
+    const { shiftId } = req.body;
+    const userId = req.user._id;
+    const tenantId = req.user.tenantId;
+
+    if (!shiftId) {
+      return res.status(400).json({ success: false, message: 'shiftId is required' });
+    }
+
+    const targetShift = await Shift.findOne({ _id: shiftId, ...(tenantId ? { tenantId } : {}), isActive: true });
+    if (!targetShift) {
+      return res.status(404).json({ success: false, message: 'Shift not found' });
+    }
+
+    await Shift.updateMany(
+      { tenantId: targetShift.tenantId },
+      { $pull: { assignedInspectors: userId } }
+    );
+    await Shift.updateOne(
+      { _id: targetShift._id },
+      { $addToSet: { assignedInspectors: userId } }
+    );
+
+    res.json({
+      success: true,
+      message: `Assigned to ${targetShift.displayName || targetShift.name} (${targetShift.startTime} - ${targetShift.endTime} IST)`,
+      data: {
+        _id: targetShift._id,
+        name: targetShift.name,
+        displayName: targetShift.displayName,
+        startTime: targetShift.startTime,
+        endTime: targetShift.endTime
+      }
+    });
+  } catch (error) {
+    console.error('assignSelfShift error:', error);
     res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -143,33 +170,10 @@ export const updateShift = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Start time and end time cannot be same' });
     }
 
-    // Validate overlaps if timing or isNightShift changed
     const timingChanged = 
       (updateData.startTime && updateData.startTime !== shift.startTime) || 
       (updateData.endTime && updateData.endTime !== shift.endTime) ||
       (updateData.isNightShift !== undefined && updateData.isNightShift !== shift.isNightShift);
-
-    if (timingChanged) {
-      const allActiveShifts = await Shift.find({ 
-        tenantId, 
-        isActive: true, 
-        _id: { $ne: id } 
-      });
-      const updatedShiftData = {
-        startTime: nextStartTime,
-        endTime: nextEndTime,
-        isNightShift: updateData.isNightShift !== undefined ? updateData.isNightShift : shift.isNightShift
-      };
-
-      for (const s of allActiveShifts) {
-        if (shiftsOverlap(updatedShiftData, s)) {
-          return res.status(400).json({ 
-            success: false, 
-            message: `Updated timing overlaps with existing shift: ${s.name} (${s.startTime}-${s.endTime})` 
-          });
-        }
-      }
-    }
 
     Object.assign(shift, updateData);
     await shift.save();

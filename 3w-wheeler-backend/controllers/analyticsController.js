@@ -6807,6 +6807,7 @@ export const getDefectTracker = async (req, res) => {
         title: f.title || 'Unknown Form',
         qTitleMap,
         defectMatrix: new Map(),
+        defectsByShiftMap: new Map(),
         dailyTotals: {}
       };
       // Seed known form defect questions so 0-count items can still appear if needed
@@ -6855,9 +6856,11 @@ export const getDefectTracker = async (req, res) => {
       if (!fEntry) continue;
 
       const dt = r.createdAt ? new Date(r.createdAt) : new Date();
-      // Convert to IST (+05:30) day-of-month
+      // Convert to IST (+05:30) day-of-month & shift
       const istDate = new Date(dt.getTime() + 330 * 60 * 1000);
       const day = istDate.getUTCDate();
+      const istHour = istDate.getUTCHours();
+      const shiftLetter = (istHour >= 6 && istHour < 14) ? 'A' : (istHour >= 14 && istHour < 22) ? 'B' : 'C';
 
       const aObj = r.answers instanceof Map ? Object.fromEntries(r.answers) : (r.answers || {});
       for (const [key, val] of Object.entries(aObj)) {
@@ -6878,6 +6881,12 @@ export const getDefectTracker = async (req, res) => {
         row.byDay[day] = (row.byDay[day] || 0) + 1;
         row.total += 1;
         fEntry.dailyTotals[day] = (fEntry.dailyTotals[day] || 0) + 1;
+
+        const shKey = `${defectName}||${shiftLetter}`;
+        if (!fEntry.defectsByShiftMap.has(shKey)) {
+          fEntry.defectsByShiftMap.set(shKey, { desc: defectName, shift: shiftLetter, count: 0 });
+        }
+        fEntry.defectsByShiftMap.get(shKey).count += 1;
       }
     }
 
@@ -6889,11 +6898,14 @@ export const getDefectTracker = async (req, res) => {
         .filter(d => d.total > 0)
         .slice(0, 10)
         .map(d => ({ name: d.name, qty: d.total }));
+      const defectsByShift = Array.from(fEntry.defectsByShiftMap.values())
+        .sort((a, b) => b.count - a.count);
       return {
         id: fEntry.id,
         _id: fEntry._id,
         title: fEntry.title,
         defects,
+        defectsByShift,
         dailyTotals: fEntry.dailyTotals,
         grandTotal,
         topDefects
@@ -6961,6 +6973,70 @@ export const getDefectTracker = async (req, res) => {
       });
     }
 
+    const shiftDocs = await Response.aggregate([
+      { $match: effMatch },
+      {
+        $project: {
+          fKey: { $ifNull: ['$questionId', '$formId'] },
+          istHour: { $hour: { date: { $add: ['$createdAt', 330 * 60 * 1000] } } },
+          isRejected: { $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'rejected'] },
+          isRework: {
+            $or: [
+              { $eq: ['$hasDefectInAnswers', true] },
+              { $regexMatch: { input: { $toLower: { $ifNull: ['$status', ''] } }, regex: 'rework' } }
+            ]
+          }
+        }
+      },
+      {
+        $project: {
+          fKey: 1,
+          isRejected: 1,
+          isRework: 1,
+          shift: {
+            $cond: [
+              { $and: [{ $gte: ['$istHour', 6] }, { $lt: ['$istHour', 14] }] },
+              'A',
+              {
+                $cond: [
+                  { $and: [{ $gte: ['$istHour', 14] }, { $lt: ['$istHour', 22] }] },
+                  'B',
+                  'C'
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        $group: {
+          _id: { fKey: '$fKey', shift: '$shift' },
+          inspected: { $sum: 1 },
+          rework: { $sum: { $cond: ['$isRework', 1, 0] } },
+          rejected: { $sum: { $cond: ['$isRejected', 1, 0] } }
+        }
+      }
+    ]);
+
+    const shiftByFormId = new Map();
+    for (const row of shiftDocs) {
+      const fEntry = formMap.get(String(row._id.fKey));
+      if (!fEntry) continue;
+      if (!shiftByFormId.has(fEntry.id)) {
+        shiftByFormId.set(fEntry.id, {
+          A: { inspected: 0, rework: 0, rejected: 0 },
+          B: { inspected: 0, rework: 0, rejected: 0 },
+          C: { inspected: 0, rework: 0, rejected: 0 }
+        });
+      }
+      const b = shiftByFormId.get(fEntry.id)[row._id.shift];
+      if (b) {
+        b.inspected += row.inspected;
+        b.rework += row.rework;
+        b.rejected += row.rejected;
+      }
+    }
+
     uniqueForms.forEach(uf => {
       const list = effByFormId.get(uf.id) || [];
       list.sort((a, b) => {
@@ -6969,6 +7045,11 @@ export const getDefectTracker = async (req, res) => {
         return new Date(ya, ma - 1, da).getTime() - new Date(yb, mb - 1, db).getTime();
       });
       uf.dailyEfficiency = list;
+      uf.shiftStats = shiftByFormId.get(uf.id) || {
+        A: { inspected: 0, rework: 0, rejected: 0 },
+        B: { inspected: 0, rework: 0, rejected: 0 },
+        C: { inspected: 0, rework: 0, rejected: 0 }
+      };
     });
 
     const refDate = endDate ? new Date(`${String(endDate).slice(0, 10)}T00:00:00Z`) : new Date();
