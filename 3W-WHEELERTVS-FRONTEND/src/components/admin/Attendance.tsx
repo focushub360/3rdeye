@@ -185,6 +185,39 @@ const getMostFrequentShift = (attendance: { [date: string]: AttendanceRecord }) 
   });
   return mostFrequent;
 };
+
+const formatHoursMinutes = (hoursDecimal: number) => {
+  const totalMins = Math.round(Math.max(0, hoursDecimal) * 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return `${h}h ${m}m`;
+};
+
+const formatOtWithDays = (hoursDecimal: number) => {
+  const totalMins = Math.round(Math.max(0, hoursDecimal) * 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  const days = Math.floor(totalMins / (8 * 60));
+  return days > 0 ? `${h}h ${m}m (${days}d)` : `${h}h ${m}m`;
+};
+
+const getRecordOvertimeHours = (rec: any): number => {
+  if (!rec || !rec.workingHours || rec.workingHours <= 0) return 0;
+  const startTime = rec.shiftStartTime || rec.shift?.startTime;
+  const endTime = rec.shiftEndTime || rec.shift?.endTime;
+  let shiftHours = 8;
+  if (typeof startTime === 'string' && typeof endTime === 'string' && startTime.includes(':') && endTime.includes(':')) {
+    const [sh, sm] = startTime.split(':').map(Number);
+    const [eh, em] = endTime.split(':').map(Number);
+    if (!Number.isNaN(sh) && !Number.isNaN(sm) && !Number.isNaN(eh) && !Number.isNaN(em)) {
+      let sMins = sh * 60 + sm;
+      let eMins = eh * 60 + em;
+      if (eMins <= sMins) eMins += 24 * 60;
+      shiftHours = (eMins - sMins) / 60;
+    }
+  }
+  return Math.max(0, rec.workingHours - shiftHours);
+};
 let tempEditId: string | null = null;
 
 
@@ -1079,11 +1112,14 @@ export default function Attendance() {
     let totalHalfDay = 0;
     let totalAbsent = 0;
     let totalHoursDecimal = 0;
+    let totalOtHoursDecimal = 0;
 
     filteredUsers.forEach((user: any) => {
       visibleDates.forEach((d: any) => {
         const record = user.attendance?.[d.dateString];
         if (record) {
+          totalHoursDecimal += record.workingHours || 0;
+          totalOtHoursDecimal += getRecordOvertimeHours(record);
           if (record.isPresent) {
             if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
               totalHalfDay += 1;
@@ -1097,21 +1133,14 @@ export default function Attendance() {
           }
         }
       });
-
-      Object.values(user.attendance || {}).forEach((rec: any) => {
-        totalHoursDecimal += rec.workingHours || 0;
-      });
     });
-
-    const wholeHours = Math.floor(totalHoursDecimal);
-    const minutes = Math.round((totalHoursDecimal - wholeHours) * 60);
-    const formattedHours = `${wholeHours}h ${minutes}m`;
 
     return {
       present: totalPresent,
       halfDay: totalHalfDay,
       absent: totalAbsent,
-      hours: formattedHours
+      hours: formatHoursMinutes(totalHoursDecimal),
+      otHours: formatOtWithDays(totalOtHoursDecimal)
     };
   }, [filteredUsers, visibleDates]);
 
@@ -1408,11 +1437,13 @@ export default function Attendance() {
       let haCount = 0;
       let aCount = 0;
       let totalHoursDecimal = 0;
+      let totalOtHoursDecimal = 0;
 
       visibleDates.forEach((d) => {
         const record = user.attendance?.[d.dateString];
         if (record) {
           totalHoursDecimal += record.workingHours || 0;
+          totalOtHoursDecimal += getRecordOvertimeHours(record);
           if (record.isPresent) {
             if (record.presentStatus === "half-day" || record.presentStatus === "halfday") haCount += 1;
             else pCount += 1;
@@ -1422,9 +1453,8 @@ export default function Attendance() {
         }
       });
 
-      const wholeHours = Math.floor(totalHoursDecimal);
-      const minutes = Math.round((totalHoursDecimal - wholeHours) * 60);
-      const formattedHours = `${wholeHours}h ${minutes}m`;
+      const formattedHours = formatHoursMinutes(totalHoursDecimal);
+      const formattedOtHours = formatOtWithDays(totalOtHoursDecimal);
       const shiftAllotment = getMostFrequentShift(user.attendance);
       const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim();
       const perf = perfMap.get(normKey(fullName)) || perfMap.get(normKey(user.username)) || perfMap.get(String(user.userId));
@@ -1446,6 +1476,7 @@ export default function Attendance() {
           <td style="color:#d97706;font-weight:bold;">${haCount}</td>
           <td style="color:#dc2626;font-weight:bold;">${aCount}</td>
           <td style="font-weight:bold;">${formattedHours}</td>
+          <td style="color:#7c3aed;font-weight:bold;">${formattedOtHours}</td>
           <td style="color:#1d4ed8;font-weight:bold;">${scoreDisplay}</td>
           <td>${categoryDisplay}</td>
         </tr>
@@ -1462,7 +1493,7 @@ export default function Attendance() {
               <tr>
                 <th>S.No</th><th>Vendor Name</th><th>Name</th><th>Shift Allotment</th>
                 <th>From</th><th>To</th><th>Actual Org Working Days</th>
-                <th>Present</th><th>Half Day</th><th>Absent</th><th>Hours</th>
+                <th>Present</th><th>Half Day</th><th>Absent</th><th>Hours</th><th>OT Hrs</th>
                 <th>Performance Score</th><th>Performance Tier</th>
               </tr>
             </thead>
@@ -2735,12 +2766,15 @@ export default function Attendance() {
                         <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
                           Hours
                         </th>
+                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-purple-700 dark:text-purple-300 uppercase tracking-wider bg-purple-50 dark:bg-purple-900/10">
+                          OT Hrs
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                       {filteredUsers.length === 0 ? (
                         <tr>
-                          <td colSpan={11} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                          <td colSpan={12} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
                             No records found for this period
                           </td>
                         </tr>
@@ -2751,11 +2785,13 @@ export default function Attendance() {
                             let haCount = 0;
                             let aCount = 0;
                             let totalHoursDecimal = 0;
+                            let totalOtHoursDecimal = 0;
 
                             visibleDates.forEach((d) => {
                               const record = user.attendance?.[d.dateString];
                               if (record) {
                                 totalHoursDecimal += record.workingHours || 0;
+                                totalOtHoursDecimal += getRecordOvertimeHours(record);
                                 if (record.isPresent) {
                                   if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
                                     haCount += 1;
@@ -2770,9 +2806,8 @@ export default function Attendance() {
                               }
                             });
 
-                            const wholeHours = Math.floor(totalHoursDecimal);
-                            const minutes = Math.round((totalHoursDecimal - wholeHours) * 60);
-                            const formattedHours = `${wholeHours}h ${minutes}m`;
+                            const formattedHours = formatHoursMinutes(totalHoursDecimal);
+                            const formattedOtHours = formatOtWithDays(totalOtHoursDecimal);
                             const shiftAllotment = getMostFrequentShift(user.attendance);
 
                             const formattedFrom = formatDate(startDate);
@@ -2813,6 +2848,9 @@ export default function Attendance() {
                                 <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-gray-900 dark:text-white font-bold">
                                   {formattedHours}
                                 </td>
+                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-purple-600 dark:text-purple-400 font-bold bg-purple-50/10">
+                                  {formattedOtHours}
+                                </td>
                               </tr>
                             );
                           })}
@@ -2834,6 +2872,9 @@ export default function Attendance() {
                             <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-gray-900 dark:text-white font-extrabold">
                               {grandTotals.hours}
                             </td>
+                            <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-purple-700 dark:text-purple-300 font-extrabold bg-purple-50/10">
+                              {grandTotals.otHours}
+                            </td>
                           </tr>
                         </>
                       )}
@@ -2852,10 +2893,13 @@ export default function Attendance() {
                         let haCount = 0;
                         let aCount = 0;
                         let totalHoursDecimal = 0;
+                        let totalOtHoursDecimal = 0;
 
                         visibleDates.forEach((d) => {
                           const record = user.attendance?.[d.dateString];
                           if (record) {
+                            totalHoursDecimal += record.workingHours || 0;
+                            totalOtHoursDecimal += getRecordOvertimeHours(record);
                             if (record.isPresent) {
                               if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
                                 haCount += 1;
@@ -2870,13 +2914,8 @@ export default function Attendance() {
                           }
                         });
 
-                        Object.values(user.attendance || {}).forEach((rec) => {
-                          totalHoursDecimal += rec.workingHours || 0;
-                        });
-
-                        const wholeHours = Math.floor(totalHoursDecimal);
-                        const minutes = Math.round((totalHoursDecimal - wholeHours) * 60);
-                        const formattedHours = `${wholeHours}h ${minutes}m`;
+                        const formattedHours = formatHoursMinutes(totalHoursDecimal);
+                        const formattedOtHours = formatOtWithDays(totalOtHoursDecimal);
                         const shiftAllotment = getMostFrequentShift(user.attendance);
 
                         return (
@@ -2887,7 +2926,10 @@ export default function Attendance() {
                                 <h4 className="font-bold text-gray-900 dark:text-white">{user.firstName} {user.lastName}</h4>
                                 <p className="text-xs text-gray-500">{user.tenantId?.companyName || user.tenantId?.name || "No Vendor"}</p>
                               </div>
-                              <span className="text-xs font-bold text-gray-700 dark:text-gray-300">{formattedHours}</span>
+                              <div className="text-right">
+                                <span className="text-xs font-bold text-gray-700 dark:text-gray-300 block">{formattedHours}</span>
+                                <span className="text-[11px] font-bold text-purple-600 dark:text-purple-400">OT: {formattedOtHours}</span>
+                              </div>
                             </div>
 
                             <div className="border-t border-gray-100 dark:border-gray-700 pt-2 mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
@@ -2921,7 +2963,7 @@ export default function Attendance() {
 
                       <div className="bg-blue-50 dark:bg-blue-950/20 p-4 rounded-xl border-2 border-blue-200 dark:border-blue-800 space-y-2 shadow-sm">
                         <h4 className="font-bold text-blue-800 dark:text-blue-300 text-sm">GRAND TOTALS</h4>
-                        <div className="grid grid-cols-4 gap-2 text-center text-xs">
+                        <div className="grid grid-cols-5 gap-2 text-center text-xs">
                           <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
                             <span className="text-gray-400 block text-[10px] uppercase font-semibold">P</span>
                             <span className="font-bold text-green-600 dark:text-green-400 text-sm">{grandTotals.present}</span>
@@ -2937,6 +2979,10 @@ export default function Attendance() {
                           <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
                             <span className="text-gray-400 block text-[10px] uppercase font-semibold">Hours</span>
                             <span className="font-bold text-gray-900 dark:text-white text-xs">{grandTotals.hours}</span>
+                          </div>
+                          <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
+                            <span className="text-gray-400 block text-[10px] uppercase font-semibold">OT</span>
+                            <span className="font-bold text-purple-600 dark:text-purple-400 text-xs">{grandTotals.otHours}</span>
                           </div>
                         </div>
                       </div>

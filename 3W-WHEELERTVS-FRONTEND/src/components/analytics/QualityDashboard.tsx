@@ -40,6 +40,7 @@ import ShareAnalyticsModal from './ShareAnalyticsModal';
 import { buildDailyReportWorkbook } from '../../utils/dailyReportExcel';
 import { buildDefectTrackerWorkbook, buildDefectTrackerBase64WithCharts } from '../../utils/defectTrackerExcel';
 import { buildDefectTrackPpt } from '../../utils/defectTrackPpt';
+import { buildAttendanceReportWorkbook } from '../../utils/attendanceReportExcel';
 
 ChartJS.register(ArcElement, ChartTooltip, ChartLegend);
 
@@ -1734,6 +1735,46 @@ export const QualityDashboard: React.FC = () => {
     }
     const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
     return { base64, fileName, wb };
+  };
+
+  const generateAttendanceReportBase64 = async () => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const effEnd = endDate || todayStr;
+    const effStart = startDate || (() => {
+      const d = new Date();
+      d.setDate(d.getDate() - 29);
+      return d.toISOString().split('T')[0];
+    })();
+    const fileName = `Attendance_Summary_${effStart}_to_${effEnd}.xlsx`;
+
+    try {
+      const [hrRes, insRes, ptRes]: any[] = await Promise.all([
+        apiClient.getHRAttendanceReport({ startDate: effStart, endDate: effEnd }).catch(() => null),
+        apiClient.getInspectors().catch(() => null),
+        apiClient.getPerformanceTable({
+          startDate: effStart,
+          endDate: effEnd,
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          limit: 500
+        }).catch(() => null)
+      ]);
+      const logs = hrRes?.detailedLogs || hrRes?.data?.detailedLogs || [];
+      const inspectors = Array.isArray(insRes?.data) ? insRes.data : (Array.isArray(insRes) ? insRes : []);
+      const perfUsers = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
+
+      const wb = buildAttendanceReportWorkbook({
+        startDate: effStart,
+        endDate: effEnd,
+        inspectors,
+        logs,
+        perfUsers
+      });
+      const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+      return { base64, fileName, wb };
+    } catch (err) {
+      console.error('Failed to build Attendance report for email:', err);
+      return { base64: '', fileName };
+    }
   };
 
   const generateDefectTrackerBase64 = async (opts?: { previewOnly?: boolean }) => {
@@ -5003,6 +5044,12 @@ export const QualityDashboard: React.FC = () => {
             label: 'Defect Track (.pptx)',
             description: 'TVS PowerPoint deck: Location cover + 2 slides per form (Defect Tracking & Efficiency Tracker).',
             generate: generateDefectTrackPptBase64
+          },
+          {
+            id: 'attendance_report',
+            label: 'Attendance (.xlsx)',
+            description: 'Attendance summary with Vendor Name, Shift Allotment, Present/Absent, Hours, OT Hrs (8h=1d), and Performance Score.',
+            generate: generateAttendanceReportBase64
           }
         ]}
       />

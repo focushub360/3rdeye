@@ -1,5 +1,12 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import nodemailer from 'nodemailer';
 import { MailerSend, EmailParams, Sender, Recipient, Attachment } from 'mailersend';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const FOCUS_LOGO_PATH = path.join(__dirname, '..', 'assets', 'focus-engineering-logo.png');
 
 class MailService {
   constructor() {
@@ -402,6 +409,7 @@ class MailService {
       });
 
       const isDailyReportDispatch = !isOTPRequest && (excelAttachment || pdfAttachment) && !includeLink;
+      const hasFocusLogo = isDailyReportDispatch && fs.existsSync(FOCUS_LOGO_PATH);
 
       const defaultMsg = 'Please review the inspection responses report.';
       const extraNote = customMessage && customMessage.trim() && customMessage.trim() !== defaultMsg
@@ -409,8 +417,8 @@ class MailService {
         : '';
 
       const dailyReportHtml = `
-        <div style="font-family: Calibri, Arial, sans-serif; font-size: 14px; color: #111827; line-height: 1.6; max-width: 700px;">
-          <p style="margin: 0 0 14px;">Good Morning Sir,</p>
+        <div style="font-family: Calibri, Arial, sans-serif; font-size: 14px; color: #111827; line-height: 1.6; max-width: 720px;">
+          <p style="margin: 0 0 14px;">Dear Sir,</p>
           <p style="margin: 0 0 14px;">Have a great day.</p>
           <p style="margin: 0 0 14px;">
             Please find the daily Inspection reports of <strong>${reportDateStr}</strong> for your reference.
@@ -420,14 +428,15 @@ class MailService {
 
           <div style="margin-top: 18px;">
             <p style="margin: 0; font-weight: bold;">Regards,</p>
-            <p style="margin: 2px 0 0; font-weight: bold;">${tenantName || 'Focus Engineering'},</p>
+            <p style="margin: 2px 0 0; font-weight: bold;">3rd Eye Inspection Team,</p>
+            <p style="margin: 2px 0 0; font-weight: bold;">Focus Engineering,</p>
             <div style="margin-top: 14px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #1f2937;">
-              <table cellpadding="0" cellspacing="0" style="border-collapse: collapse; width: 100%; max-width: 680px;">
+              <table cellpadding="0" cellspacing="0" style="border-collapse: collapse; width: 100%; max-width: 700px;">
                 <tr>
                   <td style="vertical-align: top; padding-right: 16px; width: 34%;">
                     <strong>Focus Engineering</strong><br/>
                     107, Vijay Ikon, Huskur Gate,<br/>
-                    no. 40, Murugan Kovil Road,<br/>
+                    new no. 40, Murugan Kovil Road,<br/>
                     Bangalore, Karnataka, India.
                   </td>
                   <td style="vertical-align: top; padding-right: 16px; width: 33%;">
@@ -442,6 +451,7 @@ class MailService {
                   </td>
                 </tr>
               </table>
+              ${hasFocusLogo ? `<img src="cid:focus-engineering-logo" alt="Focus Engineering" style="height: 64px; width: auto; display: block; margin-top: 14px;" />` : ''}
             </div>
           </div>
         </div>
@@ -614,6 +624,14 @@ class MailService {
             });
           }
         }
+      }
+      if (hasFocusLogo) {
+        smtpAttachments.push({
+          filename: 'focus-engineering-logo.png',
+          path: FOCUS_LOGO_PATH,
+          cid: 'focus-engineering-logo',
+          contentDisposition: 'inline',
+        });
       }
 
       return await this._sendViaSMTP({

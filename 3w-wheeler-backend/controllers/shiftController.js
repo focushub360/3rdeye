@@ -237,10 +237,10 @@ export const assignInspectors = async (req, res) => {
     const shift = await Shift.findOne({ _id: id, tenantId });
     if (!shift) return res.status(404).json({ success: false, message: 'Shift not found' });
 
-    // Validate inspectors exist and belong to tenant
-    const users = await User.find({ _id: { $in: inspectorIds }, tenantId, role: 'inspector' });
+    // Validate users exist and belong to tenant
+    const users = await User.find({ _id: { $in: inspectorIds }, tenantId });
     if (users.length !== inspectorIds.length) {
-      return res.status(400).json({ success: false, message: 'Invalid inspectors selected' });
+      return res.status(400).json({ success: false, message: 'Invalid users selected' });
     }
 
     // Remove these inspectors from ALL other shifts for this tenant

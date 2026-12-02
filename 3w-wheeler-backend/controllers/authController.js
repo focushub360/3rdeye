@@ -212,51 +212,67 @@ export const login = async (req, res) => {
     const userAgent = req.headers['user-agent'];
     const sessionLogId = new mongoose.Types.ObjectId();
 
-    // Auto-assign shift based on IST login time (prompt user if multiple shifts overlap)
+    // Enforce assigned shift login window (inspectors/users) or auto-assign unassigned users by IST time
     let requiresShiftSelection = false;
     let overlappingShifts = [];
     let assignedShiftInfo = null;
-    try {
-      if (user.role !== 'superadmin' && user.tenantId) {
-        const allShifts = await Shift.find({ tenantId: user.tenantId, isActive: true });
-        const matchingShifts = findMatchingShiftsIST(allShifts, 15);
+    if (user.role !== 'superadmin' && user.tenantId) {
+      const allShifts = await Shift.find({ tenantId: user.tenantId, isActive: true });
+      const userAssignedShifts = allShifts.filter(s =>
+        s.assignedInspectors?.some(id => id.toString() === user._id.toString())
+      );
 
-        if (matchingShifts.length === 1) {
-          const currentShift = matchingShifts[0];
-          assignedShiftInfo = {
-            _id: currentShift._id,
-            name: currentShift.name,
-            displayName: currentShift.displayName,
-            startTime: currentShift.startTime,
-            endTime: currentShift.endTime
-          };
-          const alreadyInShift = currentShift.assignedInspectors.some(
-            id => id.toString() === user._id.toString()
-          );
-          if (!alreadyInShift) {
-            await Shift.updateMany(
-              { tenantId: user.tenantId },
-              { $pull: { assignedInspectors: user._id } }
-            );
+      if (userAssignedShifts.length > 0) {
+        const activeAssigned = findMatchingShiftsIST(userAssignedShifts, 15);
+        if ((user.role === 'inspector' || user.role === 'user') && activeAssigned.length === 0) {
+          const shiftLabels = userAssignedShifts
+            .map(s => `${s.displayName || s.name} (${s.startTime} - ${s.endTime} IST)`)
+            .join(', ');
+          return res.status(403).json({
+            success: false,
+            message: `Login is only allowed during your assigned shift: ${shiftLabels}.`
+          });
+        }
+        const currentShift = activeAssigned[0] || userAssignedShifts[0];
+        assignedShiftInfo = {
+          _id: currentShift._id,
+          name: currentShift.name,
+          displayName: currentShift.displayName,
+          startTime: currentShift.startTime,
+          endTime: currentShift.endTime
+        };
+      } else {
+        try {
+          const matchingShifts = findMatchingShiftsIST(allShifts, 15);
+
+          if (matchingShifts.length === 1) {
+            const currentShift = matchingShifts[0];
+            assignedShiftInfo = {
+              _id: currentShift._id,
+              name: currentShift.name,
+              displayName: currentShift.displayName,
+              startTime: currentShift.startTime,
+              endTime: currentShift.endTime
+            };
             await Shift.updateOne(
               { _id: currentShift._id },
               { $addToSet: { assignedInspectors: user._id } }
             );
             console.log(`[Auto-Assign Shift IST] User ${user.username} assigned to ${currentShift.name}`);
+          } else if (matchingShifts.length > 1) {
+            requiresShiftSelection = true;
+            overlappingShifts = matchingShifts.map(s => ({
+              _id: s._id,
+              name: s.name,
+              displayName: s.displayName,
+              startTime: s.startTime,
+              endTime: s.endTime
+            }));
           }
-        } else if (matchingShifts.length > 1) {
-          requiresShiftSelection = true;
-          overlappingShifts = matchingShifts.map(s => ({
-            _id: s._id,
-            name: s.name,
-            displayName: s.displayName,
-            startTime: s.startTime,
-            endTime: s.endTime
-          }));
+        } catch (shiftErr) {
+          console.error('Failed to auto-assign shift:', shiftErr);
         }
       }
-    } catch (shiftErr) {
-      console.error('Failed to auto-assign shift:', shiftErr);
     }
 
     // Async background logging (does not block user login response speed)

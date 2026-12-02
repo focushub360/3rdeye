@@ -46,6 +46,8 @@ export default function ShiftManagement() {
  const [assignLoading, setAssignLoading] = useState(false);
  const [selectedShiftForAssign, setSelectedShiftForAssign] = useState<Shift | null>(null);
  const [selectedInspectorIds, setSelectedInspectorIds] = useState<string[]>([]);
+ const [draggedInspector, setDraggedInspector] = useState<{ inspectorId: string; fromShiftId: string } | null>(null);
+ const [dragOverShiftId, setDragOverShiftId] = useState<string | null>(null);
 
  // Form state
  const [formData, setFormData] = useState({
@@ -145,6 +147,22 @@ export default function ShiftManagement() {
  }
  };
 
+ const handleDropOnShift = async (targetShiftId: string) => {
+ setDragOverShiftId(null);
+ if (!draggedInspector || draggedInspector.fromShiftId === targetShiftId) {
+ setDraggedInspector(null);
+ return;
+ }
+ const { inspectorId } = draggedInspector;
+ setDraggedInspector(null);
+ try {
+ await apiClient.assignInspectorsToShift(targetShiftId, [inspectorId]);
+ fetchShifts();
+ } catch (error: any) {
+ alert(error.message || 'Failed to move inspector to shift');
+ }
+ };
+
  const resetForm = () => {
  setFormData({
  name: '',
@@ -188,7 +206,7 @@ export default function ShiftManagement() {
  <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4">
  <div>
  <h1 className="text-2xl font-black text-gray-900 dark:text-white">Shift Management</h1>
- <p className="text-sm text-gray-500 dark:text-gray-400">Define office hours and automatic shift assignment.</p>
+ <p className="text-sm text-gray-500 dark:text-gray-400">Define office hours, automatic shift assignment, or drag & drop inspectors between shifts.</p>
  </div>
  <button
  onClick={() => { resetForm(); setEditingShift(null); setShowModal(true); }}
@@ -212,7 +230,27 @@ export default function ShiftManagement() {
  ) : (
  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">
  {shifts?.map(shift => (
- <div key={shift._id} className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden flex flex-col hover:border border-gray-200 transition-shadow">
+ <div
+ key={shift._id}
+ onDragOver={(e) => {
+ e.preventDefault();
+ if (draggedInspector && draggedInspector.fromShiftId !== shift._id) {
+ setDragOverShiftId(shift._id);
+ }
+ }}
+ onDragLeave={() => {
+ if (dragOverShiftId === shift._id) setDragOverShiftId(null);
+ }}
+ onDrop={(e) => {
+ e.preventDefault();
+ handleDropOnShift(shift._id);
+ }}
+ className={`bg-white dark:bg-gray-800 rounded-2xl shadow-sm border overflow-hidden flex flex-col transition-all ${
+ dragOverShiftId === shift._id
+ ? 'border-blue-500 ring-2 ring-blue-400/50 bg-blue-50/20 dark:bg-blue-900/10'
+ : 'border-gray-200 dark:border-gray-700'
+ }`}
+ >
  <div className="p-4 md:p-5 border-b border-gray-100 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-800/50">
  <div className="flex justify-between items-start">
  <div className="min-w-0">
@@ -273,7 +311,21 @@ export default function ShiftManagement() {
  
  <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto pr-1 no-scrollbar">
  {shift?.assignedInspectors?.map((ins: any) => (
- <div key={ins._id} className="flex items-center bg-gray-50 dark:bg-gray-800/80 border border-gray-100 dark:border-gray-700 px-2.5 py-1.5 rounded-xl text-[11px] text-gray-700 dark:text-gray-300 font-bold group">
+ <div
+ key={ins._id}
+ draggable
+ onDragStart={(e) => {
+ e.dataTransfer.effectAllowed = 'move';
+ e.dataTransfer.setData('text/plain', ins._id);
+ setDraggedInspector({ inspectorId: ins._id, fromShiftId: shift._id });
+ }}
+ onDragEnd={() => {
+ setDraggedInspector(null);
+ setDragOverShiftId(null);
+ }}
+ title="Drag to another shift to reassign"
+ className="flex items-center bg-gray-50 dark:bg-gray-800/80 border border-gray-100 dark:border-gray-700 px-2.5 py-1.5 rounded-xl text-[11px] text-gray-700 dark:text-gray-300 font-bold group cursor-grab active:cursor-grabbing hover:border-blue-300 dark:hover:border-blue-700"
+ >
  <span className="truncate max-w-[80px]">{ins.firstName} {ins.lastName}</span>
  <button 
  onClick={() => handleRemoveInspector(shift._id, ins._id)}

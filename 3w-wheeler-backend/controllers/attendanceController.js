@@ -1005,7 +1005,10 @@ export const getInspectors = async (req, res) => {
       tenantId,
       isActive: true,
       role: { $in: ['inspector', 'admin', 'subadmin', 'superadmin'] }
-    }).select('firstName lastName username email role').lean();
+    })
+      .select('firstName lastName username email role tenantId')
+      .populate('tenantId', 'name companyName')
+      .lean();
     res.json({ success: true, data: users });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
