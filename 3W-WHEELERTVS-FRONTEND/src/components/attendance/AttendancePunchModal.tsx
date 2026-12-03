@@ -11,7 +11,7 @@ import {
   Timer,
   RefreshCw,
 } from "lucide-react";
-import { useAttendanceStatus } from "../../context/AttendanceContext";
+import { useAttendanceStatus, AttendanceRecord } from "../../context/AttendanceContext";
 import { useAuth } from "../../context/AuthContext";
 
 interface AttendancePunchModalProps {
@@ -44,6 +44,7 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
   const [locationCoords, setLocationCoords] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [checkedOutSummary, setCheckedOutSummary] = useState<AttendanceRecord | null>(null);
 
   // Live IST Clock
   useEffect(() => {
@@ -76,6 +77,7 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setActionError(null);
+    setCheckedOutSummary(null);
 
     if (navigator.geolocation) {
       setGpsStatus("fetching");
@@ -126,7 +128,14 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
       setActionError(null);
       const res = await punchOut(locationCoords || undefined);
       if (res.success) {
-        onClose();
+        setCheckedOutSummary(
+          res.data || {
+            checkInTime: attendance?.checkInTime,
+            checkOutTime: new Date().toISOString(),
+            workingHours: attendance?.workingHours,
+            shiftName: shiftDisplayName,
+          }
+        );
       } else {
         setActionError(res.message || "Failed to check out");
       }
@@ -135,6 +144,16 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const formatShortTime = (value?: string | null) => {
+    if (!value) return "--";
+    return new Date(value).toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+    });
   };
 
   const shiftDisplayName =
@@ -178,6 +197,68 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
           </button>
         </div>
 
+        {checkedOutSummary ? (
+          <div className="p-6 space-y-5">
+            <div className="flex flex-col items-center text-center py-6 px-4 bg-emerald-50/70 dark:bg-emerald-950/30 rounded-2xl border border-emerald-200 dark:border-emerald-800/60">
+              <div className="w-14 h-14 rounded-full bg-emerald-100 dark:bg-emerald-900/60 flex items-center justify-center mb-3">
+                <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <h4 className="text-xl font-bold text-slate-900 dark:text-white">
+                Checked Out Successfully!
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Your attendance has been recorded for {currentDate || "today"}.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Check In
+                </div>
+                <div className="text-sm font-bold text-slate-800 dark:text-white mt-1 font-mono">
+                  {formatShortTime(checkedOutSummary.checkInTime || attendance?.checkInTime)}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Check Out
+                </div>
+                <div className="text-sm font-bold text-rose-600 dark:text-rose-400 mt-1 font-mono">
+                  {formatShortTime(checkedOutSummary.checkOutTime)}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Total Hours
+                </div>
+                <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
+                  {checkedOutSummary.workingHours !== undefined
+                    ? `${checkedOutSummary.workingHours} hrs`
+                    : "--"}
+                </div>
+              </div>
+            </div>
+
+            {checkedOutSummary.checkOutPlace && (
+              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800">
+                <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="truncate">{checkedOutSummary.checkOutPlace}</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setCheckedOutSummary(null);
+                onClose();
+              }}
+              className="w-full py-3 px-6 rounded-xl font-bold text-sm text-white bg-slate-900 hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 transition-colors"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
         <div className="p-6 space-y-5">
           {/* Live Clock Card */}
           <div className="flex flex-col items-center justify-center py-8 bg-slate-50 dark:bg-slate-800/50 rounded-2xl relative">
@@ -351,6 +432,7 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
             )}
           </div>
         </div>
+        )}
       </div>
     </div>
   );

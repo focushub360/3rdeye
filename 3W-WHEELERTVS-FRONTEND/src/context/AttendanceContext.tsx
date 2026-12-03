@@ -48,8 +48,8 @@ interface AttendanceContextType {
   checkInTime: string | null;
   elapsedTime: string;
   refreshStatus: () => Promise<void>;
-  punchIn: (customLocation?: { lat?: number; lng?: number; accuracy?: number; otp?: string }) => Promise<{ success: boolean; message?: string }>;
-  punchOut: (customLocation?: { lat?: number; lng?: number; accuracy?: number }) => Promise<{ success: boolean; message?: string }>;
+  punchIn: (customLocation?: { lat?: number; lng?: number; accuracy?: number; otp?: string }) => Promise<{ success: boolean; message?: string; data?: AttendanceRecord }>;
+  punchOut: (customLocation?: { lat?: number; lng?: number; accuracy?: number }) => Promise<{ success: boolean; message?: string; data?: AttendanceRecord }>;
 }
 
 const AttendanceContext = createContext<AttendanceContextType>({
@@ -195,14 +195,15 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
         ? { lat: customLocation.lat, lng: customLocation.lng, accuracy: customLocation.accuracy || 10 }
         : await getBrowserLocation();
 
-      await apiClient.checkOut({
+      const response = await apiClient.checkOut({
         lat: coords.lat,
         lng: coords.lng,
         accuracy: coords.accuracy,
       });
+      const record: AttendanceRecord | undefined = response?.data || response;
 
       await refreshStatus();
-      return { success: true };
+      return { success: true, data: record };
     } catch (err: any) {
       console.error("Punch Out failed:", err);
       return { success: false, message: err?.message || "Check-out failed" };
