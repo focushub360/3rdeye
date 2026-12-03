@@ -3530,72 +3530,8 @@ export const getPerformanceTable = async (req, res) => {
       const rId1 = response._id ? response._id.toString() : '';
       const rId2 = response.id ? String(response.id) : '';
 
-      // 1. BIW Review outcomes (credited to the reviewer, e.g. Saify inspector, or submitter if not specified)
-      let biwTargetStats = stats;
-      const biwReviewerId = response.biwReview?.reviewedBy?.toString();
-      const biwReviewerNameRaw = (response.biwReview?.reviewedByName || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-
-      if (biwReviewerId && userStatsMap.has(biwReviewerId)) {
-        biwTargetStats = userStatsMap.get(biwReviewerId);
-      } else if (biwReviewerNameRaw) {
-        const rLower = biwReviewerNameRaw.toLowerCase();
-        for (const [k, s] of userStatsMap) {
-          if ((s.userName || '').toLowerCase() === rLower || (s.userEmail || '').toLowerCase() === rLower) {
-            biwTargetStats = s;
-            break;
-          }
-        }
-        if (biwTargetStats === stats && biwReviewerNameRaw.toLowerCase() !== (stats.userName || '').toLowerCase()) {
-          const matchedReviewerUser = users.find(u => {
-            const fullName = `${u.firstName || ''} ${u.lastName || ''}`.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-            return (fullName && fullName === rLower) || (u.email && u.email.toLowerCase() === rLower) || (u.username && u.username.toLowerCase() === rLower);
-          });
-          if (matchedReviewerUser) {
-            const muId = matchedReviewerUser._id.toString();
-            if (userStatsMap.has(muId)) {
-              biwTargetStats = userStatsMap.get(muId);
-            } else {
-              const tIdStr = matchedReviewerUser.tenantId?._id?.toString() || matchedReviewerUser.tenantId?.toString() || '';
-              const tName = (tIdStr && tenantNameMap.get(tIdStr)) || matchedReviewerUser.tenantId?.name || matchedReviewerUser.tenantId?.companyName || 'Unknown Plant';
-              const newReviewerEntry = {
-                userId: muId,
-                userName: `${matchedReviewerUser.firstName || ''} ${matchedReviewerUser.lastName || ''}`.trim(),
-                userEmail: matchedReviewerUser.email || '',
-                userRole: matchedReviewerUser.role || 'inspector',
-                tenantId: tIdStr,
-                tenantName: tName,
-                totalSubmitted: 0,
-                directOk: 0,
-                reworkQcCompleted: 0,
-                reworkQcPending: 0,
-                rejected: 0,
-                dispatchPending: 0,
-                dispatched: 0,
-                totalReviewed: 0,
-                reviewPending: 0,
-                accepted: 0,
-                rejectedReview: 0,
-                reworked: 0,
-                biwTotalReviewed: 0,
-                biwReviewPending: 0,
-                biwAccepted: 0,
-                biwRejected: 0,
-                biwReworked: 0,
-                tvsTotalReviewed: 0,
-                tvsReviewPending: 0,
-                tvsAccepted: 0,
-                tvsRejected: 0,
-                tvsReworked: 0,
-                performanceScore: 0,
-                responses: [],
-                formBreakdownMap: new Map()
-              };
-              userStatsMap.set(muId, newReviewerEntry);
-              biwTargetStats = newReviewerEntry;
-            }
-          }
-        }
-      }
+      // 1. BIW Review outcomes (credited to the submitter of the inspected chassis, same as TVS Review)
+      const biwTargetStats = stats;
 
       const biwStatus = response.biwReview?.status;
       if (biwStatus) {

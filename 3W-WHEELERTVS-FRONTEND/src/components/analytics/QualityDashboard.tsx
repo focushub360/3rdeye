@@ -671,6 +671,10 @@ export const QualityDashboard: React.FC = () => {
         pendingData: 0,
         biwAccepted: 0,
         biwDefects: 0,
+        tvsReviewed: 0,
+        pendingTvs: 0,
+        tvsAccepted: 0,
+        tvsDefects: 0,
         counts: {
           directOk: 0,
           reworkCompleted: 0,
@@ -683,6 +687,10 @@ export const QualityDashboard: React.FC = () => {
           pendingData: 0,
           biwAccepted: 0,
           biwDefects: 0,
+          tvsReviewed: 0,
+          pendingTvs: 0,
+          tvsAccepted: 0,
+          tvsDefects: 0,
           total: 0,
         },
       };
@@ -728,6 +736,8 @@ export const QualityDashboard: React.FC = () => {
         pendingDispatch: 0,
         biwReviewed: 0,
         pendingData: 0,
+        biwAccepted: 0,
+        biwDefects: 0,
         tvsReviewed: 0,
         pendingTvs: 0,
         tvsAccepted: 0,
@@ -742,6 +752,8 @@ export const QualityDashboard: React.FC = () => {
           pendingDispatch: 0,
           biwReviewed: 0,
           pendingData: 0,
+          biwAccepted: 0,
+          biwDefects: 0,
           tvsReviewed: 0,
           pendingTvs: 0,
           tvsAccepted: 0,
@@ -2687,7 +2699,7 @@ export const QualityDashboard: React.FC = () => {
                       Total TVS Review
                     </div>
                     <div className="text-[9px] text-gray-500 font-medium">
-                      ({summaryPieDetails.counts.tvsReviewed.toLocaleString()})
+                      ({(summaryPieDetails.counts.tvsReviewed || 0).toLocaleString()})
                     </div>
                   </div>
 
@@ -2708,7 +2720,7 @@ export const QualityDashboard: React.FC = () => {
                       Pending TVS Review
                     </div>
                     <div className="text-[9px] text-gray-500 font-medium">
-                      ({summaryPieDetails.counts.pendingTvs.toLocaleString()})
+                      ({(summaryPieDetails.counts.pendingTvs || 0).toLocaleString()})
                     </div>
                   </div>
 
@@ -2729,7 +2741,7 @@ export const QualityDashboard: React.FC = () => {
                       TVS Accepted
                     </div>
                     <div className="text-[9px] text-gray-500 font-medium">
-                      ({summaryPieDetails.counts.tvsAccepted.toLocaleString()})
+                      ({(summaryPieDetails.counts.tvsAccepted || 0).toLocaleString()})
                     </div>
                   </div>
 
@@ -2750,7 +2762,7 @@ export const QualityDashboard: React.FC = () => {
                       TVS Defects / Rework
                     </div>
                     <div className="text-[9px] text-gray-500 font-medium">
-                      ({summaryPieDetails.counts.tvsDefects.toLocaleString()})
+                      ({(summaryPieDetails.counts.tvsDefects || 0).toLocaleString()})
                     </div>
                   </div>
                 </div>
@@ -2993,7 +3005,7 @@ export const QualityDashboard: React.FC = () => {
                       BIW Accepted
                     </div>
                     <div className="text-[9px] text-gray-500 font-medium">
-                      ({summaryPieDetails.counts.biwAccepted.toLocaleString()})
+                      ({(summaryPieDetails.counts.biwAccepted || 0).toLocaleString()})
                     </div>
                   </div>
 
@@ -3014,7 +3026,7 @@ export const QualityDashboard: React.FC = () => {
                       BIW Defects / Rework
                     </div>
                     <div className="text-[9px] text-gray-500 font-medium">
-                      ({summaryPieDetails.counts.biwDefects.toLocaleString()})
+                      ({(summaryPieDetails.counts.biwDefects || 0).toLocaleString()})
                     </div>
                   </div>
                 </div>
