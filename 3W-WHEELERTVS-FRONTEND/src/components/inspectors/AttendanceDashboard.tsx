@@ -345,21 +345,14 @@ export default function AttendanceDashboard({
   };
 
   const handlePunchOut = async () => {
-    if (!location) {
-      setStatusMessage({
-        type: "error",
-        text: "Location required. Please enable GPS.",
-      });
-      requestLocation();
-      return;
-    }
+    const coords = location || { lat: 0, lng: 0, accuracy: 0 };
 
     setPunching(true);
     try {
       await apiClient.checkOut({
-        lat: location.lat,
-        lng: location.lng,
-        accuracy: location.accuracy,
+        lat: coords.lat,
+        lng: coords.lng,
+        accuracy: coords.accuracy,
       });
       setStatusMessage({ type: "success", text: "Check-out successful!" });
       fetchStatus();
@@ -548,7 +541,7 @@ export default function AttendanceDashboard({
                   </p>
                 </div>
                 <button
-                  disabled={punching || !location || !isWithinRadius}
+                  disabled={punching}
                   onClick={handlePunchOut}
                   className="w-full h-20 bg-red-600 hover:bg-red-700 disabled:bg-gray-200 text-white rounded-3xl font-black text-xl shadow-lg shadow-red-100 transition-all flex items-center justify-center gap-3 active:scale-95"
                 >

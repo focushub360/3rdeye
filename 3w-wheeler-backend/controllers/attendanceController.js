@@ -31,8 +31,9 @@ const getISTDate = () => {
 
 // Helper to convert HH:mm to minutes
 const toMins = (t) => {
-  if (!t) return null;
+  if (!t || typeof t !== 'string' || !t.includes(':')) return null;
   const [h, m] = t.split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
   return h * 60 + m;
 };
 
@@ -293,18 +294,28 @@ export const checkIn = async (req, res) => {
  */
 export const checkOut = async (req, res) => {
   try {
-    const { lat, lng, accuracy } = req.body;
+    const { lat = 0, lng = 0, accuracy = 0 } = req.body || {};
     const inspectorId = req.user._id;
-    const tenantId = req.user.tenantId;
     const now = getISTNow();
     const today = getISTToday();
 
-    const attendance = await Attendance.findOne({
+    let attendance = await Attendance.findOne({
       inspector: inspectorId,
       date: { $gte: today },
-      checkInTime: { $exists: true },
+      checkInTime: { $exists: true, $ne: null },
       checkOutTime: null
     }).populate('shift');
+
+    // Fallback for night-shift or unclosed previous-day check-ins
+    if (!attendance) {
+      attendance = await Attendance.findOne({
+        inspector: inspectorId,
+        checkInTime: { $exists: true, $ne: null },
+        checkOutTime: null
+      })
+        .sort({ date: -1, checkInTime: -1 })
+        .populate('shift');
+    }
 
     if (!attendance) {
       return res.status(400).json({ success: false, message: 'No active check-in found for today' });
@@ -319,8 +330,9 @@ export const checkOut = async (req, res) => {
     attendance.checkOutAccuracy = accuracy;
 
     // Calculate working hours and add to previously accumulated hours
-    const workingHoursMs = attendance.checkOutTime - attendance.checkInTime;
-    const currentSessionHours = parseFloat((workingHoursMs / (1000 * 60 * 60)).toFixed(2));
+    const workingHoursMs = Math.max(0, attendance.checkOutTime - attendance.checkInTime);
+    const rawSessionHours = workingHoursMs / (1000 * 60 * 60);
+    const currentSessionHours = Number.isFinite(rawSessionHours) ? parseFloat(rawSessionHours.toFixed(2)) : 0;
     attendance.workingHours = parseFloat(((attendance.workingHours || 0) + currentSessionHours).toFixed(2));
 
     const shiftEndStr = attendance.shiftEndTime || attendance.shift?.endTime;
@@ -410,10 +422,19 @@ export const getMyStatus = async (req, res) => {
     const today = getISTToday();
     const now = getISTNow();
 
-    const attendance = await Attendance.findOne({
+    let attendance = await Attendance.findOne({
       inspector: inspectorId,
       date: { $gte: today }
     });
+
+    // If no record for today, check for an unclosed previous-day / night-shift check-in
+    if (!attendance) {
+      attendance = await Attendance.findOne({
+        inspector: inspectorId,
+        checkInTime: { $exists: true, $ne: null },
+        checkOutTime: null
+      }).sort({ date: -1, checkInTime: -1 });
+    }
 
     // Auto Shift Detection for "Potential" shift if not checked in
     let shift = null;

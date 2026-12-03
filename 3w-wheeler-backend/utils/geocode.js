@@ -23,7 +23,8 @@ export const reverseGeocode = async (lat, lng) => {
       },
       headers: {
         'User-Agent': 'FocusFormsApp/1.0'
-      }
+      },
+      timeout: 3000
     });
 
     if (response.data && response.data.display_name) {
