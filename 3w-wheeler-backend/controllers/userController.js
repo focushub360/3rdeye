@@ -1,4 +1,5 @@
 import User from '../models/User.js';
+import Shift from '../models/Shift.js';
 import Review from '../models/Review.js';
 import LoginLog from '../models/LoginLog.js';
 import Form from '../models/Form.js';
@@ -116,6 +117,9 @@ export const createUser = async (req, res) => {
         message: 'Admins cannot create additional admin accounts'
       });
     }
+
+    // Free username/email if only held by a previously soft-deleted (inactive) user
+    await User.releaseInactiveConflicts({ username, email });
 
     // Check if username already exists globally
     const existingUsername = await User.findOne({ username });
@@ -397,6 +401,7 @@ export const deleteUser = async (req, res) => {
     }
 
     await User.findOneAndDelete({ _id: id, ...req.tenantFilter });
+    await Shift.updateMany({}, { $pull: { assignedInspectors: id } });
 
     res.json({
       success: true,

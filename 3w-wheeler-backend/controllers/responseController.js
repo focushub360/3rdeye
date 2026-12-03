@@ -3,7 +3,7 @@ import Response from '../models/Response.js';
 import Form from '../models/Form.js';
 import Tenant from '../models/Tenant.js';
 import { v4 as uuidv4 } from 'uuid';
-import { collectSubmissionMetadata } from '../services/locationService.js';
+import { collectSubmissionMetadata, getLocationFromIp } from '../services/locationService.js';
 import { emitResponseCreated, emitResponseUpdated, emitResponseDeleted, emitImageProgress, emitBatchImported } from '../socket/socketHandler.js';
 import { processResponseImages } from '../services/googleDriveService.js';
 import { isGoogleDriveUrl } from '../services/googleDriveService.js';
@@ -652,80 +652,36 @@ export const createResponse = async (req, res) => {
       submissionTimeSpent = Math.floor((actualCompletedAt - actualStartedAt) / 1000);
     }
 
-    // Try to find FormSession if we have sessionId
-    if (sessionId) {
+    // Read FormSession only if client didn't already supply startedAt; defer saving to background
+    const activeSessionId = sessionId || req.formSessionId;
+    if (!actualStartedAt && activeSessionId) {
       try {
         const FormSession = mongoose.model('FormSession');
-        formSession = await FormSession.findOne({ sessionId });
-
-        if (formSession) {
-          // Use session data for more accurate timing
-          if (formSession.startedAt) {
-            actualStartedAt = formSession.startedAt;
-            actualCompletedAt = new Date();
-            submissionTimeSpent = Math.floor((actualCompletedAt - formSession.startedAt) / 1000);
-          }
-
-          // Update session as completed (only for final submission, not partial)
-          if (!isSectionSubmit) {
-            formSession.completedAt = actualCompletedAt;
-            formSession.timeSpent = submissionTimeSpent;
-            formSession.status = 'completed';
-            formSession.answers = answers;
-            await formSession.save();
-            console.log(`[TIME TRACKING] Session ${sessionId} completed in ${submissionTimeSpent} seconds`);
-          } else {
-            // For partial submissions, just update last activity
-            formSession.lastActivityAt = actualCompletedAt;
-            await formSession.save();
-            console.log(`[TIME TRACKING] Partial submission for session ${sessionId}`);
-          }
+        formSession = await FormSession.findOne({ sessionId: activeSessionId })
+          .select('sessionId startedAt questionTimings sectionTimings')
+          .lean();
+        if (formSession?.startedAt) {
+          actualStartedAt = formSession.startedAt;
+          actualCompletedAt = new Date();
+          submissionTimeSpent = Math.floor((actualCompletedAt - formSession.startedAt) / 1000);
         }
       } catch (err) {
         console.error('Error finding FormSession:', err);
       }
-    } else if (req.formSessionId) {
-      // Fallback to sessionId stored in request by trackFormStart middleware
+    } else if (!actualStartedAt && !formSession && !isSectionSubmit) {
       try {
         const FormSession = mongoose.model('FormSession');
-        formSession = await FormSession.findOne({ sessionId: req.formSessionId });
-        if (formSession && !isSectionSubmit) {
-          actualStartedAt = formSession.startedAt;
-          actualCompletedAt = new Date();
-          submissionTimeSpent = Math.floor((actualCompletedAt - formSession.startedAt) / 1000);
-
-          formSession.completedAt = actualCompletedAt;
-          formSession.timeSpent = submissionTimeSpent;
-          formSession.status = 'completed';
-          formSession.answers = answers;
-          await formSession.save();
-        }
-      } catch (err) {
-        console.error('Error finding FormSession by formSessionId:', err);
-      }
-    }
-
-    // If no session exists and this is a final submission, try to find one by matching time window
-    if (!formSession && !isSectionSubmit) {
-      try {
-        const FormSession = mongoose.model('FormSession');
-        // Look for recent session (last 2 hours) from this user/IP
         const recentSession = await FormSession.findOne({
           formId: questionId,
           userId: req.user?._id || null,
           status: 'in-progress',
-          startedAt: { $gte: new Date(Date.now() - 2 * 60 * 60 * 1000) } // Last 2 hours
-        }).sort({ startedAt: -1 });
+          startedAt: { $gte: new Date(Date.now() - 2 * 60 * 60 * 1000) }
+        }).sort({ startedAt: -1 }).select('sessionId startedAt questionTimings sectionTimings').lean();
 
         if (recentSession) {
-          submissionTimeSpent = Math.floor((new Date() - recentSession.startedAt) / 1000);
-          recentSession.completedAt = new Date();
-          recentSession.timeSpent = submissionTimeSpent;
-          recentSession.status = 'completed';
-          recentSession.answers = answers;
-          await recentSession.save();
+          actualStartedAt = recentSession.startedAt;
+          submissionTimeSpent = Math.floor((Date.now() - new Date(recentSession.startedAt).getTime()) / 1000);
           formSession = recentSession;
-          console.log(`[TIME TRACKING] Found orphaned session, time spent: ${submissionTimeSpent} seconds`);
         }
       } catch (err) {
         console.error('Error finding recent session:', err);
@@ -825,6 +781,7 @@ export const createResponse = async (req, res) => {
     console.log(`[CREATE RESPONSE DEBUG] Step 4: Starting submission metadata collection`);
     const submissionMetadata = await collectSubmissionMetadata(req, {
       includeLocation: form.locationEnabled !== false,
+      deferGeoLookup: true,
     });
 
     if (bodyMetadata && bodyMetadata.source) {
@@ -1608,6 +1565,37 @@ export const createResponse = async (req, res) => {
           completedAt: actualCompletedAt,
           hasSession: !!formSession,
           sessionId: sessionId || formSession?.sessionId
+        }
+      }
+    });
+
+    // Non-blocking background updates: FormSession completion & IP geolocation backfill
+    setImmediate(async () => {
+      if (activeSessionId || formSession?.sessionId) {
+        try {
+          const FormSession = mongoose.model('FormSession');
+          const sid = activeSessionId || formSession.sessionId;
+          const updateFields = isSectionSubmit
+            ? { lastActivityAt: actualCompletedAt }
+            : { completedAt: actualCompletedAt, timeSpent: submissionTimeSpent, status: 'completed', answers };
+          await FormSession.updateOne({ sessionId: sid }, { $set: updateFields });
+        } catch (bgSessErr) {
+          console.error('[BACKGROUND SESSION UPDATE ERROR]', bgSessErr.message);
+        }
+      }
+
+      if (form.locationEnabled !== false && submissionMetadata?.ipAddress && submissionMetadata?.location?.country === 'Unknown') {
+        try {
+          const geo = await getLocationFromIp(submissionMetadata.ipAddress);
+          if (geo && createdResponses.length > 0) {
+            const ids = createdResponses.map(r => r.id);
+            await Response.updateMany(
+              { id: { $in: ids } },
+              { $set: { 'submissionMetadata.location': geo } }
+            );
+          }
+        } catch (bgGeoErr) {
+          console.error('[BACKGROUND GEO ERROR]', bgGeoErr.message);
         }
       }
     });

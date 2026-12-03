@@ -1117,6 +1117,28 @@ class ApiClient {
     return res;
   }
 
+  async getRecycleBinForms() {
+    return this.request(`/forms/recycle-bin`, {
+      method: "GET",
+    });
+  }
+
+  async restoreForm(id: string) {
+    const res = await this.request(`/forms/${id}/restore`, {
+      method: "POST",
+    });
+    this.invalidateFormsCache();
+    return res;
+  }
+
+  async permanentDeleteForm(id: string) {
+    const res = await this.request(`/forms/${id}/permanent`, {
+      method: "DELETE",
+    });
+    this.invalidateFormsCache();
+    return res;
+  }
+
   async updateFormVisibility(id: string, isVisible: boolean, isHidden?: boolean) {
     const res = await this.request(`/forms/${id}/visibility`, {
       method: "PATCH",

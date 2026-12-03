@@ -992,10 +992,13 @@ export default function PreviewForm({
         return;
       }
 
-      // Check for child forms
+      // Check for child forms (non-blocking 300ms cap so submission feedback stays instant)
       try {
-        const childFormsData = await apiClient.getChildForms(formId);
-        if (childFormsData.childForms && childFormsData.childForms.length > 0) {
+        const childFormsData: any = await Promise.race([
+          apiClient.getChildForms(formId),
+          new Promise((resolve) => setTimeout(() => resolve(null), 300)),
+        ]);
+        if (childFormsData?.childForms && childFormsData.childForms.length > 0) {
           const nextChildForm = childFormsData.childForms.find(
             (cf: any) => cf.isActive && cf.isVisible,
           );

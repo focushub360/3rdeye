@@ -1,14 +1,16 @@
 import Form from '../models/Form.js';
 import AutoSendHistory from '../models/AutoSendHistory.js';
 import mongoose from 'mongoose';
-import { processAutoSend } from '../services/autoSendService.js';
+import { processAutoSend, computeNextISTRun } from '../services/autoSendService.js';
 
 export const updateAutoSendConfig = async (req, res) => {
   try {
     const { id } = req.params;
     const { autoSendConfig } = req.body;
 
-    const form = await Form.findOne({ id: id });
+    const searchConds = [{ id: id }];
+    if (mongoose.Types.ObjectId.isValid(id)) searchConds.push({ _id: id });
+    const form = await Form.findOne({ $or: searchConds });
     if (!form) {
       return res.status(404).json({
         success: false,
@@ -16,28 +18,30 @@ export const updateAutoSendConfig = async (req, res) => {
       });
     }
 
-    // Check if we are starting/restarting
-    const isStarting = autoSendConfig.status === 'active' && form.autoSendConfig?.status !== 'active';
+    const scheduleTime = autoSendConfig.scheduleTime || form.autoSendConfig?.scheduleTime || '09:00';
+    const frequency = autoSendConfig.frequency || form.autoSendConfig?.frequency || 'daily';
+    const sendImmediately = autoSendConfig.sendImmediately === true;
 
     form.autoSendConfig = {
       ...form.autoSendConfig,
       ...autoSendConfig,
-      // Calculate next scheduled time if enabled
-      nextScheduledTime: autoSendConfig.enabled ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null
+      scheduleTime,
+      frequency,
+      nextScheduledTime: autoSendConfig.enabled ? computeNextISTRun(scheduleTime, new Date(), frequency) : null
     };
 
     await form.save();
 
-    // If starting, trigger immediate send
-    if (isStarting) {
-      console.log(`[AUTOSEND] Starting service for form ${id}, triggering immediate send`);
-      // Run in background so response is not delayed
+    if (sendImmediately && autoSendConfig.enabled) {
+      console.log(`[AUTOSEND] Immediate send requested for form ${id}`);
       processAutoSend(form).catch(err => console.error('[AUTOSEND] Immediate send failed:', err));
     }
 
     res.status(200).json({
       success: true,
-      message: isStarting ? 'AutoSend started and initial report triggered' : 'AutoSend configuration updated successfully',
+      message: autoSendConfig.enabled
+        ? `Auto-Mail scheduled daily at ${scheduleTime} IST`
+        : 'Auto-Mail schedule paused',
       data: form.autoSendConfig
     });
   } catch (error) {
@@ -52,7 +56,9 @@ export const updateAutoSendConfig = async (req, res) => {
 export const getAutoSendConfig = async (req, res) => {
   try {
     const { id } = req.params;
-    const form = await Form.findOne({ id: id });
+    const searchConds = [{ id: id }];
+    if (mongoose.Types.ObjectId.isValid(id)) searchConds.push({ _id: id });
+    const form = await Form.findOne({ $or: searchConds });
     if (!form) {
       return res.status(404).json({
         success: false,

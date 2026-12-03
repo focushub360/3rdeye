@@ -1,4 +1,13 @@
 import * as XLSX from 'xlsx-js-style';
+import * as ExcelJSNS from 'exceljs';
+import type * as ExcelJSTypes from 'exceljs';
+
+const ExcelJS: typeof ExcelJSTypes =
+  (ExcelJSNS as any)?.Workbook
+    ? (ExcelJSNS as any)
+    : (ExcelJSNS as any)?.default?.Workbook
+      ? (ExcelJSNS as any).default
+      : (window as any).ExcelJS;
 
 export interface DailyReportInput {
   summary: any;
@@ -345,7 +354,7 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
     }
 
     // Build real per-form defect details table (no global cross-form fallback)
-    const defectMap = new Map<string, { desc: string; shift: string; count: number; photo: string }>();
+    const defectMap = new Map<string, { desc: string; shift: string; count: number; photo: string; photoUrl?: string | null }>();
     if (trackerMatch?.defectsByShift && Array.isArray(trackerMatch.defectsByShift)) {
       for (const item of trackerMatch.defectsByShift) {
         if (!item?.desc || !item?.count) continue;
@@ -354,7 +363,8 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
           desc: item.desc,
           shift: item.shift || 'A',
           count: item.count,
-          photo: '-'
+          photo: 'No photo uploaded',
+          photoUrl: item.photoUrl || null
         });
       }
     } else {
@@ -368,7 +378,7 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
           if (existing) {
             existing.count += 1;
           } else {
-            defectMap.set(key, { desc: d, shift: shiftLetter, count: 1, photo: '-' });
+            defectMap.set(key, { desc: d, shift: shiftLetter, count: 1, photo: 'No photo uploaded' });
           }
         }
       }
@@ -450,6 +460,10 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
     styles.push({ r: defHdrRow, cStart: 0, cEnd: 5, style: STYLE_PEACH_HEADER });
 
     const defectEntries = Array.from(defectMap.values());
+    const photoPlacements: Array<{ sheetName: string; row1Based: number; photoUrl: string }> =
+      (wb as any).__photoPlacements || [];
+    (wb as any).__photoPlacements = photoPlacements;
+
     if (defectEntries.length === 0) {
       const rIdx = rows.length;
       rows.push([1, 'No defects recorded', '-', 0, '-', '-']);
@@ -462,9 +476,12 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
           d.desc,
           d.shift,
           d.count,
-          d.photo,
+          d.photoUrl ? '' : d.photo,
           d.count > 1 ? 'Repeated' : 'New'
         ]);
+        if (d.photoUrl) {
+          photoPlacements.push({ sheetName, row1Based: rIdx + 1, photoUrl: d.photoUrl });
+        }
         styles.push({ r: rIdx, cStart: 0, cEnd: 5, style: STYLE_CELL_CENTER });
       });
     }
@@ -481,4 +498,143 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
   }
 
   return wb;
+}
+
+const uint8ToBase64 = (bytes: Uint8Array): string => {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+};
+
+async function fetchImageAsBase64(url: string): Promise<{ base64: string; extension: 'png' | 'jpeg' } | null> {
+  try {
+    if (!url) return null;
+    if (url.startsWith('data:image/')) {
+      const ext = url.startsWith('data:image/png') ? 'png' : 'jpeg';
+      const b64 = url.split(',')[1];
+      return b64 ? { base64: b64, extension: ext } : null;
+    }
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const contentType = resp.headers.get('content-type') || '';
+    const ext: 'png' | 'jpeg' = contentType.includes('png') || url.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    return { base64: uint8ToBase64(buf), extension: ext };
+  } catch {
+    return null;
+  }
+}
+
+export async function buildDailyReportBase64WithPhotos(input: DailyReportInput): Promise<{ base64: string; wb: any }> {
+  const xlsxWb = buildDailyReportWorkbook(input);
+  const placements: Array<{ sheetName: string; row1Based: number; photoUrl: string }> =
+    (xlsxWb as any).__photoPlacements || [];
+
+  if (!ExcelJS) {
+    return {
+      base64: XLSX.write(xlsxWb, { bookType: 'xlsx', type: 'base64' }),
+      wb: xlsxWb
+    };
+  }
+
+  const wb = new ExcelJS.Workbook();
+  const toArgb = (rgb?: string) => (rgb ? `FF${rgb.replace(/^#/, '').toUpperCase()}` : undefined);
+
+  for (const sName of xlsxWb.SheetNames) {
+    const src = xlsxWb.Sheets[sName];
+    const ws = wb.addWorksheet(sName);
+    const ref = src['!ref'];
+    if (!ref) continue;
+    const range = XLSX.utils.decode_range(ref);
+
+    if (Array.isArray(src['!cols'])) {
+      ws.columns = src['!cols'].map((c: any) => ({ width: c?.wch || 14 }));
+    }
+
+    for (let r = range.s.r; r <= range.e.r; r++) {
+      const targetRow = ws.getRow(r + 1);
+      for (let c = range.s.c; c <= range.e.c; c++) {
+        const cellRef = XLSX.utils.encode_cell({ r, c });
+        const srcCell = src[cellRef];
+        if (!srcCell) continue;
+        const dst = targetRow.getCell(c + 1);
+        dst.value = srcCell.v ?? '';
+        const s = srcCell.s;
+        if (s) {
+          if (s.font) {
+            dst.font = {
+              name: s.font.name || 'Arial',
+              size: s.font.sz || 10,
+              bold: !!s.font.bold,
+              color: s.font.color?.rgb ? { argb: toArgb(s.font.color.rgb) } : undefined
+            };
+          }
+          if (s.fill?.fgColor?.rgb) {
+            dst.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: { argb: toArgb(s.fill.fgColor.rgb) }
+            };
+          }
+          if (s.alignment) {
+            dst.alignment = {
+              horizontal: s.alignment.horizontal || 'center',
+              vertical: s.alignment.vertical || 'center',
+              wrapText: !!s.alignment.wrapText
+            };
+          }
+          if (s.border) {
+            dst.border = {
+              top: { style: 'thin', color: { argb: 'FF000000' } },
+              bottom: { style: 'thin', color: { argb: 'FF000000' } },
+              left: { style: 'thin', color: { argb: 'FF000000' } },
+              right: { style: 'thin', color: { argb: 'FF000000' } }
+            };
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(src['!merges'])) {
+      for (const m of src['!merges']) {
+        ws.mergeCells(m.s.r + 1, m.s.c + 1, m.e.r + 1, m.e.c + 1);
+      }
+    }
+  }
+
+  // Embed defect photos in parallel
+  const fetched = await Promise.all(
+    placements.map(async (p) => ({
+      ...p,
+      img: await fetchImageAsBase64(p.photoUrl)
+    }))
+  );
+
+  for (const item of fetched) {
+    const ws = wb.getWorksheet(item.sheetName);
+    if (!ws) continue;
+    if (!item.img) {
+      if (item.photoUrl) {
+        const cell = ws.getRow(item.row1Based).getCell(5);
+        cell.value = { text: item.photoUrl, hyperlink: item.photoUrl };
+        cell.font = { name: 'Arial', size: 9, color: { argb: 'FF2563EB' }, underline: true };
+      }
+      continue;
+    }
+    ws.getRow(item.row1Based).height = 85;
+    const imgId = wb.addImage({ base64: item.img.base64, extension: item.img.extension });
+    ws.addImage(imgId, {
+      tl: { col: 4.08, row: item.row1Based - 0.92 },
+      ext: { width: 135, height: 80 }
+    });
+  }
+
+  const buffer = await wb.xlsx.writeBuffer();
+  return {
+    base64: uint8ToBase64(new Uint8Array(buffer)),
+    wb: xlsxWb
+  };
 }

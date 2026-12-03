@@ -6863,6 +6863,43 @@ export const getDefectTracker = async (req, res) => {
       const shiftLetter = (istHour >= 6 && istHour < 14) ? 'A' : (istHour >= 14 && istHour < 22) ? 'B' : 'C';
 
       const aObj = r.answers instanceof Map ? Object.fromEntries(r.answers) : (r.answers || {});
+      // Extract a fallback photo URL/base64 from the response answers in case the defect answer itself doesn't carry one
+      const extractPhotoFromVal = (v) => {
+        if (!v) return null;
+        if (typeof v === 'string') {
+          if (
+            v.startsWith('data:image/') ||
+            /^https?:\/\/.+/i.test(v) ||
+            v.includes('/uploads/')
+          ) {
+            return v;
+          }
+          return null;
+        }
+        if (Array.isArray(v)) {
+          for (const item of v) {
+            const p = extractPhotoFromVal(item);
+            if (p) return p;
+          }
+          return null;
+        }
+        if (typeof v === 'object') {
+          return extractPhotoFromVal(v.photoUrl) || extractPhotoFromVal(v.imageUrl) ||
+            extractPhotoFromVal(v.s3Url) || extractPhotoFromVal(v.fileUrl) ||
+            extractPhotoFromVal(v.photo) || extractPhotoFromVal(v.photos) ||
+            extractPhotoFromVal(v.image) || extractPhotoFromVal(v.images) ||
+            extractPhotoFromVal(v.evidenceUrl) || extractPhotoFromVal(v.url) ||
+            extractPhotoFromVal(v.src) || extractPhotoFromVal(v.attachments) ||
+            extractPhotoFromVal(v.files) || extractPhotoFromVal(v.data);
+        }
+        return null;
+      };
+      let responseFallbackPhoto = null;
+      for (const [, v] of Object.entries(aObj)) {
+        const p = extractPhotoFromVal(v);
+        if (p) { responseFallbackPhoto = p; break; }
+      }
+
       for (const [key, val] of Object.entries(aObj)) {
         if (!val || key === 'chassis_number' || key === 'chassis') continue;
         let isDef = false;
@@ -6875,18 +6912,25 @@ export const getDefectTracker = async (req, res) => {
 
         const defectName = fEntry.qTitleMap[key] || key;
         if (!fEntry.defectMatrix.has(defectName)) {
-          fEntry.defectMatrix.set(defectName, { name: defectName, byDay: {}, total: 0 });
+          fEntry.defectMatrix.set(defectName, { name: defectName, byDay: {}, total: 0, photoUrl: null });
         }
         const row = fEntry.defectMatrix.get(defectName);
         row.byDay[day] = (row.byDay[day] || 0) + 1;
         row.total += 1;
+        if (!row.photoUrl) {
+          row.photoUrl = extractPhotoFromVal(val) || responseFallbackPhoto || null;
+        }
         fEntry.dailyTotals[day] = (fEntry.dailyTotals[day] || 0) + 1;
 
         const shKey = `${defectName}||${shiftLetter}`;
         if (!fEntry.defectsByShiftMap.has(shKey)) {
-          fEntry.defectsByShiftMap.set(shKey, { desc: defectName, shift: shiftLetter, count: 0 });
+          fEntry.defectsByShiftMap.set(shKey, { desc: defectName, shift: shiftLetter, count: 0, photoUrl: null });
         }
-        fEntry.defectsByShiftMap.get(shKey).count += 1;
+        const shEntry = fEntry.defectsByShiftMap.get(shKey);
+        shEntry.count += 1;
+        if (!shEntry.photoUrl) {
+          shEntry.photoUrl = extractPhotoFromVal(val) || responseFallbackPhoto || null;
+        }
       }
     }
 
@@ -6897,7 +6941,7 @@ export const getDefectTracker = async (req, res) => {
       const topDefects = defects
         .filter(d => d.total > 0)
         .slice(0, 10)
-        .map(d => ({ name: d.name, qty: d.total }));
+        .map(d => ({ name: d.name, qty: d.total, photoUrl: d.photoUrl || null }));
       const defectsByShift = Array.from(fEntry.defectsByShiftMap.values())
         .sort((a, b) => b.count - a.count);
       return {
@@ -6939,6 +6983,9 @@ export const getDefectTracker = async (req, res) => {
           isRejected: {
             $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'rejected']
           },
+          isReworkCompleted: {
+            $regexMatch: { input: { $toLower: { $ifNull: ['$status', ''] } }, regex: 'rework accept|rework complete' }
+          },
           isRework: {
             $or: [
               { $eq: ['$hasDefectInAnswers', true] },
@@ -6953,6 +7000,16 @@ export const getDefectTracker = async (req, res) => {
           total: { $sum: 1 },
           dispatched: { $sum: { $cond: ['$isDispatched', 1, 0] } },
           rejected: { $sum: { $cond: ['$isRejected', 1, 0] } },
+          reworkCompleted: { $sum: { $cond: ['$isReworkCompleted', 1, 0] } },
+          reworkPending: {
+            $sum: {
+              $cond: [
+                { $and: ['$isRework', { $not: '$isRejected' }, { $not: '$isReworkCompleted' }] },
+                1,
+                0
+              ]
+            }
+          },
           directOk: { $sum: { $cond: ['$isRework', 0, 1] } }
         }
       },
@@ -6969,7 +7026,75 @@ export const getDefectTracker = async (req, res) => {
         total: row.total,
         dispatched: row.dispatched,
         rejected: row.rejected,
+        reworkCompleted: row.reworkCompleted || 0,
+        reworkPending: row.reworkPending || 0,
         directOk: row.directOk
+      });
+    }
+
+    // Aggregate Daily Performance Tracker (Date x QC Inspector) per form
+    const dailyInspDocs = await Response.aggregate([
+      { $match: effMatch },
+      {
+        $project: {
+          fKey: { $ifNull: ['$questionId', '$formId'] },
+          dateStr: {
+            $dateToString: {
+              format: '%d-%m-%Y',
+              date: { $add: ['$createdAt', 330 * 60 * 1000] }
+            }
+          },
+          inspector: { $ifNull: ['$submittedBy', 'Unknown'] },
+          isDispatched: { $eq: ['$isDispatched', true] },
+          isRejected: {
+            $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'rejected']
+          },
+          isReworkCompleted: {
+            $regexMatch: { input: { $toLower: { $ifNull: ['$status', ''] } }, regex: 'rework accept|rework complete' }
+          },
+          isRework: {
+            $or: [
+              { $eq: ['$hasDefectInAnswers', true] },
+              { $regexMatch: { input: { $toLower: { $ifNull: ['$status', ''] } }, regex: 'rework|reject' } }
+            ]
+          }
+        }
+      },
+      {
+        $group: {
+          _id: { fKey: '$fKey', dateStr: '$dateStr', inspector: '$inspector' },
+          total: { $sum: 1 },
+          directOk: { $sum: { $cond: ['$isRework', 0, 1] } },
+          reworkCompleted: { $sum: { $cond: ['$isReworkCompleted', 1, 0] } },
+          reworkPending: {
+            $sum: {
+              $cond: [
+                { $and: ['$isRework', { $not: '$isRejected' }, { $not: '$isReworkCompleted' }] },
+                1,
+                0
+              ]
+            }
+          },
+          rejected: { $sum: { $cond: ['$isRejected', 1, 0] } },
+          dispatched: { $sum: { $cond: ['$isDispatched', 1, 0] } }
+        }
+      }
+    ]);
+
+    const dailyInspByFormId = new Map();
+    for (const row of dailyInspDocs) {
+      const fEntry = formMap.get(String(row._id.fKey));
+      if (!fEntry) continue;
+      if (!dailyInspByFormId.has(fEntry.id)) dailyInspByFormId.set(fEntry.id, []);
+      dailyInspByFormId.get(fEntry.id).push({
+        date: row._id.dateStr,
+        inspector: row._id.inspector || 'Unknown',
+        total: row.total,
+        directOk: row.directOk,
+        reworkCompleted: row.reworkCompleted || 0,
+        reworkPending: row.reworkPending || 0,
+        rejected: row.rejected || 0,
+        dispatched: row.dispatched || 0
       });
     }
 
@@ -7045,6 +7170,14 @@ export const getDefectTracker = async (req, res) => {
         return new Date(ya, ma - 1, da).getTime() - new Date(yb, mb - 1, db).getTime();
       });
       uf.dailyEfficiency = list;
+      const dailyInspList = dailyInspByFormId.get(uf.id) || [];
+      dailyInspList.sort((a, b) => {
+        const [da, ma, ya] = a.date.split('-').map(Number);
+        const [db, mb, yb] = b.date.split('-').map(Number);
+        const diff = new Date(yb, mb - 1, db).getTime() - new Date(ya, ma - 1, da).getTime();
+        return diff !== 0 ? diff : a.inspector.localeCompare(b.inspector);
+      });
+      uf.dailyInspectorPerformance = dailyInspList;
       uf.shiftStats = shiftByFormId.get(uf.id) || {
         A: { inspected: 0, rework: 0, rejected: 0 },
         B: { inspected: 0, rework: 0, rejected: 0 },

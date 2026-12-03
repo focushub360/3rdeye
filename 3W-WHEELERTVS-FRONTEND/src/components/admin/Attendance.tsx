@@ -1116,6 +1116,7 @@ export default function Attendance() {
 
     filteredUsers.forEach((user: any) => {
       visibleDates.forEach((d: any) => {
+        if (d.isFuture) return;
         const record = user.attendance?.[d.dateString];
         if (record) {
           totalHoursDecimal += record.workingHours || 0;
@@ -1131,6 +1132,8 @@ export default function Attendance() {
               totalAbsent += 1;
             }
           }
+        } else {
+          totalAbsent += 1;
         }
       });
     });
@@ -1440,6 +1443,7 @@ export default function Attendance() {
       let totalOtHoursDecimal = 0;
 
       visibleDates.forEach((d) => {
+        if (d.isFuture) return;
         const record = user.attendance?.[d.dateString];
         if (record) {
           totalHoursDecimal += record.workingHours || 0;
@@ -1450,6 +1454,8 @@ export default function Attendance() {
           } else if (record.presentStatus !== "weekly-off" && record.presentStatus !== "weekly_off") {
             aCount += 1;
           }
+        } else {
+          aCount += 1;
         }
       });
 
@@ -2788,6 +2794,7 @@ export default function Attendance() {
                             let totalOtHoursDecimal = 0;
 
                             visibleDates.forEach((d) => {
+                              if (d.isFuture) return;
                               const record = user.attendance?.[d.dateString];
                               if (record) {
                                 totalHoursDecimal += record.workingHours || 0;
@@ -2803,6 +2810,8 @@ export default function Attendance() {
                                     aCount += 1;
                                   }
                                 }
+                              } else {
+                                aCount += 1;
                               }
                             });
 
@@ -2896,6 +2905,7 @@ export default function Attendance() {
                         let totalOtHoursDecimal = 0;
 
                         visibleDates.forEach((d) => {
+                          if (d.isFuture) return;
                           const record = user.attendance?.[d.dateString];
                           if (record) {
                             totalHoursDecimal += record.workingHours || 0;
@@ -2911,6 +2921,8 @@ export default function Attendance() {
                                 aCount += 1;
                               }
                             }
+                          } else {
+                            aCount += 1;
                           }
                         });
 

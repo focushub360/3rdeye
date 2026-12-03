@@ -6,6 +6,9 @@ import {
   getFormById,
   updateForm,
   deleteForm,
+  getDeletedForms,
+  restoreForm,
+  permanentDeleteForm,
   updateFormVisibility,
   getFormLocationEnabled,
   updateFormLocationEnabled,
@@ -110,6 +113,9 @@ router.use(addTenantFilter);
 router.post('/', createForm);
 router.post('/import/csv', upload.single('file'), importFormFromCSV);
 router.get('/', cacheMiddleware(10), getAllForms);
+router.get('/recycle-bin', getDeletedForms);
+router.post('/:id/restore', restoreForm);
+router.delete('/:id/permanent', permanentDeleteForm);
 router.get('/public', cacheMiddleware(120), getPublicForms);  // Moved here for tenant isolation
 // router.get('/:id', getFormById); // Moved above
 router.put('/:id', updateForm);

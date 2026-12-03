@@ -43,6 +43,7 @@ import {
   AlertCircle,
   SlidersHorizontal,
   Pin,
+  RotateCcw,
   RefreshCw,
   Unlink,
 } from "lucide-react";
@@ -359,6 +360,27 @@ export default function FormsAnalytics() {
     isOwner: true,
     ownerOrgName: "",
   });
+
+  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
+  const [recycleBinForms, setRecycleBinForms] = useState<any[]>([]);
+  const [recycleBinLoading, setRecycleBinLoading] = useState(false);
+  const [recycleBinActionId, setRecycleBinActionId] = useState<string | null>(null);
+
+  const fetchRecycleBin = useCallback(async () => {
+    try {
+      setRecycleBinLoading(true);
+      const res: any = await apiClient.getRecycleBinForms();
+      setRecycleBinForms(Array.isArray(res?.data) ? res.data : []);
+    } catch (err) {
+      console.error("Failed to fetch recycle bin:", err);
+    } finally {
+      setRecycleBinLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchRecycleBin();
+  }, [fetchRecycleBin]);
 
   // Add Follow-up Form Modal state
   const [addFollowUpModalOpen, setAddFollowUpModalOpen] = useState(false);
@@ -1334,7 +1356,7 @@ export default function FormsAnalytics() {
       const res = await deleteMutation.mutate(formId);
       if (res) {
         apiClient.invalidateFormsCache();
-        await refetchForms({ forceNetwork: true });
+        await Promise.all([refetchForms({ forceNetwork: true }), fetchRecycleBin()]);
         setDeleteModalState({ isOpen: false, formId: "", formTitle: "", inputName: "", isOwner: true, ownerOrgName: "" });
       }
     } catch (err: any) {
@@ -2716,6 +2738,23 @@ export default function FormsAnalytics() {
                   Summary Box
                 </button>
 
+                {/* Recycle Bin Button (Last 30 Days) */}
+                {(userRole === 'admin' || userRole === 'subadmin' || userRole === 'superadmin') && (
+                  <button
+                    onClick={() => { setRecycleBinOpen(true); fetchRecycleBin(); }}
+                    className="btn-secondary flex items-center justify-center px-3.5 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-sm font-semibold rounded-lg transition-all whitespace-nowrap"
+                    title="Restore deleted forms from the last 30 days"
+                  >
+                    <Trash2 className="w-4 h-4 mr-1.5 text-amber-600 dark:text-amber-400" />
+                    Recycle Bin
+                    {recycleBinForms.length > 0 && (
+                      <span className="ml-1.5 px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-amber-600 text-white">
+                        {recycleBinForms.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+
                 {/* Download Template - admins always see this, others need permission */}
                 {(userRole === 'admin' || userRole === 'superadmin' || canDownloadTemplate) && (
                   <div
@@ -3528,11 +3567,11 @@ export default function FormsAnalytics() {
                 </div>
                 <div>
                   <h3 id="delete-form-title" className="text-base font-bold text-gray-900 dark:text-white">
-                    {deleteModalState.isOwner ? "Delete Form Permanently" : "Remove Form from Organization"}
+                    {deleteModalState.isOwner ? "Move Form to Recycle Bin" : "Remove Form from Organization"}
                   </h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
                     {deleteModalState.isOwner
-                      ? "This action is destructive and cannot be undone"
+                      ? "Can be restored from Recycle Bin within 30 days"
                       : "This form will no longer appear in your organization's dashboard"}
                   </p>
                 </div>
@@ -3557,7 +3596,7 @@ export default function FormsAnalytics() {
               >
                 {deleteModalState.isOwner ? (
                   <>
-                    You are about to permanently delete <strong>{deleteModalState.formTitle}</strong>. All associated sections, questions, and inspection records will be permanently removed.
+                    You are about to delete <strong>{deleteModalState.formTitle}</strong>. It will be moved to the <strong>Recycle Bin</strong> (with all responses preserved) and can be restored anytime within <strong>30 days</strong>.
                   </>
                 ) : (
                   <>
@@ -3643,6 +3682,108 @@ export default function FormsAnalytics() {
                   </>
                 )}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Recycle Bin Modal (Last 30 Days) */}
+      {recycleBinOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="p-5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-gray-900 dark:text-white">Recycle Bin (Last 30 Days)</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Deleted forms and their responses are kept for 30 days before permanent removal.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecycleBinOpen(false)}
+                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1 space-y-3">
+              {recycleBinLoading ? (
+                <div className="py-12 text-center text-sm text-gray-500">Loading Recycle Bin...</div>
+              ) : recycleBinForms.length === 0 ? (
+                <div className="py-12 text-center text-sm text-gray-500">
+                  Recycle Bin is empty. No forms deleted in the last 30 days.
+                </div>
+              ) : (
+                recycleBinForms.map((item: any) => {
+                  const fid = item.id || item._id;
+                  const isBusy = recycleBinActionId === fid;
+                  return (
+                    <div
+                      key={fid}
+                      className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate">{item.title}</h4>
+                          <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300">
+                            {item.daysRemaining}d left
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                          {item.responseCount ?? 0} responses • Deleted {item.deletedAt ? new Date(item.deletedAt).toLocaleDateString('en-GB') : '-'}
+                          {item.deletedByName ? ` by ${item.deletedByName}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            try {
+                              setRecycleBinActionId(fid);
+                              await apiClient.restoreForm(fid);
+                              await Promise.all([fetchRecycleBin(), refetchForms({ forceNetwork: true })]);
+                            } catch (e: any) {
+                              showError(e?.message || "Failed to restore form", "Restore Failed");
+                            } finally {
+                              setRecycleBinActionId(null);
+                            }
+                          }}
+                          className="px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Restore
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            if (!window.confirm(`Permanently delete "${item.title}" and all its responses? This cannot be undone.`)) return;
+                            try {
+                              setRecycleBinActionId(fid);
+                              await apiClient.permanentDeleteForm(fid);
+                              await fetchRecycleBin();
+                            } catch (e: any) {
+                              showError(e?.message || "Failed to permanently delete form", "Delete Failed");
+                            } finally {
+                              setRecycleBinActionId(null);
+                            }
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-50"
+                        >
+                          Delete Forever
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

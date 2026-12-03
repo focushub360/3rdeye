@@ -19,7 +19,8 @@ import {
   ChevronUp,
   FileText,
   Layers,
-  Eye
+  Eye,
+  Clock
 } from 'lucide-react';
 import * as XLSX from 'xlsx-js-style';
 import { apiClient } from '../../api/client';
@@ -42,6 +43,7 @@ interface ShareAnalyticsModalProps {
   formSchema?: any;
   customExcelGenerator?: () => Promise<{ base64: string; fileName: string; wb?: any }> | { base64: string; fileName: string; wb?: any };
   reportTemplates?: ReportTemplateOption[];
+  formIds?: string[];
 }
 
 export interface InviteItem {
@@ -289,7 +291,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   responses = [],
   formSchema,
   customExcelGenerator,
-  reportTemplates
+  reportTemplates,
+  formIds
 }) => {
   // State declarations
   // Dedicated recipient state: 1 Main (To) and 1 CC Sender ready for instant input
@@ -316,6 +319,143 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>(() => (reportTemplates || []).map(t => t.id));
   const [unifiedPreview, setUnifiedPreview] = useState<Record<string, { wb?: any; pptSlides?: PptSlidePreview[]; fileName: string; base64: string }> | null>(null);
   const [activeUnifiedTab, setActiveUnifiedTab] = useState<string>(reportTemplates?.[0]?.id || '');
+
+  // Time-wise automated daily mail schedule (IST)
+  const [autoMailEnabled, setAutoMailEnabled] = useState(false);
+  const [autoMailTime, setAutoMailTime] = useState('09:00');
+  const [autoMailFrequency, setAutoMailFrequency] = useState<'daily' | 'hourly' | 'weekly' | 'monthly'>('daily');
+  const [autoMailWindow, setAutoMailWindow] = useState<'yesterday' | 'today' | 'last7' | 'last30'>('yesterday');
+  const [autoMailSaving, setAutoMailSaving] = useState(false);
+  const [autoMailNextRun, setAutoMailNextRun] = useState<string | null>(null);
+  const [autoMailLastSent, setAutoMailLastSent] = useState<string | null>(null);
+  const [autoMailHasSaved, setAutoMailHasSaved] = useState(false);
+  const [showScheduleInfo, setShowScheduleInfo] = useState(false);
+  const [autoMailSavedRecipients, setAutoMailSavedRecipients] = useState<Array<{ type: string; value: string }>>([]);
+
+  // Merge multiple Excel templates into 1 workbook (via drag-and-drop or toggle)
+  const [mergeExcelsIntoOne, setMergeExcelsIntoOne] = useState(false);
+  const [draggedTplId, setDraggedTplId] = useState<string | null>(null);
+  const [dragOverTplId, setDragOverTplId] = useState<string | null>(null);
+
+  // Frequent / recent email suggestions persisted in localStorage
+  const SUGGESTIONS_KEY = '3rdeye_mail_suggestions_v1';
+  const [mailSuggestions, setMailSuggestions] = useState<{
+    to: Array<{ email: string; count: number }>;
+    cc: Array<{ email: string; count: number }>;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem('3rdeye_mail_suggestions_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          to: Array.isArray(parsed?.to) ? parsed.to : [],
+          cc: Array.isArray(parsed?.cc) ? parsed.cc : []
+        };
+      }
+    } catch {}
+    return { to: [], cc: [] };
+  });
+
+  const recordFrequentEmails = (items: InviteItem[]) => {
+    try {
+      setMailSuggestions((prev) => {
+        const nextTo = new Map(prev.to.map(x => [x.email.toLowerCase(), { ...x }]));
+        const nextCc = new Map(prev.cc.map(x => [x.email.toLowerCase(), { ...x }]));
+        items.forEach((it) => {
+          const em = (it.email || '').trim().toLowerCase();
+          if (!em || !em.includes('@')) return;
+          const map = it.type === 'email_cc' ? nextCc : nextTo;
+          const cur = map.get(em);
+          map.set(em, { email: em, count: (cur?.count || 0) + 1 });
+        });
+        const updated = {
+          to: Array.from(nextTo.values()).sort((a, b) => b.count - a.count).slice(0, 8),
+          cc: Array.from(nextCc.values()).sort((a, b) => b.count - a.count).slice(0, 8)
+        };
+        localStorage.setItem(SUGGESTIONS_KEY, JSON.stringify(updated));
+        return updated;
+      });
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!isOpen || !formId) return;
+    apiClient.getAutoSendConfig(formId).then((res: any) => {
+      const cfg = res?.data || res;
+      if (cfg) {
+        setAutoMailEnabled(Boolean(cfg.enabled && cfg.status === 'active'));
+        if (cfg.scheduleTime) setAutoMailTime(cfg.scheduleTime);
+        if (cfg.frequency) setAutoMailFrequency(cfg.frequency);
+        if (cfg.dateWindow) setAutoMailWindow(cfg.dateWindow);
+        setAutoMailNextRun(cfg.nextScheduledTime || null);
+        setAutoMailLastSent(cfg.lastSent || null);
+        setAutoMailSavedRecipients(Array.isArray(cfg.recipients) ? cfg.recipients : []);
+        setAutoMailHasSaved(Boolean(cfg.enabled || cfg.nextScheduledTime || (Array.isArray(cfg.recipients) && cfg.recipients.length > 0)));
+        if (cfg.customMessage && !customMessage) {
+          setCustomMessage(cfg.customMessage);
+        }
+        if (Array.isArray(cfg.recipients) && cfg.recipients.length > 0) {
+          const savedTo = cfg.recipients
+            .filter((r: any) => r.type === 'email' && r.value)
+            .map((r: any) => ({ type: 'email' as const, email: String(r.value) }));
+          const savedCc = cfg.recipients
+            .filter((r: any) => r.type === 'email_cc' && r.value)
+            .map((r: any) => ({ type: 'email_cc' as const, email: String(r.value) }));
+          if (savedTo.length > 0 || savedCc.length > 0) {
+            setInvites([
+              ...(savedTo.length > 0 ? savedTo : [{ type: 'email' as const, email: '' }]),
+              ...(savedCc.length > 0 ? savedCc : [{ type: 'email_cc' as const, email: '' }])
+            ]);
+          }
+          recordFrequentEmails([
+            ...savedTo.map((s: any) => ({ type: 'email' as const, email: s.email })),
+            ...savedCc.map((s: any) => ({ type: 'email_cc' as const, email: s.email }))
+          ]);
+        }
+      }
+    }).catch(() => {});
+  }, [isOpen, formId]);
+
+  const handleSaveAutoSchedule = async (enableFlag: boolean = true) => {
+    if (!formId) return;
+    const validRecipients = invites
+      .filter(i => i.email && i.email.trim().includes('@'))
+      .map(i => ({ type: i.type, value: i.email.trim() }));
+    if (enableFlag && !validRecipients.some(r => r.type === 'email')) {
+      showToast('Enter at least one Primary Email (To) before saving Auto-Mail schedule.', 'error');
+      return;
+    }
+    setAutoMailSaving(true);
+    try {
+      const res: any = await apiClient.updateAutoSendConfig(formId, {
+        enabled: enableFlag,
+        status: enableFlag ? 'active' : 'paused',
+        scheduleTime: autoMailTime,
+        frequency: autoMailFrequency,
+        dateWindow: autoMailWindow,
+        includeExcel: true,
+        includeLink: false,
+        customMessage: customMessage.trim(),
+        formIds: Array.isArray(formIds) ? formIds : [formId],
+        recipients: validRecipients
+      });
+      setAutoMailEnabled(enableFlag);
+      setAutoMailHasSaved(true);
+      setAutoMailNextRun(res?.data?.nextScheduledTime || null);
+      setAutoMailSavedRecipients(validRecipients);
+      recordFrequentEmails(validRecipients.map(r => ({ type: r.type, email: r.value })));
+      showToast(
+        enableFlag
+          ? `Auto-Mail scheduled (${autoMailFrequency}) at ${autoMailTime} IST`
+          : 'Auto-Mail schedule paused',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save Auto-Mail schedule', 'error');
+    } finally {
+      setAutoMailSaving(false);
+    }
+  };
 
   const activeTemplate = reportTemplates?.find(t => t.id === selectedTemplateId) || reportTemplates?.[0];
 
@@ -529,15 +669,47 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       if (reportTemplates && reportTemplates.length > 0) {
         const chosen = reportTemplates.filter(t => selectedTemplateIds.includes(t.id));
         const targets = chosen.length > 0 ? chosen : [reportTemplates[0]];
+        const generatedList: Array<{ id: string; base64: string; fileName: string }> = [];
         for (let i = 0; i < targets.length; i++) {
           setSendingStep(`Building ${targets[i].label} (${i + 1}/${targets.length})...`);
           const generated = await targets[i].generate({ previewOnly: false });
           if (generated.base64) {
+            generatedList.push({ id: targets[i].id, base64: generated.base64, fileName: generated.fileName });
+          }
+        }
+
+        const excelParts = generatedList.filter(g => g.fileName.toLowerCase().endsWith('.xlsx'));
+        const otherParts = generatedList.filter(g => !g.fileName.toLowerCase().endsWith('.xlsx'));
+
+        if (mergeExcelsIntoOne && excelParts.length >= 2) {
+          setSendingStep(`Merging ${excelParts.length} Excel files into 1 workbook...`);
+          const mergedWb = XLSX.utils.book_new();
+          const usedSheetNames = new Set<string>();
+          for (const part of excelParts) {
+            const partWb = XLSX.read(part.base64, { type: 'base64', cellStyles: true });
+            for (const sName of partWb.SheetNames) {
+              let targetName = sName.slice(0, 31);
+              let n = 2;
+              while (usedSheetNames.has(targetName.toLowerCase())) {
+                const suf = ` ${n++}`;
+                targetName = sName.slice(0, 31 - suf.length) + suf;
+              }
+              usedSheetNames.add(targetName.toLowerCase());
+              XLSX.utils.book_append_sheet(mergedWb, partWb.Sheets[sName], targetName);
+            }
+          }
+          excelBase64 = XLSX.write(mergedWb, { bookType: 'xlsx', type: 'base64' });
+          excelFileName = `Combined_Reports_${new Date().toISOString().slice(0, 10)}.xlsx`;
+          for (const oth of otherParts) {
+            extraAttachments.push({ base64: oth.base64, fileName: oth.fileName });
+          }
+        } else {
+          for (const item of generatedList) {
             if (!excelBase64) {
-              excelBase64 = generated.base64;
-              excelFileName = generated.fileName;
+              excelBase64 = item.base64;
+              excelFileName = item.fileName;
             } else {
-              extraAttachments.push({ base64: generated.base64, fileName: generated.fileName });
+              extraAttachments.push({ base64: item.base64, fileName: item.fileName });
             }
           }
         }
@@ -556,6 +728,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
       setSendingStep('Dispatching automated email via server...');
       await new Promise(r => setTimeout(r, 40));
+
+      recordFrequentEmails(validInvites);
 
       const result: any = await apiClient.sendAnalyticsInvites(
         formId,
@@ -838,6 +1012,20 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           </span>
         </div>
 
+        {/* Saved Schedule Status Banner */}
+        {autoMailEnabled && (
+          <div className="bg-indigo-50 dark:bg-indigo-950/40 px-6 py-2.5 border-b border-indigo-200 dark:border-indigo-900/50 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-900 dark:text-indigo-200">
+            <div className="flex items-center gap-2 font-semibold">
+              <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span>
+                Saved Schedule Active: Daily at <strong>{autoMailTime} IST</strong> ({autoMailWindow})
+                {autoMailNextRun ? ` • Next: ${new Date(autoMailNextRun).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST` : ''}
+              </span>
+            </div>
+            <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold uppercase">Scheduled</span>
+          </div>
+        )}
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           
@@ -850,10 +1038,22 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     Report Attachments ({selectedTemplateIds.length}/{reportTemplates.length} Selected)
                   </label>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    Select which reports to attach to the Outlook-formatted Daily Inspection Report email
+                    Select reports to attach, or drag an Excel card onto another Excel card to combine them into 1 file
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMergeExcelsIntoOne(v => !v)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      mergeExcelsIntoOne
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800'
+                    }`}
+                    title="Combine all selected .xlsx reports into 1 single Excel workbook"
+                  >
+                    {mergeExcelsIntoOne ? '✓ Combined into 1 Excel' : 'Merge Excels (1 File)'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -862,7 +1062,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     }}
                     className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer"
                   >
-                    {selectedTemplateIds.length === reportTemplates.length ? 'Select 1 Only' : 'Select All (3)'}
+                    {selectedTemplateIds.length === reportTemplates.length ? 'Select 1 Only' : `Select All (${reportTemplates.length})`}
                   </button>
                   <button
                     type="button"
@@ -880,10 +1080,40 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                 {reportTemplates.map((tpl) => {
                   const isChecked = selectedTemplateIds.includes(tpl.id);
                   const isPpt = tpl.id.includes('ppt');
+                  const isExcel = !isPpt;
                   const isTracker = tpl.id.includes('tracker');
+                  const isDragTarget = dragOverTplId === tpl.id && draggedTplId && draggedTplId !== tpl.id;
                   return (
                     <div
                       key={tpl.id}
+                      draggable={isExcel}
+                      onDragStart={(e) => {
+                        if (!isExcel) return;
+                        e.dataTransfer.effectAllowed = 'move';
+                        setDraggedTplId(tpl.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedTplId(null);
+                        setDragOverTplId(null);
+                      }}
+                      onDragOver={(e) => {
+                        if (!isExcel || !draggedTplId || draggedTplId === tpl.id) return;
+                        e.preventDefault();
+                        setDragOverTplId(tpl.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverTplId === tpl.id) setDragOverTplId(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (isExcel && draggedTplId && draggedTplId !== tpl.id) {
+                          setSelectedTemplateIds(prev => Array.from(new Set([...prev, draggedTplId, tpl.id])));
+                          setMergeExcelsIntoOne(true);
+                          showToast('Merged selected Excel reports into 1 combined .xlsx file!', 'success');
+                        }
+                        setDraggedTplId(null);
+                        setDragOverTplId(null);
+                      }}
                       onClick={() => {
                         setSelectedTemplateIds(prev => {
                           if (prev.includes(tpl.id)) {
@@ -893,17 +1123,27 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                         });
                       }}
                       className={`p-3.5 rounded-xl border cursor-pointer transition-all flex flex-col justify-between gap-2.5 ${
-                        isChecked
-                          ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/35 dark:border-emerald-600 ring-2 ring-emerald-500/15 shadow-2xs'
-                          : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/60'
+                        isDragTarget
+                          ? 'border-blue-500 ring-2 ring-blue-500/40 bg-blue-50/70 dark:bg-blue-950/40'
+                          : isChecked
+                            ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/35 dark:border-emerald-600 ring-2 ring-emerald-500/15 shadow-2xs'
+                            : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/60'
                       }`}
                     >
                       <div className="flex items-start gap-2.5">
                         <input
                           type="checkbox"
                           checked={isChecked}
-                          onChange={() => {}}
-                          className="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => {
+                            setSelectedTemplateIds(prev => {
+                              if (prev.includes(tpl.id)) {
+                                return prev.length > 1 ? prev.filter(x => x !== tpl.id) : prev;
+                              }
+                              return [...prev, tpl.id];
+                            });
+                          }}
+                          className="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
@@ -1176,6 +1416,32 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     )}
                   </div>
                 ))}
+
+              {mailSuggestions.to.filter(s => !invites.some(i => i.type === 'email' && i.email.trim().toLowerCase() === s.email)).length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-300">Frequent:</span>
+                  {mailSuggestions.to
+                    .filter(s => !invites.some(i => i.type === 'email' && i.email.trim().toLowerCase() === s.email))
+                    .map(s => (
+                      <button
+                        key={s.email}
+                        type="button"
+                        onClick={() => {
+                          setInvites(prev => {
+                            const emptyIdx = prev.findIndex(i => i.type === 'email' && !i.email.trim());
+                            if (emptyIdx >= 0) {
+                              return prev.map((it, idx) => idx === emptyIdx ? { ...it, email: s.email } : it);
+                            }
+                            return [...prev, { type: 'email', email: s.email }];
+                          });
+                        }}
+                        className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-blue-100 hover:bg-blue-200 dark:bg-blue-900/50 dark:hover:bg-blue-800/60 text-blue-800 dark:text-blue-200 transition-colors cursor-pointer"
+                      >
+                        + {s.email}
+                      </button>
+                    ))}
+                </div>
+              )}
             </div>
 
             {/* 2. CC SENDER / QUALITY AUDITOR (CC) */}
@@ -1236,6 +1502,32 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     )}
                   </div>
                 ))}
+
+              {mailSuggestions.cc.filter(s => !invites.some(i => i.type === 'email_cc' && i.email.trim().toLowerCase() === s.email)).length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[11px] font-semibold text-purple-700 dark:text-purple-300">Frequent:</span>
+                  {mailSuggestions.cc
+                    .filter(s => !invites.some(i => i.type === 'email_cc' && i.email.trim().toLowerCase() === s.email))
+                    .map(s => (
+                      <button
+                        key={s.email}
+                        type="button"
+                        onClick={() => {
+                          setInvites(prev => {
+                            const emptyIdx = prev.findIndex(i => i.type === 'email_cc' && !i.email.trim());
+                            if (emptyIdx >= 0) {
+                              return prev.map((it, idx) => idx === emptyIdx ? { ...it, email: s.email } : it);
+                            }
+                            return [...prev, { type: 'email_cc', email: s.email }];
+                          });
+                        }}
+                        className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-purple-100 hover:bg-purple-200 dark:bg-purple-900/50 dark:hover:bg-purple-800/60 text-purple-800 dark:text-purple-200 transition-colors cursor-pointer"
+                      >
+                        + {s.email}
+                      </button>
+                    ))}
+                </div>
+              )}
             </div>
 
             {/* 3. WHATSAPP RECIPIENTS (if channel active) */}
@@ -1389,6 +1681,190 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               className="w-full px-4 py-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 resize-none h-20 placeholder-gray-400"
             />
           </div>
+
+          {/* Time-Wise Automated Daily Mail Schedule (IST) */}
+          {formId && (
+            <div className="p-4 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/25 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span className="text-sm font-bold text-indigo-950 dark:text-indigo-200">
+                    Schedule Auto-Mail (IST)
+                  </span>
+                  {autoMailHasSaved && (
+                    <span className={`px-2 py-0.5 text-[10px] font-bold rounded-full uppercase ${
+                      autoMailEnabled
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300'
+                    }`}>
+                      {autoMailEnabled ? 'Active' : 'Paused'}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowScheduleInfo(v => !v)}
+                    title="View schedule details, next send countdown, and recipients"
+                    className={`p-1 rounded-full transition-colors cursor-pointer ${
+                      showScheduleInfo
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
+                    }`}
+                  >
+                    <Info className="w-4 h-4" />
+                  </button>
+                </div>
+                {autoMailEnabled && (
+                  <button
+                    type="button"
+                    disabled={autoMailSaving}
+                    onClick={() => handleSaveAutoSchedule(false)}
+                    className="px-2.5 py-1 text-[11px] font-bold rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
+                  >
+                    Pause Schedule
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-600 dark:text-gray-400 mb-1">
+                    Frequency
+                  </label>
+                  <select
+                    value={autoMailFrequency}
+                    onChange={(e) => setAutoMailFrequency(e.target.value as any)}
+                    className="w-full px-3 py-2 text-xs font-semibold border border-indigo-200 dark:border-indigo-800 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                  >
+                    <option value="daily">Daily</option>
+                    <option value="hourly">Every Hour</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-600 dark:text-gray-400 mb-1">
+                    Send Time (IST)
+                  </label>
+                  <input
+                    type="time"
+                    value={autoMailTime}
+                    onChange={(e) => setAutoMailTime(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-semibold border border-indigo-200 dark:border-indigo-800 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-600 dark:text-gray-400 mb-1">
+                    Report Window
+                  </label>
+                  <select
+                    value={autoMailWindow}
+                    onChange={(e) => setAutoMailWindow(e.target.value as any)}
+                    className="w-full px-3 py-2 text-xs font-semibold border border-indigo-200 dark:border-indigo-800 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                  >
+                    <option value="yesterday">Yesterday</option>
+                    <option value="today">Today</option>
+                    <option value="last7">Last 7 Days</option>
+                    <option value="last30">Last 30 Days</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={autoMailSaving}
+                  onClick={() => handleSaveAutoSchedule(true)}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-50"
+                >
+                  {autoMailSaving ? 'Saving...' : 'Save Schedule'}
+                </button>
+              </div>
+
+              {autoMailHasSaved && (() => {
+                const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+                const lastSentIst = autoMailLastSent
+                  ? new Date(autoMailLastSent).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+                  : '';
+                const isSentToday = Boolean(lastSentIst && lastSentIst === todayIst);
+                const statusBadge = !autoMailEnabled
+                  ? { label: 'Paused', cls: 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300' }
+                  : isSentToday
+                    ? { label: 'Sent', cls: 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200' }
+                    : { label: 'Yet to Send', cls: 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200' };
+                return (
+                  <div className="p-2.5 rounded-xl bg-white/80 dark:bg-gray-900/60 border border-indigo-100 dark:border-indigo-900/50 text-[11px] text-indigo-900 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Saved: <strong>{autoMailFrequency}</strong> at <strong>{autoMailTime} IST</strong> ({autoMailWindow})
+                      {autoMailEnabled && autoMailNextRun ? ` • Next: ${new Date(autoMailNextRun).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST` : ''}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${statusBadge.cls}`}>
+                      {statusBadge.label}
+                    </span>
+                  </div>
+                );
+              })()}
+
+              {showScheduleInfo && (() => {
+                const toList = (autoMailSavedRecipients.length > 0
+                  ? autoMailSavedRecipients.filter(r => r.type === 'email').map(r => r.value)
+                  : invites.filter(i => i.type === 'email' && i.email.trim()).map(i => i.email.trim()));
+                const ccList = (autoMailSavedRecipients.length > 0
+                  ? autoMailSavedRecipients.filter(r => r.type === 'email_cc').map(r => r.value)
+                  : invites.filter(i => i.type === 'email_cc' && i.email.trim()).map(i => i.email.trim()));
+
+                const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+                const lastSentIst = autoMailLastSent
+                  ? new Date(autoMailLastSent).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+                  : '';
+                const isSentToday = Boolean(lastSentIst && lastSentIst === todayIst);
+                const deliveryLabel = !autoMailEnabled ? 'Paused' : isSentToday ? 'Sent' : 'Yet to Send';
+                const deliveryCls = !autoMailEnabled
+                  ? 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300'
+                  : isSentToday
+                    ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200'
+                    : 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200';
+
+                let timeLeftStr = 'Paused';
+                if (autoMailEnabled && autoMailNextRun) {
+                  const diffMs = Math.max(0, new Date(autoMailNextRun).getTime() - Date.now());
+                  const hrs = Math.floor(diffMs / 3600000);
+                  const mins = Math.floor((diffMs % 3600000) / 60000);
+                  timeLeftStr = hrs > 0 ? `in ${hrs}h ${mins}m` : `in ${mins}m`;
+                }
+
+                return (
+                  <div className="p-3 rounded-xl bg-white dark:bg-gray-900 border border-indigo-200 dark:border-indigo-800 text-xs space-y-1.5 shadow-xs">
+                    <div className="font-bold text-indigo-900 dark:text-indigo-200 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span>Auto-Mail Schedule Details</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${deliveryCls}`}>
+                          {deliveryLabel}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">{timeLeftStr}</span>
+                    </div>
+                    <div className="text-gray-700 dark:text-gray-300">
+                      <strong>Schedule:</strong> {autoMailFrequency.charAt(0).toUpperCase() + autoMailFrequency.slice(1)} at <strong>{autoMailTime} IST</strong> ({autoMailWindow})
+                    </div>
+                    <div className="text-gray-700 dark:text-gray-300">
+                      <strong>Next Send:</strong> {autoMailEnabled && autoMailNextRun ? `${new Date(autoMailNextRun).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST (${timeLeftStr})` : 'Not active (click Save Schedule to activate)'}
+                    </div>
+                    {autoMailLastSent && (
+                      <div className="text-gray-700 dark:text-gray-300">
+                        <strong>Last Sent:</strong> {new Date(autoMailLastSent).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
+                      </div>
+                    )}
+                    <div className="text-gray-700 dark:text-gray-300">
+                      <strong>To:</strong> {toList.length > 0 ? toList.join(', ') : 'None set'}
+                    </div>
+                    <div className="text-gray-700 dark:text-gray-300">
+                      <strong>CC:</strong> {ccList.length > 0 ? ccList.join(', ') : 'None'}
+                    </div>
+                    <div className="text-gray-500 dark:text-gray-400 text-[11px]">
+                      <strong>From:</strong> reports@focus3rdeye.com • <strong>Scope:</strong> {Array.isArray(formIds) && formIds.length > 0 ? `${formIds.length} form(s)` : formTitle}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
         </div>
 
         {/* Footer */}

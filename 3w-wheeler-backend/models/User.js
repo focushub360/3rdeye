@@ -142,6 +142,45 @@ userSchema.methods.toJSON = function () {
 userSchema.index({ email: 1 });
 userSchema.index({ username: 1 });
 
+/**
+ * Deactivate a user and free their username/email so the login ID can be reused.
+ */
+userSchema.statics.archiveUserCredentials = async function (userId) {
+  const doc = await this.findById(userId).select('username email isActive');
+  if (!doc) return null;
+  const tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  const nextUsername = doc.username && !doc.username.includes('_del_')
+    ? `${doc.username.slice(0, Math.max(1, 35 - tag.length))}_del_${tag}`
+    : doc.username;
+  const nextEmail = doc.email && !doc.email.includes('_del_')
+    ? `${doc.email}_del_${tag}`
+    : doc.email;
+  return this.findByIdAndUpdate(
+    userId,
+    { isActive: false, username: nextUsername, email: nextEmail },
+    { new: true }
+  );
+};
+
+/**
+ * Release any inactive (soft-deleted) user holding the target username or email.
+ */
+userSchema.statics.releaseInactiveConflicts = async function ({ username, email }) {
+  const orConds = [];
+  if (username) orConds.push({ username: String(username).trim() });
+  if (email) orConds.push({ email: String(email).trim().toLowerCase() });
+  if (orConds.length === 0) return;
+
+  const inactiveConflicts = await this.find({
+    isActive: false,
+    $or: orConds
+  }).select('_id');
+
+  for (const conflict of inactiveConflicts) {
+    await this.archiveUserCredentials(conflict._id);
+  }
+};
+
 const User = mongoose.model('User', userSchema);
 
 export default User;

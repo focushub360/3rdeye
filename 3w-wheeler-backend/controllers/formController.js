@@ -569,6 +569,13 @@ export const getAllForms = async (req, res) => {
       query.createdBy = createdBy;
     }
 
+    // Exclude soft-deleted forms (in Recycle Bin)
+    if (query.$and) {
+      query.$and.push({ isDeleted: { $ne: true } });
+    } else {
+      query.isDeleted = { $ne: true };
+    }
+
     const options = {
       page: parseInt(page),
       limit: parseInt(limit),
@@ -826,6 +833,8 @@ export const getPublicForms = async (req, res) => {
         ]
       };
     }
+
+    query.isDeleted = { $ne: true };
 
     const forms = await Form.find(query)
       .select('id title description logoUrl imageUrl createdAt tenantId isActive isVisible sections parentFormId viewType')
@@ -1371,42 +1380,20 @@ export const deleteForm = async (req, res) => {
       }
     }
 
-    // Form identifiers to purge across responses and references
-    const formIdentifiers = [
-      form._id ? form._id.toString() : null,
-      form.id ? form.id.toString() : null,
-      id ? id.toString() : null
-    ].filter(Boolean);
-
-    // 1. Delete all related responses matching either questionId or formId
-    await Response.deleteMany({
-      $or: [
-        { questionId: { $in: formIdentifiers } },
-        { formId: { $in: formIdentifiers } }
-      ]
-    });
-
-    // 2. Unlink this form from any parent form's childForms array
-    await Form.updateMany(
-      {},
-      { $pull: { childForms: { formId: { $in: formIdentifiers } } } }
-    );
-
-    // 3. If this was a parent form, unlink all child forms that pointed to it
-    await Form.updateMany(
-      { parentFormId: { $in: formIdentifiers } },
-      { $unset: { parentFormId: 1, parentFormTitle: 1 } }
-    );
-
-    // 4. Delete form using the form's _id (MongoDB ObjectId)
-    await Form.findByIdAndDelete(form._id);
+    // Soft-delete form into 30-day Recycle Bin (preserves responses for restoration)
+    const deletedByName = `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || req.user.username || req.user.email || 'Admin';
+    form.isDeleted = true;
+    form.deletedAt = new Date();
+    form.deletedBy = req.user._id;
+    form.deletedByName = deletedByName;
+    await form.save();
 
     clearFormCache();
     emitFormsChanged({ action: 'deleted', formId: form._id ? form._id.toString() : form.id, tenantId: form.tenantId });
 
     res.json({
       success: true,
-      message: 'Form and related responses deleted successfully'
+      message: 'Form moved to Recycle Bin (recoverable for 30 days)'
     });
 
   } catch (error) {
@@ -1415,6 +1402,137 @@ export const deleteForm = async (req, res) => {
       success: false,
       message: 'Internal server error'
     });
+  }
+};
+
+export const getDeletedForms = async (req, res) => {
+  try {
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const isSuperAdmin = req.user.role === 'superadmin';
+    const userTenantId = req.user.tenantId?._id || req.user.tenantId;
+
+    const baseFilter = isSuperAdmin
+      ? { isDeleted: true }
+      : { isDeleted: true, tenantId: userTenantId };
+
+    // Auto-purge forms deleted more than 30 days ago in the background
+    Form.find({ ...baseFilter, deletedAt: { $lt: thirtyDaysAgo } }).select('_id id').lean()
+      .then(async (expired) => {
+        for (const exp of expired) {
+          const ids = [exp._id?.toString(), exp.id?.toString()].filter(Boolean);
+          await Response.deleteMany({ $or: [{ questionId: { $in: ids } }, { formId: { $in: ids } }] });
+          await Form.updateMany({}, { $pull: { childForms: { formId: { $in: ids } } } });
+          await Form.updateMany({ parentFormId: { $in: ids } }, { $unset: { parentFormId: 1, parentFormTitle: 1 } });
+          await Form.findByIdAndDelete(exp._id);
+        }
+      })
+      .catch(err => console.warn('[RECYCLE BIN] Auto-purge warning:', err.message));
+
+    const deletedForms = await Form.find({
+      ...baseFilter,
+      deletedAt: { $gte: thirtyDaysAgo }
+    })
+      .select('id _id title description tenantId deletedAt deletedByName createdAt')
+      .populate('tenantId', 'companyName name slug')
+      .sort({ deletedAt: -1 })
+      .lean();
+
+    const nowMs = Date.now();
+    const enriched = await Promise.all(deletedForms.map(async (f) => {
+      const ids = [f._id?.toString(), f.id?.toString()].filter(Boolean);
+      const responseCount = await Response.countDocuments({
+        $or: [{ questionId: { $in: ids } }, { formId: { $in: ids } }],
+        isSectionSubmit: { $ne: true }
+      });
+      const elapsedDays = Math.floor((nowMs - new Date(f.deletedAt).getTime()) / (24 * 60 * 60 * 1000));
+      return {
+        ...f,
+        responseCount,
+        daysRemaining: Math.max(0, 30 - elapsedDays)
+      };
+    }));
+
+    res.json({ success: true, data: enriched });
+  } catch (error) {
+    console.error('Get deleted forms error:', error);
+    res.status(500).json({ success: false, message: 'Failed to load Recycle Bin' });
+  }
+};
+
+export const restoreForm = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const form = await findFormByIdentifier(id);
+    if (!form || !form.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Deleted form not found in Recycle Bin' });
+    }
+
+    const isSuperAdmin = req.user.role === 'superadmin';
+    const userTenantIdStr = (req.user.tenantId?._id || req.user.tenantId)?.toString();
+    const formTenantIdStr = (form.tenantId?._id || form.tenantId)?.toString();
+    if (!isSuperAdmin && formTenantIdStr && userTenantIdStr && formTenantIdStr !== userTenantIdStr) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    if (form.deletedAt && new Date(form.deletedAt) < thirtyDaysAgo) {
+      return res.status(410).json({ success: false, message: 'Restore window (30 days) has expired for this form' });
+    }
+
+    form.isDeleted = false;
+    form.deletedAt = null;
+    form.deletedBy = null;
+    form.deletedByName = null;
+    await form.save();
+
+    clearFormCache();
+    emitFormsChanged({ action: 'restored', formId: form._id ? form._id.toString() : form.id, tenantId: form.tenantId });
+
+    res.json({ success: true, message: 'Form restored successfully', data: form });
+  } catch (error) {
+    console.error('Restore form error:', error);
+    res.status(500).json({ success: false, message: 'Failed to restore form' });
+  }
+};
+
+export const permanentDeleteForm = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const form = await findFormByIdentifier(id);
+    if (!form) {
+      return res.status(404).json({ success: false, message: 'Form not found' });
+    }
+
+    const isSuperAdmin = req.user.role === 'superadmin';
+    const userTenantIdStr = (req.user.tenantId?._id || req.user.tenantId)?.toString();
+    const formTenantIdStr = (form.tenantId?._id || form.tenantId)?.toString();
+    if (!isSuperAdmin && formTenantIdStr && userTenantIdStr && formTenantIdStr !== userTenantIdStr) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    const formIdentifiers = [
+      form._id ? form._id.toString() : null,
+      form.id ? form.id.toString() : null,
+      id ? id.toString() : null
+    ].filter(Boolean);
+
+    await Response.deleteMany({
+      $or: [
+        { questionId: { $in: formIdentifiers } },
+        { formId: { $in: formIdentifiers } }
+      ]
+    });
+    await Form.updateMany({}, { $pull: { childForms: { formId: { $in: formIdentifiers } } } });
+    await Form.updateMany({ parentFormId: { $in: formIdentifiers } }, { $unset: { parentFormId: 1, parentFormTitle: 1 } });
+    await Form.findByIdAndDelete(form._id);
+
+    clearFormCache();
+    emitFormsChanged({ action: 'deleted', formId: form._id ? form._id.toString() : form.id, tenantId: form.tenantId });
+
+    res.json({ success: true, message: 'Form permanently deleted' });
+  } catch (error) {
+    console.error('Permanent delete form error:', error);
+    res.status(500).json({ success: false, message: 'Failed to permanently delete form' });
   }
 };
 

@@ -66,16 +66,23 @@ export function buildAttendanceReportWorkbook({
     if (r.userId || r._id) perfMap.set(String(r.userId || r._id), { score, category });
   });
 
-  // Count working days in range (up to today)
+  // Build date list from startDate to endDate
   const s = new Date(`${startDate}T00:00:00`);
   const e = new Date(`${endDate}T00:00:00`);
   const today = new Date();
   today.setHours(23, 59, 59, 999);
-  let orgWorkingDays = 0;
-  for (let d = new Date(s); d <= e && d <= today; d.setDate(d.getDate() + 1)) {
-    orgWorkingDays++;
+  const dateCols: Array<{ iso: string; label: string; isFuture: boolean }> = [];
+  for (let d = new Date(s); d <= e; d.setDate(d.getDate() + 1)) {
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    dateCols.push({
+      iso: `${yyyy}-${mm}-${dd}`,
+      label: `${dd}/${mm}`,
+      isFuture: d.getTime() > today.getTime()
+    });
   }
-  if (orgWorkingDays === 0) orgWorkingDays = 1;
+  const orgWorkingDays = Math.max(1, dateCols.filter(d => !d.isFuture).length);
 
   // Build user map from inspectors + logs
   const userMap = new Map<string, {
@@ -143,6 +150,24 @@ export function buildAttendanceReportWorkbook({
   let totalHoursAll = 0;
   let totalOtAll = 0;
 
+  const calendarHeaders = [
+    'S.No',
+    'Vendor Name',
+    'Name',
+    'Shift',
+    ...dateCols.map(d => d.label),
+    'Present',
+    'Half Day',
+    'Absent',
+    'Hours',
+    'OT Hrs'
+  ];
+  const calendarRows: any[][] = [
+    [`Attendance Calendar (${formatDisplayDate(startDate)} to ${formatDisplayDate(endDate)})`],
+    [],
+    calendarHeaders
+  ];
+
   let idx = 0;
   Array.from(userMap.values())
     .sort((a, b) => a.name.localeCompare(b.name))
@@ -154,20 +179,45 @@ export function buildAttendanceReportWorkbook({
       let hoursDec = 0;
       let otDec = 0;
       const shiftCounts: Record<string, number> = {};
+      const byDate = new Map<string, any>();
 
       u.records.forEach((rec: any) => {
+        const dKey = String(rec.date || rec.dateString || '').slice(0, 10);
+        if (dKey) byDate.set(dKey, rec);
         hoursDec += Number(rec.workingHours || 0);
         otDec += getOtHours(rec);
         const sName = rec.shiftName || rec.shift?.displayName || rec.shift?.name;
         if (sName && sName !== 'No shift') {
           shiftCounts[sName] = (shiftCounts[sName] || 0) + 1;
         }
-        const pStatus = String(rec.presentStatus || rec.status || '').toLowerCase();
-        if (rec.isPresent || pStatus === 'present' || pStatus === 'half-day' || pStatus === 'halfday') {
-          if (pStatus === 'half-day' || pStatus === 'halfday') halfDay++;
-          else present++;
-        } else if (pStatus !== 'weekly-off' && pStatus !== 'weekly_off') {
+      });
+
+      const dayCodes: string[] = [];
+      dateCols.forEach((dc) => {
+        if (dc.isFuture) {
+          dayCodes.push('-');
+          return;
+        }
+        const rec = byDate.get(dc.iso);
+        if (rec) {
+          const pStatus = String(rec.presentStatus || rec.status || '').toLowerCase();
+          if (rec.isPresent || pStatus === 'present' || pStatus === 'half-day' || pStatus === 'halfday') {
+            if (pStatus === 'half-day' || pStatus === 'halfday') {
+              halfDay++;
+              dayCodes.push('HA');
+            } else {
+              present++;
+              dayCodes.push('P');
+            }
+          } else if (pStatus === 'weekly-off' || pStatus === 'weekly_off') {
+            dayCodes.push('WO');
+          } else {
+            absent++;
+            dayCodes.push('A');
+          }
+        } else {
           absent++;
+          dayCodes.push('A');
         }
       });
 
@@ -199,6 +249,19 @@ export function buildAttendanceReportWorkbook({
         formatOtWithDays(otDec),
         scoreVal,
         tierVal
+      ]);
+
+      calendarRows.push([
+        idx,
+        u.vendor,
+        u.name,
+        topShift,
+        ...dayCodes,
+        present,
+        halfDay,
+        absent,
+        formatHoursMinutes(hoursDec),
+        formatOtWithDays(otDec)
       ]);
     });
 
@@ -264,5 +327,79 @@ export function buildAttendanceReportWorkbook({
   }
 
   XLSX.utils.book_append_sheet(wb, ws, 'Attendance Summary');
+
+  // Sheet 2: Attendance Calendar (Day-by-Day P/HA/A/WO + OT Hrs)
+  calendarRows.push([
+    '',
+    '',
+    'TOTAL',
+    '',
+    ...dateCols.map(() => ''),
+    totalPresent,
+    totalHalfDay,
+    totalAbsent,
+    formatHoursMinutes(totalHoursAll),
+    formatOtWithDays(totalOtAll)
+  ]);
+  const wsCal = XLSX.utils.aoa_to_sheet(calendarRows);
+  wsCal['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: Math.max(0, calendarHeaders.length - 1) } }];
+  wsCal['!cols'] = [
+    { wch: 6 },
+    { wch: 16 },
+    { wch: 22 },
+    { wch: 14 },
+    ...dateCols.map(() => ({ wch: 7 })),
+    { wch: 9 },
+    { wch: 9 },
+    { wch: 9 },
+    { wch: 11 },
+    { wch: 15 }
+  ];
+  const calTitle = wsCal[XLSX.utils.encode_cell({ r: 0, c: 0 })];
+  if (calTitle) {
+    calTitle.s = {
+      font: { bold: true, sz: 13, color: { rgb: '1E3A8A' } },
+      alignment: { horizontal: 'left', vertical: 'center' }
+    };
+  }
+  for (let c = 0; c < calendarHeaders.length; c++) {
+    const hCell = wsCal[XLSX.utils.encode_cell({ r: 2, c })];
+    if (hCell) {
+      hCell.s = {
+        fill: { fgColor: { rgb: '1F2937' } },
+        font: { bold: true, color: { rgb: 'FFFFFF' }, sz: 10 },
+        alignment: { horizontal: 'center', vertical: 'center' },
+        border: {
+          top: { style: 'thin', color: { rgb: 'D1D5DB' } },
+          bottom: { style: 'thin', color: { rgb: 'D1D5DB' } },
+          left: { style: 'thin', color: { rgb: 'D1D5DB' } },
+          right: { style: 'thin', color: { rgb: 'D1D5DB' } }
+        }
+      };
+    }
+  }
+  // Color-code day cells (P, HA, A, WO)
+  const codeColorMap: Record<string, { bg: string; fg: string }> = {
+    P: { bg: 'D1FAE5', fg: '065F46' },
+    HA: { bg: 'FEF3C7', fg: '92400E' },
+    A: { bg: 'FEE2E2', fg: '991B1B' },
+    WO: { bg: 'E5E7EB', fg: '374151' }
+  };
+  for (let r = 3; r < calendarRows.length - 1; r++) {
+    for (let dcIdx = 0; dcIdx < dateCols.length; dcIdx++) {
+      const c = 4 + dcIdx;
+      const cell = wsCal[XLSX.utils.encode_cell({ r, c })];
+      const pal = cell ? codeColorMap[String(cell.v)] : undefined;
+      if (cell && pal) {
+        cell.s = {
+          fill: { fgColor: { rgb: pal.bg } },
+          font: { bold: true, color: { rgb: pal.fg }, sz: 10 },
+          alignment: { horizontal: 'center', vertical: 'center' }
+        };
+      }
+    }
+  }
+  XLSX.utils.book_append_sheet(wb, wsCal, 'Attendance Calendar');
+
   return wb;
 }

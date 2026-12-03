@@ -37,7 +37,7 @@ import FormAnalyticsDashboard from './FormAnalyticsDashboard';
 import { CombinedDashboard } from './CombinedDashboard';
 import PerformanceTable from '../PerformanceTable';
 import ShareAnalyticsModal from './ShareAnalyticsModal';
-import { buildDailyReportWorkbook } from '../../utils/dailyReportExcel';
+import { buildDailyReportWorkbook, buildDailyReportBase64WithPhotos } from '../../utils/dailyReportExcel';
 import { buildDefectTrackerWorkbook, buildDefectTrackerBase64WithCharts } from '../../utils/defectTrackerExcel';
 import { buildDefectTrackPpt } from '../../utils/defectTrackPpt';
 import { buildAttendanceReportWorkbook } from '../../utils/attendanceReportExcel';
@@ -1653,7 +1653,7 @@ export const QualityDashboard: React.FC = () => {
     return `${titles.slice(0, 2).join(' + ')} + ${titles.length - 2} more`;
   }, [selectedFormIds, allAvailableForms]);
 
-  const buildCombinedExcelWorkbook = async () => {
+  const buildCombinedExcelInput = async () => {
     if (!data) return null;
 
     let performanceUsers: any[] = [];
@@ -1697,7 +1697,7 @@ export const QualityDashboard: React.FC = () => {
         ? (startDate === endDate ? fmtDmy(endDate) : `${fmtDmy(startDate)} to ${fmtDmy(endDate)}`)
         : new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
 
-    return buildDailyReportWorkbook({
+    const inputPayload = {
       summary: data.summary,
       formsSummary: filteredFormsSummary,
       inspectors: data.inspectors || [],
@@ -1706,7 +1706,8 @@ export const QualityDashboard: React.FC = () => {
       performanceUsers,
       defectTrackerForms,
       dateLabel
-    });
+    };
+    return inputPayload;
   };
 
   const getDailyReportFileName = () => {
@@ -1722,18 +1723,31 @@ export const QualityDashboard: React.FC = () => {
   };
 
   const handleExportExcel = async () => {
-    const wb = await buildCombinedExcelWorkbook();
-    if (!wb) return;
-    XLSX.writeFile(wb, getDailyReportFileName());
+    const payload = await buildCombinedExcelInput();
+    if (!payload) return;
+    const { base64 } = await buildDailyReportBase64WithPhotos(payload);
+    if (!base64) return;
+    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+    const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = getDailyReportFileName();
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
-  const generateCombinedExcelBase64 = async () => {
-    const wb = await buildCombinedExcelWorkbook();
+  const generateCombinedExcelBase64 = async (opts?: { previewOnly?: boolean }) => {
+    const payload = await buildCombinedExcelInput();
     const fileName = getDailyReportFileName();
-    if (!wb) {
+    if (!payload) {
       return { base64: '', fileName };
     }
-    const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+    if (opts?.previewOnly) {
+      const wb = buildDailyReportWorkbook(payload);
+      return { base64: '', fileName, wb };
+    }
+    const { base64, wb } = await buildDailyReportBase64WithPhotos(payload);
     return { base64, fileName, wb };
   };
 
@@ -1809,7 +1823,9 @@ export const QualityDashboard: React.FC = () => {
         const formInspectors: any[] = [];
         if (Array.isArray(perfUsers)) {
           perfUsers.forEach(u => {
-            const st = u.formBreakdown?.[f.id] || u.formBreakdown?.[f._id];
+            const st = Array.isArray(u.formBreakdown)
+              ? u.formBreakdown.find((fb: any) => fb.formId === f.id || fb.formId === f._id || fb.formTitle === f.title)
+              : (u.formBreakdown?.[f.id] || u.formBreakdown?.[f._id]);
             if (st && (st.totalSubmitted || st.totalChecked)) {
               formInspectors.push({
                 name: u.name || u.username || 'Unknown',
@@ -1886,7 +1902,9 @@ export const QualityDashboard: React.FC = () => {
         const formInspectors: Array<{ name: string; total: number; directOk: number }> = [];
         if (Array.isArray(perfUsers)) {
           perfUsers.forEach(u => {
-            const st = u.formBreakdown?.[f.id] || u.formBreakdown?.[f._id];
+            const st = Array.isArray(u.formBreakdown)
+              ? u.formBreakdown.find((fb: any) => fb.formId === f.id || fb.formId === f._id || fb.formTitle === f.title)
+              : (u.formBreakdown?.[f.id] || u.formBreakdown?.[f._id]);
             if (st && (st.totalSubmitted || st.totalChecked)) {
               formInspectors.push({
                 name: u.name || u.username || 'Unknown',
@@ -5023,6 +5041,7 @@ export const QualityDashboard: React.FC = () => {
         isOpen={showMailModal}
         onClose={() => setShowMailModal(false)}
         formId={selectedFormIds[0] || data?.formsSummary?.[0]?.id || allAvailableForms?.[0]?.id || ''}
+        formIds={selectedFormIds}
         formTitle={combinedReportTitle}
         analyticsData={data?.summary}
         customExcelGenerator={generateCombinedExcelBase64}

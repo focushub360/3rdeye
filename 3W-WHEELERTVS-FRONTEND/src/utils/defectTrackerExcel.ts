@@ -23,8 +23,26 @@ export interface DefectTrackerForm {
   defects: Array<{ name: string; byDay: Record<number, number>; total: number }>;
   dailyTotals: Record<number, number>;
   grandTotal: number;
-  topDefects: Array<{ name: string; qty: number }>;
-  dailyEfficiency?: Array<{ date: string; total: number; dispatched: number; rejected: number; directOk: number }>;
+  topDefects: Array<{ name: string; qty: number; photoUrl?: string | null }>;
+  dailyEfficiency?: Array<{
+    date: string;
+    total: number;
+    dispatched: number;
+    rejected: number;
+    reworkCompleted?: number;
+    reworkPending?: number;
+    directOk: number;
+  }>;
+  dailyInspectorPerformance?: Array<{
+    date: string;
+    inspector: string;
+    total: number;
+    directOk: number;
+    reworkCompleted: number;
+    reworkPending: number;
+    rejected: number;
+    dispatched: number;
+  }>;
   inspectors?: Array<{
     name: string;
     total: number;
@@ -568,7 +586,8 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
       { width: 7.5 },
       { width: 3 },
       { width: 30 },
-      { width: 8 }
+      { width: 8 },
+      { width: 20 }
     ];
 
     // Row 1: Yellow Form Banner + Month
@@ -628,8 +647,10 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
 
     ws.getRow(hdrRow).getCell(37).value = 'Defect';
     ws.getRow(hdrRow).getCell(38).value = 'Qty';
+    ws.getRow(hdrRow).getCell(39).value = 'Defect Photo';
     styleExcelJsCell(ws.getRow(hdrRow).getCell(37), { bold: true, bg: 'FFFFFF00' });
     styleExcelJsCell(ws.getRow(hdrRow).getCell(38), { bold: true, bg: 'FFFFFF00' });
+    styleExcelJsCell(ws.getRow(hdrRow).getCell(39), { bold: true, bg: 'FFFFFF00' });
 
     // Row 14: Subheader ("Sl. No", "% of rework")
     const subRow = 14;
@@ -665,6 +686,40 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
         row.getCell(38).value = sideTop.qty;
         styleExcelJsCell(row.getCell(37), { align: 'left' });
         styleExcelJsCell(row.getCell(38), { bold: true, bg: 'FFFFFF00' });
+        styleExcelJsCell(row.getCell(39), {});
+        if (sideTop.photoUrl) {
+          try {
+            let imgB64 = '';
+            let ext: 'png' | 'jpeg' = 'jpeg';
+            if (sideTop.photoUrl.startsWith('data:image/')) {
+              ext = sideTop.photoUrl.startsWith('data:image/png') ? 'png' : 'jpeg';
+              imgB64 = sideTop.photoUrl.split(',')[1] || '';
+            } else {
+              const resp = await fetch(sideTop.photoUrl);
+              if (resp.ok) {
+                const ct = resp.headers.get('content-type') || '';
+                ext = ct.includes('png') || sideTop.photoUrl.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
+                imgB64 = uint8ToBase64(new Uint8Array(await resp.arrayBuffer()));
+              }
+            }
+            if (imgB64) {
+              row.height = 65;
+              const imgId = wb.addImage({ base64: imgB64, extension: ext });
+              ws.addImage(imgId, {
+                tl: { col: 38.08, row: r - 0.92 },
+                ext: { width: 110, height: 60 }
+              });
+            } else {
+              row.getCell(39).value = { text: sideTop.photoUrl, hyperlink: sideTop.photoUrl };
+              row.getCell(39).font = { name: 'Arial', size: 9, color: { argb: 'FF2563EB' }, underline: true };
+            }
+          } catch {
+            row.getCell(39).value = { text: sideTop.photoUrl, hyperlink: sideTop.photoUrl };
+            row.getCell(39).font = { name: 'Arial', size: 9, color: { argb: 'FF2563EB' }, underline: true };
+          }
+        } else {
+          row.getCell(39).value = 'No photo uploaded';
+        }
       }
     }
 
@@ -692,7 +747,9 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
     wsSum.columns = [
       { width: 14 }, { width: 15 }, { width: 13 }, { width: 13 }, { width: 13 },
       { width: 3 },
-      { width: 22 }, { width: 14 }, { width: 13 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 13 }, { width: 13 }, { width: 14 }
+      { width: 22 }, { width: 14 }, { width: 13 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 13 }, { width: 13 }, { width: 14 },
+      { width: 4 },
+      { width: 14 }, { width: 22 }, { width: 14 }, { width: 12 }, { width: 16 }, { width: 15 }, { width: 11 }, { width: 12 }
     ];
 
     for (let r = 1; r <= 14; r++) wsSum.getRow(r).height = 18;
@@ -764,24 +821,38 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
 
     // Below Left Table: Daily Status (Counts + %)
     const dsStart = leftGtRow + 2;
-    wsSum.mergeCells(`A${dsStart}:H${dsStart}`);
+    wsSum.mergeCells(`A${dsStart}:I${dsStart}`);
     wsSum.getCell(`A${dsStart}`).value = `${f.title} Daily Status`;
-    for (let c = 1; c <= 8; c++) styleBlueHeader(wsSum.getRow(dsStart).getCell(c));
+    for (let c = 1; c <= 9; c++) styleBlueHeader(wsSum.getRow(dsStart).getCell(c));
 
-    const dsHdrs = ['Date', 'Total Inspection', 'Direct Ok', 'Direct Pass %', 'Rejected', 'Rejection %', 'Dispatched', 'Dispatch %'];
+    const dsHdrs = [
+      'Date',
+      'Total Inspection',
+      'Direct Ok',
+      'Rework QC Completed',
+      'Rework QC Pending',
+      'Rejected',
+      'Dispatched',
+      'Direct Pass %',
+      'Dispatch %'
+    ];
     dsHdrs.forEach((h, i) => {
       const c = wsSum.getRow(dsStart + 1).getCell(i + 1);
       c.value = h;
       styleBlueHeader(c);
     });
 
+    let sumRewComp = 0, sumRewPend = 0;
     effList.forEach((d, idx) => {
       const r = dsStart + 2 + idx;
       const row = wsSum.getRow(r);
+      const rewComp = d.reworkCompleted || 0;
+      const rewPend = d.reworkPending || 0;
+      sumRewComp += rewComp;
+      sumRewPend += rewPend;
       const dirPct = d.total > 0 ? `${Math.round((d.directOk / d.total) * 100)}%` : '0%';
-      const rejPct = d.total > 0 ? `${Math.round((d.rejected / d.total) * 100)}%` : '0%';
       const dispPct = d.total > 0 ? `${Math.round((d.dispatched / d.total) * 100)}%` : '0%';
-      [d.date, d.total, d.directOk, dirPct, d.rejected, rejPct, d.dispatched, dispPct].forEach((v, i) => {
+      [d.date, d.total, d.directOk, rewComp, rewPend, d.rejected, d.dispatched, dirPct, dispPct].forEach((v, i) => {
         row.getCell(i + 1).value = v;
         styleExcelJsCell(row.getCell(i + 1), {});
       });
@@ -792,10 +863,11 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
       'Grand Total',
       sumTot,
       sumDir,
-      sumTot > 0 ? `${Math.round((sumDir / sumTot) * 100)}%` : '0%',
+      sumRewComp,
+      sumRewPend,
       sumRej,
-      sumTot > 0 ? `${Math.round((sumRej / sumTot) * 100)}%` : '0%',
       sumDisp,
+      sumTot > 0 ? `${Math.round((sumDir / sumTot) * 100)}%` : '0%',
       sumTot > 0 ? `${Math.round((sumDisp / sumTot) * 100)}%` : '0%'
     ].forEach((v, i) => {
       const c = wsSum.getRow(dsGtRow).getCell(i + 1);
@@ -831,6 +903,97 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
     const rightGtRow = tblStart + 2 + inspList.length;
     ['Grand Total', iTot, iDir, iRew, iRej, iBiwA, iBiwR, iTvsA, iTvsR].forEach((v, i) => {
       const c = wsSum.getRow(rightGtRow).getCell(7 + i);
+      c.value = v;
+      styleGrandTotal(c, i === 0 ? 'left' : 'center');
+    });
+
+    // Far-Right Table (Row 16, Col Q-X): Daily Performance Tracker (Date x QC Inspector with daily totals)
+    const dptCol = 17; // Column Q
+    wsSum.mergeCells(tblStart, dptCol, tblStart, dptCol + 7);
+    wsSum.getCell(tblStart, dptCol).value = `Daily Performance Tracker - ${f.title}`;
+    for (let c = dptCol; c <= dptCol + 7; c++) styleBlueHeader(wsSum.getRow(tblStart).getCell(c));
+
+    const dptHdrs = [
+      'Date',
+      'QC Inspector',
+      'Total Inspection',
+      'Direct Ok',
+      'Rework QC Completed',
+      'Rework QC Pending',
+      'Rejected',
+      'Dispatched'
+    ];
+    dptHdrs.forEach((h, i) => {
+      const c = wsSum.getRow(tblStart + 1).getCell(dptCol + i);
+      c.value = h;
+      styleBlueHeader(c);
+    });
+
+    const dptRows = f.dailyInspectorPerformance || [];
+    const dptByDate = new Map<string, typeof dptRows>();
+    dptRows.forEach((item) => {
+      if (!dptByDate.has(item.date)) dptByDate.set(item.date, []);
+      dptByDate.get(item.date)!.push(item);
+    });
+
+    let curDptRow = tblStart + 2;
+    let dptGrandTot = 0, dptGrandDir = 0, dptGrandRC = 0, dptGrandRP = 0, dptGrandRej = 0, dptGrandDisp = 0;
+
+    Array.from(dptByDate.entries()).forEach(([dateStr, items]) => {
+      let dayTot = 0, dayDir = 0, dayRC = 0, dayRP = 0, dayRej = 0, dayDisp = 0;
+      items.forEach((item, idx) => {
+        const row = wsSum.getRow(curDptRow);
+        dayTot += item.total;
+        dayDir += item.directOk;
+        dayRC += item.reworkCompleted;
+        dayRP += item.reworkPending;
+        dayRej += item.rejected;
+        dayDisp += item.dispatched;
+        [
+          idx === 0 ? dateStr : '',
+          item.inspector,
+          item.total,
+          item.directOk,
+          item.reworkCompleted,
+          item.reworkPending,
+          item.rejected,
+          item.dispatched
+        ].forEach((v, i) => {
+          row.getCell(dptCol + i).value = v;
+          styleExcelJsCell(row.getCell(dptCol + i), { align: i === 1 ? 'left' : 'center' });
+        });
+        curDptRow++;
+      });
+
+      // Per-date Total row
+      const subRow = wsSum.getRow(curDptRow);
+      [
+        `${dateStr} Total`,
+        '',
+        dayTot,
+        dayDir,
+        dayRC,
+        dayRP,
+        dayRej,
+        dayDisp
+      ].forEach((v, i) => {
+        const c = subRow.getCell(dptCol + i);
+        c.value = v;
+        styleExcelJsCell(c, { bold: true, bg: 'FFEFF6FF', align: i === 0 ? 'left' : 'center' });
+      });
+      curDptRow++;
+
+      dptGrandTot += dayTot;
+      dptGrandDir += dayDir;
+      dptGrandRC += dayRC;
+      dptGrandRP += dayRP;
+      dptGrandRej += dayRej;
+      dptGrandDisp += dayDisp;
+    });
+
+    const dptGtRow = wsSum.getRow(curDptRow);
+    ['Grand Total', '', dptGrandTot, dptGrandDir, dptGrandRC, dptGrandRP, dptGrandRej, dptGrandDisp].forEach((v, i) => {
+      const c = dptGtRow.getCell(dptCol + i);
       c.value = v;
       styleGrandTotal(c, i === 0 ? 'left' : 'center');
     });

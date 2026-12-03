@@ -433,16 +433,22 @@ export const addAdminToTenant = async (req, res) => {
       });
     }
 
+    const targetUsername = email.split("@")[0] + "-" + tenant.slug;
+    const targetEmail = email.toLowerCase();
+
+    // Free login ID if only held by a previously soft-deleted (inactive) user
+    await User.releaseInactiveConflicts({ username: targetUsername, email: targetEmail });
+
     // Check duplicate email
-    const existingUser = await User.findOne({ email: email.toLowerCase() });
+    const existingUser = await User.findOne({ email: targetEmail });
     if (existingUser) {
       return res.status(400).json({ success: false, message: "Email already exists" });
     }
 
     // Create admin user
     const adminUser = new User({
-      username: email.split("@")[0] + "-" + tenant.slug,
-      email: email.toLowerCase(),
+      username: targetUsername,
+      email: targetEmail,
       password: password,
       firstName: firstName,
       lastName: lastName,
@@ -572,10 +578,9 @@ export const removeAdminFromTenant = async (req, res) => {
       { $pull: { adminId: adminId } }
     );
 
-    // Deactivate the admin user (soft delete)
-    await User.findByIdAndUpdate(adminId, {
-      isActive: false
-    });
+    // Deactivate the admin user (soft delete) and archive login ID so it can be reused
+    await User.archiveUserCredentials(adminId);
+    await mongoose.model('Shift').updateMany({}, { $pull: { assignedInspectors: adminId } });
 
     //console.log("✅ Admin removed from tenant");
 

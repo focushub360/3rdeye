@@ -272,7 +272,31 @@ const FormSchema = new mongoose.Schema({
       value: String // Email address or phone number
     }],
     lastSent: Date,
-    nextScheduledTime: Date
+    nextScheduledTime: Date,
+    scheduleTime: { type: String, default: '09:00' },
+    frequency: { type: String, enum: ['daily', 'weekly', 'monthly', 'hourly'], default: 'daily' },
+    dateWindow: { type: String, enum: ['today', 'yesterday', 'last7', 'last30'], default: 'yesterday' },
+    includeExcel: { type: Boolean, default: true },
+    customMessage: { type: String, default: '' },
+    formIds: [{ type: String }]
+  },
+  isDeleted: {
+    type: Boolean,
+    default: false,
+    index: true
+  },
+  deletedAt: {
+    type: Date,
+    default: null
+  },
+  deletedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null
+  },
+  deletedByName: {
+    type: String,
+    default: null
   }
 }, {
   timestamps: true

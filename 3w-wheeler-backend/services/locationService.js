@@ -124,15 +124,40 @@ export const getLocationFromIp = async (ipAddress) => {
   }
 };
 
+export const getCachedLocationFromIp = (ipAddress) => {
+  if (!ipAddress ||
+      ipAddress === 'Unknown' ||
+      ipAddress === '::1' ||
+      ipAddress === '127.0.0.1' ||
+      ipAddress.startsWith('192.168.') ||
+      ipAddress.startsWith('10.') ||
+      ipAddress.startsWith('172.')) {
+    return {
+      country: 'Local/Private Network',
+      countryCode: 'XX',
+      region: 'N/A',
+      city: 'N/A',
+      latitude: null,
+      longitude: null,
+      timezone: 'UTC',
+      isp: 'Local Network'
+    };
+  }
+  return ipLocationCache.get(ipAddress) || null;
+};
+
 /**
  * Collect all submission metadata
  */
-export const collectSubmissionMetadata = async (req, { includeLocation = true } = {}) => {
+export const collectSubmissionMetadata = async (req, { includeLocation = true, deferGeoLookup = false } = {}) => {
   const ipAddress = getClientIp(req);
   const userAgent = req?.headers?.['user-agent'] || req?.get?.('user-agent') || '';
   const { browser, device, os } = parseUserAgent(userAgent);
 
-  const location = includeLocation ? await getLocationFromIp(ipAddress) : null;
+  let location = null;
+  if (includeLocation) {
+    location = deferGeoLookup ? getCachedLocationFromIp(ipAddress) : await getLocationFromIp(ipAddress);
+  }
 
   return {
     ipAddress,
