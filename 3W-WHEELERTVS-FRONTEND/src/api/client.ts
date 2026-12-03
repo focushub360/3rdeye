@@ -3197,6 +3197,18 @@ class ApiClient {
     });
   }
 
+  async startLunchBreak() {
+    return this.request<{ data: any }>("/hr/attendance/lunch-start", {
+      method: "POST",
+    });
+  }
+
+  async endLunchBreak() {
+    return this.request<{ data: any }>("/hr/attendance/lunch-end", {
+      method: "POST",
+    });
+  }
+
   async getMyHRAttendanceStatus() {
     return this.request<{ data: any }>("/hr/attendance/my-status");
   }

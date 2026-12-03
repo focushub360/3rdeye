@@ -100,6 +100,20 @@ export const checkIn = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Already checked in' });
     }
 
+    const CHECKIN_COOLDOWN_MS = 8 * 60 * 60 * 1000;
+    if (existingAttendance && existingAttendance.checkOutTime) {
+      const elapsedSinceCheckout = now.getTime() - new Date(existingAttendance.checkOutTime).getTime();
+      if (elapsedSinceCheckout < CHECKIN_COOLDOWN_MS) {
+        const remainingMs = CHECKIN_COOLDOWN_MS - elapsedSinceCheckout;
+        const hrs = Math.floor(remainingMs / (1000 * 60 * 60));
+        const mins = Math.ceil((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
+        return res.status(400).json({
+          success: false,
+          message: `Check-in is locked for 8 hours after check-out. Available again in ${hrs}h ${mins}m.`
+        });
+      }
+    }
+
     // 2.5 Auto Shift Detection based on current IST punch time
     const allShifts = tenantId ? await Shift.find({ tenantId, isActive: true }) : await Shift.find({ isActive: true });
     const currentMins = now.getHours() * 60 + now.getMinutes();
@@ -251,7 +265,11 @@ export const checkIn = async (req, res) => {
       checkOutLat: null,
       checkOutLng: null,
       checkOutPlace: null,
-      checkOutAccuracy: null
+      checkOutAccuracy: null,
+      lunchBreakStart: null,
+      lunchBreakEnd: null,
+      lunchBreakMinutes: 0,
+      isOnLunchBreak: false
     };
 
     console.log('checkIn - creating/updating attendance:', attendanceData);
@@ -329,6 +347,13 @@ export const checkOut = async (req, res) => {
     attendance.checkOutPlace = place || 'Position Captured';
     attendance.checkOutAccuracy = accuracy;
 
+    if (attendance.isOnLunchBreak && attendance.lunchBreakStart) {
+      attendance.lunchBreakEnd = now;
+      const lunchMs = Math.max(0, now.getTime() - new Date(attendance.lunchBreakStart).getTime());
+      attendance.lunchBreakMinutes = Math.round(lunchMs / 60000);
+      attendance.isOnLunchBreak = false;
+    }
+
     // Calculate working hours and add to previously accumulated hours
     const workingHoursMs = Math.max(0, attendance.checkOutTime - attendance.checkInTime);
     const rawSessionHours = workingHoursMs / (1000 * 60 * 60);
@@ -399,6 +424,107 @@ export const checkOut = async (req, res) => {
 };
 
 /**
+ * Start 45-minute lunch break during active shift
+ */
+export const startLunchBreak = async (req, res) => {
+  try {
+    const inspectorId = req.user._id;
+    const now = getISTNow();
+    const today = getISTToday();
+
+    let attendance = await Attendance.findOne({
+      inspector: inspectorId,
+      date: { $gte: today },
+      checkInTime: { $exists: true, $ne: null },
+      checkOutTime: null
+    });
+
+    if (!attendance) {
+      attendance = await Attendance.findOne({
+        inspector: inspectorId,
+        checkInTime: { $exists: true, $ne: null },
+        checkOutTime: null
+      }).sort({ date: -1, checkInTime: -1 });
+    }
+
+    if (!attendance) {
+      return res.status(400).json({ success: false, message: 'Please check in first before starting lunch break' });
+    }
+
+    if (attendance.isOnLunchBreak) {
+      return res.status(400).json({ success: false, message: 'Lunch break is already active' });
+    }
+
+    if (attendance.lunchBreakStart && attendance.lunchBreakEnd) {
+      return res.status(400).json({ success: false, message: 'Lunch break already taken for this shift' });
+    }
+
+    attendance.lunchBreakStart = now;
+    attendance.lunchBreakEnd = null;
+    attendance.isOnLunchBreak = true;
+    attendance.punches = attendance.punches || [];
+    attendance.punches.push({
+      type: 'lunch-start',
+      time: now,
+      place: 'Lunch Break Started (45 mins)'
+    });
+
+    await attendance.save();
+    res.json({ success: true, data: attendance });
+  } catch (error) {
+    console.error('Start lunch break error:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * End lunch break during active shift
+ */
+export const endLunchBreak = async (req, res) => {
+  try {
+    const inspectorId = req.user._id;
+    const now = getISTNow();
+    const today = getISTToday();
+
+    let attendance = await Attendance.findOne({
+      inspector: inspectorId,
+      date: { $gte: today },
+      checkInTime: { $exists: true, $ne: null },
+      checkOutTime: null
+    });
+
+    if (!attendance) {
+      attendance = await Attendance.findOne({
+        inspector: inspectorId,
+        checkInTime: { $exists: true, $ne: null },
+        checkOutTime: null
+      }).sort({ date: -1, checkInTime: -1 });
+    }
+
+    if (!attendance || !attendance.isOnLunchBreak || !attendance.lunchBreakStart) {
+      return res.status(400).json({ success: false, message: 'No active lunch break found' });
+    }
+
+    attendance.lunchBreakEnd = now;
+    const lunchMs = Math.max(0, now.getTime() - new Date(attendance.lunchBreakStart).getTime());
+    attendance.lunchBreakMinutes = Math.round(lunchMs / 60000);
+    attendance.isOnLunchBreak = false;
+    attendance.punches = attendance.punches || [];
+    attendance.punches.push({
+      type: 'lunch-end',
+      time: now,
+      place: `Lunch Break Ended (${attendance.lunchBreakMinutes} mins)`
+    });
+
+    await attendance.save();
+    res.json({ success: true, data: attendance });
+  } catch (error) {
+    console.error('End lunch break error:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
  * Get today's status for the inspector
  */
 export const getMyStatus = async (req, res) => {
@@ -461,9 +587,26 @@ export const getMyStatus = async (req, res) => {
       }
     }
 
-    // Let them check in if they have not checked in yet today, OR if they have checked out and can check in again
-    let canCheckIn = !!shift && (!attendance || !attendance.checkInTime || !!attendance.checkOutTime);
+    // 8-hour cooldown after check-out before Check-In reappears
+    const CHECKIN_COOLDOWN_MS = 8 * 60 * 60 * 1000;
+    let nextCheckInAt = null;
+    let checkInCooldownRemainingMs = 0;
+    if (attendance && attendance.checkOutTime) {
+      const checkOutMs = new Date(attendance.checkOutTime).getTime();
+      const unlockMs = checkOutMs + CHECKIN_COOLDOWN_MS;
+      if (now.getTime() < unlockMs) {
+        checkInCooldownRemainingMs = unlockMs - now.getTime();
+        nextCheckInAt = new Date(unlockMs).toISOString();
+      }
+    }
+
+    let canCheckIn = !!shift && (!attendance || !attendance.checkInTime || (!!attendance.checkOutTime && checkInCooldownRemainingMs === 0));
     let canCheckOut = !!attendance && !!attendance.checkInTime && !attendance.checkOutTime;
+    const isOnLunchBreak = !!(canCheckOut && attendance?.isOnLunchBreak);
+    const lunchBreakTaken = !!(attendance?.lunchBreakStart && attendance?.lunchBreakEnd);
+    const lunchElapsedSeconds = isOnLunchBreak && attendance?.lunchBreakStart
+      ? Math.max(0, Math.floor((now.getTime() - new Date(attendance.lunchBreakStart).getTime()) / 1000))
+      : 0;
 
     res.json({
       success: true,
@@ -471,7 +614,12 @@ export const getMyStatus = async (req, res) => {
         shift,
         attendance,
         canCheckIn,
-        canCheckOut
+        canCheckOut,
+        nextCheckInAt,
+        checkInCooldownRemainingMs,
+        isOnLunchBreak,
+        lunchBreakTaken,
+        lunchElapsedSeconds
       }
     });
   } catch (error) {

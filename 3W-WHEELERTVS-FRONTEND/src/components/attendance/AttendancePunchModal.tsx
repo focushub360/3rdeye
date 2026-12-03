@@ -10,8 +10,9 @@ import {
   Layers,
   Timer,
   RefreshCw,
+  UtensilsCrossed,
 } from "lucide-react";
-import { useAttendanceStatus, AttendanceRecord } from "../../context/AttendanceContext";
+import { useAttendanceStatus } from "../../context/AttendanceContext";
 import { useAuth } from "../../context/AuthContext";
 
 interface AttendancePunchModalProps {
@@ -31,11 +32,17 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
     shift,
     canCheckIn,
     canCheckOut,
+    checkInCooldownRemainingMs,
+    isOnLunchBreak,
+    lunchBreakTaken,
+    lunchRemainingSeconds,
     checkInTime,
     elapsedTime,
     refreshStatus,
     punchIn,
     punchOut,
+    startLunch,
+    endLunch,
   } = useAttendanceStatus();
 
   const [currentTime, setCurrentTime] = useState("");
@@ -44,7 +51,6 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
   const [locationCoords, setLocationCoords] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [checkedOutSummary, setCheckedOutSummary] = useState<AttendanceRecord | null>(null);
 
   // Live IST Clock
   useEffect(() => {
@@ -77,7 +83,6 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setActionError(null);
-    setCheckedOutSummary(null);
 
     if (navigator.geolocation) {
       setGpsStatus("fetching");
@@ -128,14 +133,7 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
       setActionError(null);
       const res = await punchOut(locationCoords || undefined);
       if (res.success) {
-        setCheckedOutSummary(
-          res.data || {
-            checkInTime: attendance?.checkInTime,
-            checkOutTime: new Date().toISOString(),
-            workingHours: attendance?.workingHours,
-            shiftName: shiftDisplayName,
-          }
-        );
+        onClose();
       } else {
         setActionError(res.message || "Failed to check out");
       }
@@ -146,14 +144,47 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
     }
   };
 
-  const formatShortTime = (value?: string | null) => {
-    if (!value) return "--";
-    return new Date(value).toLocaleTimeString("en-IN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: true,
-    });
+  const formatCooldown = (ms: number) => {
+    const totalMins = Math.ceil(ms / 60000);
+    const hrs = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    return `${hrs}h ${mins}m`;
+  };
+
+  const formatLunchCountdown = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  };
+
+  const handleStartLunch = async () => {
+    try {
+      setSubmitting(true);
+      setActionError(null);
+      const res = await startLunch();
+      if (!res.success) {
+        setActionError(res.message || "Failed to start lunch break");
+      }
+    } catch (err: any) {
+      setActionError(err?.message || "An unexpected error occurred");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleEndLunch = async () => {
+    try {
+      setSubmitting(true);
+      setActionError(null);
+      const res = await endLunch();
+      if (!res.success) {
+        setActionError(res.message || "Failed to end lunch break");
+      }
+    } catch (err: any) {
+      setActionError(err?.message || "An unexpected error occurred");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const shiftDisplayName =
@@ -197,68 +228,6 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
           </button>
         </div>
 
-        {checkedOutSummary ? (
-          <div className="p-6 space-y-5">
-            <div className="flex flex-col items-center text-center py-6 px-4 bg-emerald-50/70 dark:bg-emerald-950/30 rounded-2xl border border-emerald-200 dark:border-emerald-800/60">
-              <div className="w-14 h-14 rounded-full bg-emerald-100 dark:bg-emerald-900/60 flex items-center justify-center mb-3">
-                <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
-              </div>
-              <h4 className="text-xl font-bold text-slate-900 dark:text-white">
-                Checked Out Successfully!
-              </h4>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Your attendance has been recorded for {currentDate || "today"}.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                  Check In
-                </div>
-                <div className="text-sm font-bold text-slate-800 dark:text-white mt-1 font-mono">
-                  {formatShortTime(checkedOutSummary.checkInTime || attendance?.checkInTime)}
-                </div>
-              </div>
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                  Check Out
-                </div>
-                <div className="text-sm font-bold text-rose-600 dark:text-rose-400 mt-1 font-mono">
-                  {formatShortTime(checkedOutSummary.checkOutTime)}
-                </div>
-              </div>
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                  Total Hours
-                </div>
-                <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
-                  {checkedOutSummary.workingHours !== undefined
-                    ? `${checkedOutSummary.workingHours} hrs`
-                    : "--"}
-                </div>
-              </div>
-            </div>
-
-            {checkedOutSummary.checkOutPlace && (
-              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800">
-                <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span className="truncate">{checkedOutSummary.checkOutPlace}</span>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                setCheckedOutSummary(null);
-                onClose();
-              }}
-              className="w-full py-3 px-6 rounded-xl font-bold text-sm text-white bg-slate-900 hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 transition-colors"
-            >
-              Done
-            </button>
-          </div>
-        ) : (
         <div className="p-6 space-y-5">
           {/* Live Clock Card */}
           <div className="flex flex-col items-center justify-center py-8 bg-slate-50 dark:bg-slate-800/50 rounded-2xl relative">
@@ -390,49 +359,87 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
           )}
 
           {/* Action Buttons */}
-          <div className="pt-2">
+          <div className="pt-2 space-y-2.5">
             {!isCheckedIn ? (
-              <button
-                type="button"
-                onClick={handlePunchIn}
-                disabled={submitting || loading}
-                className="w-full flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-bold text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {submitting ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    Recording Punch In...
-                  </>
-                ) : (
-                  <>
-                    <LogIn className="w-5 h-5" />
-                    Punch In Now
-                  </>
-                )}
-              </button>
+              !canCheckIn && checkInCooldownRemainingMs > 0 ? (
+                <div className="w-full py-3.5 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
+                  <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Checked Out — Check-In available in {formatCooldown(checkInCooldownRemainingMs)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    8-hour rest period active after check-out
+                  </p>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handlePunchIn}
+                  disabled={submitting || loading}
+                  className="w-full flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-bold text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {submitting ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      Recording Punch In...
+                    </>
+                  ) : (
+                    <>
+                      <LogIn className="w-5 h-5" />
+                      Punch In Now
+                    </>
+                  )}
+                </button>
+              )
             ) : (
-              <button
-                type="button"
-                onClick={handlePunchOut}
-                disabled={submitting || loading}
-                className="w-full flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-bold text-sm text-white bg-rose-600 hover:bg-rose-700 active:bg-rose-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {submitting ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    Recording Punch Out...
-                  </>
+              <>
+                {isOnLunchBreak ? (
+                  <button
+                    type="button"
+                    onClick={handleEndLunch}
+                    disabled={submitting || loading}
+                    className="w-full flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-bold text-sm text-amber-950 bg-amber-300 hover:bg-amber-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <UtensilsCrossed className="w-4 h-4" />
+                    End Lunch Break ({formatLunchCountdown(lunchRemainingSeconds)} left)
+                  </button>
+                ) : !lunchBreakTaken ? (
+                  <button
+                    type="button"
+                    onClick={handleStartLunch}
+                    disabled={submitting || loading}
+                    className="w-full flex items-center justify-center gap-2 py-2.5 px-6 rounded-xl font-bold text-sm text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <UtensilsCrossed className="w-4 h-4 text-amber-700" />
+                    Lunch Break (45 mins)
+                  </button>
                 ) : (
-                  <>
-                    <LogOut className="w-5 h-5" />
-                    Punch Out Now
-                  </>
+                  <div className="w-full py-2 px-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-center text-xs font-semibold text-amber-800 dark:text-amber-300">
+                    Lunch break completed ({attendance?.lunchBreakMinutes || 0} mins)
+                  </div>
                 )}
-              </button>
+
+                <button
+                  type="button"
+                  onClick={handlePunchOut}
+                  disabled={submitting || loading}
+                  className="w-full flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-bold text-sm text-white bg-rose-600 hover:bg-rose-700 active:bg-rose-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {submitting ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      Recording Punch Out...
+                    </>
+                  ) : (
+                    <>
+                      <LogOut className="w-5 h-5" />
+                      Punch Out Now
+                    </>
+                  )}
+                </button>
+              </>
             )}
           </div>
         </div>
-        )}
       </div>
     </div>
   );

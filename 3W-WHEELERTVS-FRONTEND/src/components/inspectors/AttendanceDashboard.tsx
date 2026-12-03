@@ -12,6 +12,7 @@ import {
   Calendar,
   Navigation,
   Eye,
+  UtensilsCrossed,
 } from "lucide-react";
 import { useAttendanceStatus } from "../../context/AttendanceContext";
 const formatLocalTime = (dateInput: string | Date | null | undefined) => {
@@ -105,7 +106,16 @@ export default function AttendanceDashboard({
     type: "success" | "error";
     text: string;
   } | null>(null);
-  const { refreshStatus } = useAttendanceStatus();
+  const {
+    refreshStatus,
+    canCheckIn: contextCanCheckIn,
+    checkInCooldownRemainingMs,
+    isOnLunchBreak,
+    lunchBreakTaken,
+    lunchRemainingSeconds,
+    startLunch,
+    endLunch,
+  } = useAttendanceStatus();
 
   // OTP Verification
   const [showOTPScreen, setShowOTPScreen] = useState(false);
@@ -513,18 +523,31 @@ export default function AttendanceDashboard({
                     </p>
                   </div>
                 )}
-                <button
-                  disabled={!shift || !location || !isWithinRadius || punching}
-                  onClick={handlePunchIn}
-                  className="w-full h-20 bg-green-600 hover:bg-green-700 disabled:bg-gray-200 text-white rounded-3xl font-black text-xl shadow-lg shadow-green-100 transition-all flex items-center justify-center gap-3 active:scale-95"
-                >
-                  {punching ? (
-                    <Loader2 className="animate-spin" />
-                  ) : (
-                    <LogIn size={28} />
-                  )}
-                  {attendance?.checkOutTime ? "Clock In Again" : "Clock In"}
-                </button>
+                {(!attendance?.checkOutTime || (contextCanCheckIn && checkInCooldownRemainingMs <= 0)) ? (
+                  <button
+                    disabled={!shift || !location || !isWithinRadius || punching}
+                    onClick={handlePunchIn}
+                    className="w-full h-20 bg-green-600 hover:bg-green-700 disabled:bg-gray-200 text-white rounded-3xl font-black text-xl shadow-lg shadow-green-100 transition-all flex items-center justify-center gap-3 active:scale-95"
+                  >
+                    {punching ? (
+                      <Loader2 className="animate-spin" />
+                    ) : (
+                      <LogIn size={28} />
+                    )}
+                    {attendance?.checkOutTime ? "Clock In Again" : "Clock In"}
+                  </button>
+                ) : (
+                  <div className="p-4 bg-slate-100 border border-slate-200 rounded-2xl text-center">
+                    <p className="text-sm font-bold text-slate-700">
+                      Checked Out — Check-In available in{" "}
+                      {Math.floor(Math.ceil(checkInCooldownRemainingMs / 60000) / 60)}h{" "}
+                      {Math.ceil(checkInCooldownRemainingMs / 60000) % 60}m
+                    </p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      8-hour rest period active after check-out
+                    </p>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
@@ -540,6 +563,45 @@ export default function AttendanceDashboard({
                     {attendance.checkInPlace || "Location Captured"}
                   </p>
                 </div>
+                {isOnLunchBreak ? (
+                  <button
+                    disabled={punching}
+                    onClick={async () => {
+                      setPunching(true);
+                      const res = await endLunch();
+                      if (res.success) {
+                        setStatusMessage({ type: "success", text: "Lunch break ended!" });
+                        fetchStatus();
+                      } else {
+                        setStatusMessage({ type: "error", text: res.message || "Failed to end lunch break" });
+                      }
+                      setPunching(false);
+                    }}
+                    className="w-full h-14 bg-amber-300 hover:bg-amber-400 text-amber-950 rounded-2xl font-bold text-base transition-all flex items-center justify-center gap-2"
+                  >
+                    <UtensilsCrossed size={20} />
+                    End Lunch Break ({String(Math.floor(lunchRemainingSeconds / 60)).padStart(2, "0")}:{String(lunchRemainingSeconds % 60).padStart(2, "0")} left)
+                  </button>
+                ) : !lunchBreakTaken ? (
+                  <button
+                    disabled={punching}
+                    onClick={async () => {
+                      setPunching(true);
+                      const res = await startLunch();
+                      if (res.success) {
+                        setStatusMessage({ type: "success", text: "Lunch break started (45 mins)!" });
+                        fetchStatus();
+                      } else {
+                        setStatusMessage({ type: "error", text: res.message || "Failed to start lunch break" });
+                      }
+                      setPunching(false);
+                    }}
+                    className="w-full h-14 bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-900 rounded-2xl font-bold text-base transition-all flex items-center justify-center gap-2"
+                  >
+                    <UtensilsCrossed size={20} />
+                    Lunch Break (45 mins)
+                  </button>
+                ) : null}
                 <button
                   disabled={punching}
                   onClick={handlePunchOut}

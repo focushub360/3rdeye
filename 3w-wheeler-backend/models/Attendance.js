@@ -52,6 +52,22 @@ const attendanceSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  lunchBreakStart: {
+    type: Date,
+    default: null
+  },
+  lunchBreakEnd: {
+    type: Date,
+    default: null
+  },
+  lunchBreakMinutes: {
+    type: Number,
+    default: 0
+  },
+  isOnLunchBreak: {
+    type: Boolean,
+    default: false
+  },
   status: {
     type: String,
     enum: ['present', 'late', 'half-day', 'absent'],
@@ -61,7 +77,7 @@ const attendanceSchema = new mongoose.Schema({
   punches: [{
     type: {
       type: String,
-      enum: ['in', 'out'],
+      enum: ['in', 'out', 'lunch-start', 'lunch-end'],
       required: true
     },
     time: {

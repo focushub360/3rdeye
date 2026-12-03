@@ -15,7 +15,7 @@ export interface AttendanceRecord {
   shiftStartTime?: string;
   shiftEndTime?: string;
   punches?: Array<{
-    type: "in" | "out";
+    type: "in" | "out" | "lunch-start" | "lunch-end";
     time: string;
     lat?: number;
     lng?: number;
@@ -45,11 +45,17 @@ interface AttendanceContextType {
   shift: ShiftRecord | null;
   canCheckIn: boolean;
   canCheckOut: boolean;
+  checkInCooldownRemainingMs: number;
+  isOnLunchBreak: boolean;
+  lunchBreakTaken: boolean;
+  lunchRemainingSeconds: number;
   checkInTime: string | null;
   elapsedTime: string;
   refreshStatus: () => Promise<void>;
   punchIn: (customLocation?: { lat?: number; lng?: number; accuracy?: number; otp?: string }) => Promise<{ success: boolean; message?: string; data?: AttendanceRecord }>;
   punchOut: (customLocation?: { lat?: number; lng?: number; accuracy?: number }) => Promise<{ success: boolean; message?: string; data?: AttendanceRecord }>;
+  startLunch: () => Promise<{ success: boolean; message?: string }>;
+  endLunch: () => Promise<{ success: boolean; message?: string }>;
 }
 
 const AttendanceContext = createContext<AttendanceContextType>({
@@ -59,11 +65,17 @@ const AttendanceContext = createContext<AttendanceContextType>({
   shift: null,
   canCheckIn: false,
   canCheckOut: false,
+  checkInCooldownRemainingMs: 0,
+  isOnLunchBreak: false,
+  lunchBreakTaken: false,
+  lunchRemainingSeconds: 45 * 60,
   checkInTime: null,
   elapsedTime: "",
   refreshStatus: async () => {},
   punchIn: async () => ({ success: false, message: "Not initialized" }),
   punchOut: async () => ({ success: false, message: "Not initialized" }),
+  startLunch: async () => ({ success: false, message: "Not initialized" }),
+  endLunch: async () => ({ success: false, message: "Not initialized" }),
 });
 
 const getBrowserLocation = (): Promise<{ lat: number; lng: number; accuracy: number }> => {
@@ -96,6 +108,10 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
   const [shift, setShift] = useState<ShiftRecord | null>(null);
   const [canCheckIn, setCanCheckIn] = useState(false);
   const [canCheckOut, setCanCheckOut] = useState(false);
+  const [checkInCooldownRemainingMs, setCheckInCooldownRemainingMs] = useState(0);
+  const [isOnLunchBreak, setIsOnLunchBreak] = useState(false);
+  const [lunchBreakTaken, setLunchBreakTaken] = useState(false);
+  const [lunchRemainingSeconds, setLunchRemainingSeconds] = useState(45 * 60);
   const [loading, setLoading] = useState(true);
   const [elapsedTime, setElapsedTime] = useState("");
 
@@ -106,6 +122,10 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
       setShift(null);
       setCanCheckIn(false);
       setCanCheckOut(false);
+      setCheckInCooldownRemainingMs(0);
+      setIsOnLunchBreak(false);
+      setLunchBreakTaken(false);
+      setLunchRemainingSeconds(45 * 60);
       setLoading(false);
       return;
     }
@@ -118,12 +138,20 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
       const att: AttendanceRecord | null = statusData?.attendance || null;
       const sh: ShiftRecord | null = statusData?.shift || null;
       const checkedIn = !!(att?.checkInTime && !att?.checkOutTime);
+      const cooldownMs = Math.max(0, Number(statusData?.checkInCooldownRemainingMs || 0));
+      const onLunch = !!(statusData?.isOnLunchBreak ?? (checkedIn && att?.isOnLunchBreak));
+      const lunchTaken = !!(statusData?.lunchBreakTaken ?? (att?.lunchBreakStart && att?.lunchBreakEnd));
+      const lunchElapsed = Math.max(0, Number(statusData?.lunchElapsedSeconds || 0));
 
       setAttendance(att);
       setShift(sh);
       setIsCheckedIn(checkedIn);
-      setCanCheckIn(statusData?.canCheckIn !== undefined ? !!statusData.canCheckIn : !checkedIn);
+      setCanCheckIn(statusData?.canCheckIn !== undefined ? !!statusData.canCheckIn : (!checkedIn && cooldownMs === 0));
       setCanCheckOut(statusData?.canCheckOut !== undefined ? !!statusData.canCheckOut : checkedIn);
+      setCheckInCooldownRemainingMs(cooldownMs);
+      setIsOnLunchBreak(onLunch);
+      setLunchBreakTaken(lunchTaken);
+      setLunchRemainingSeconds(Math.max(0, 45 * 60 - lunchElapsed));
     } catch (error) {
       console.error("Error fetching attendance status:", error);
       setIsCheckedIn(false);
@@ -212,6 +240,52 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
     }
   };
 
+  const startLunch = async () => {
+    try {
+      setLoading(true);
+      await apiClient.startLunchBreak();
+      await refreshStatus();
+      return { success: true };
+    } catch (err: any) {
+      console.error("Start Lunch failed:", err);
+      return { success: false, message: err?.message || "Failed to start lunch break" };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const endLunch = async () => {
+    try {
+      setLoading(true);
+      await apiClient.endLunchBreak();
+      await refreshStatus();
+      return { success: true };
+    } catch (err: any) {
+      console.error("End Lunch failed:", err);
+      return { success: false, message: err?.message || "Failed to end lunch break" };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Live 1-second ticker for 45-min lunch countdown & 8-hr check-in cooldown
+  useEffect(() => {
+    if (!isOnLunchBreak && checkInCooldownRemainingMs <= 0) return;
+    const timer = setInterval(() => {
+      if (isOnLunchBreak) {
+        setLunchRemainingSeconds((prev) => Math.max(0, prev - 1));
+      }
+      if (checkInCooldownRemainingMs > 0) {
+        setCheckInCooldownRemainingMs((prev) => {
+          const next = Math.max(0, prev - 1000);
+          if (next === 0) setCanCheckIn(true);
+          return next;
+        });
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isOnLunchBreak, checkInCooldownRemainingMs > 0]);
+
   const checkInTime = attendance?.checkInTime
     ? new Date(attendance.checkInTime).toLocaleTimeString("en-IN", {
         hour: "2-digit",
@@ -229,11 +303,17 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
         shift,
         canCheckIn,
         canCheckOut,
+        checkInCooldownRemainingMs,
+        isOnLunchBreak,
+        lunchBreakTaken,
+        lunchRemainingSeconds,
         checkInTime,
         elapsedTime,
         refreshStatus,
         punchIn,
         punchOut,
+        startLunch,
+        endLunch,
       }}
     >
       {children}

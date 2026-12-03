@@ -16,8 +16,10 @@ import {
   ArrowUpRight,
   CalendarCheck,
   RefreshCw,
+  UtensilsCrossed,
 } from "lucide-react";
 import { apiClient } from "../../api/client";
+import { useAttendanceStatus } from "../../context/AttendanceContext";
 
 interface AttendanceRecord {
   _id: string;
@@ -77,6 +79,25 @@ interface DailyAndMonthlyAttendanceCardProps {
 export const DailyAndMonthlyAttendanceCard: React.FC<
   DailyAndMonthlyAttendanceCardProps
 > = ({ user, isCheckedIn, checkInTime, elapsedTime, onOpenPunchModal }) => {
+  const {
+    canCheckIn,
+    checkInCooldownRemainingMs,
+    isOnLunchBreak,
+    lunchRemainingSeconds,
+  } = useAttendanceStatus();
+
+  const formatCooldown = (ms: number) => {
+    const totalMins = Math.ceil(ms / 60000);
+    const hrs = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    return `${hrs}h ${mins}m`;
+  };
+
+  const formatLunchCountdown = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  };
   const [currentMonth, setCurrentMonth] = useState(() => new Date().getMonth() + 1);
   const [currentYear, setCurrentYear] = useState(() => new Date().getFullYear());
   const [data, setData] = useState<MonthlyAttendanceData | null>(null);
@@ -272,31 +293,47 @@ export const DailyAndMonthlyAttendanceCard: React.FC<
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-purple-600" : ""}`} />
           </button>
 
-          {/* Punch Button */}
-          <button
-            type="button"
-            onClick={onOpenPunchModal}
-            className={`flex items-center gap-2 px-5 py-2 rounded-xl font-bold text-xs transition-all shadow-sm border ${
-              isCheckedIn
-                ? "bg-emerald-100 text-emerald-900 border-emerald-300 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-700"
-                : "bg-slate-900 text-white hover:bg-slate-800 border-slate-900 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100"
-            }`}
-          >
-            {isCheckedIn ? (
-              <>
-                <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                </span>
-                <span>Checked In</span>
-              </>
-            ) : (
-              <>
-                <Clock className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600" />
-                <span>Check In Now</span>
-              </>
-            )}
-          </button>
+          {/* Punch / Lunch / Cooldown Button */}
+          {isCheckedIn ? (
+            <button
+              type="button"
+              onClick={onOpenPunchModal}
+              className={`flex items-center gap-2 px-5 py-2 rounded-xl font-bold text-xs transition-all shadow-sm border ${
+                isOnLunchBreak
+                  ? "bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700"
+                  : "bg-emerald-100 text-emerald-900 border-emerald-300 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-700"
+              }`}
+            >
+              {isOnLunchBreak ? (
+                <>
+                  <UtensilsCrossed className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Lunch ({formatLunchCountdown(lunchRemainingSeconds)})</span>
+                </>
+              ) : (
+                <>
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                  </span>
+                  <span>Checked In</span>
+                </>
+              )}
+            </button>
+          ) : canCheckIn || checkInCooldownRemainingMs <= 0 ? (
+            <button
+              type="button"
+              onClick={onOpenPunchModal}
+              className="flex items-center gap-2 px-5 py-2 rounded-xl font-bold text-xs transition-all shadow-sm border bg-slate-900 text-white hover:bg-slate-800 border-slate-900 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100"
+            >
+              <Clock className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600" />
+              <span>Check In Now</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-1.5 px-4 py-2 rounded-xl font-bold text-xs bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Checked Out • Next in {formatCooldown(checkInCooldownRemainingMs)}</span>
+            </div>
+          )}
 
           {/* Expand Details Toggle */}
           <button

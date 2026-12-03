@@ -28,6 +28,8 @@ router.delete('/shifts/:id/remove', authenticate, adminOnly, shiftController.rem
  */
 router.post('/attendance/checkin', authenticate, attendanceController.checkIn);
 router.post('/attendance/checkout', authenticate, attendanceController.checkOut);
+router.post('/attendance/lunch-start', authenticate, attendanceController.startLunchBreak);
+router.post('/attendance/lunch-end', authenticate, attendanceController.endLunchBreak);
 router.post('/attendance/send-otp', authenticate, attendanceController.sendAttendanceOTP);
 router.get('/attendance/my-status', authenticate, attendanceController.getMyStatus);
 router.get('/attendance/my-history', authenticate, attendanceController.getMyHistory);
