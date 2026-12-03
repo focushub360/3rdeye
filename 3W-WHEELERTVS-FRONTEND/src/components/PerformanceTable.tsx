@@ -2230,7 +2230,8 @@ const PerformanceTable = ({
   ]);
 
   // Render logic
-  if (!useInternalTrackingEndpoint && user?.role !== "admin" && user?.role !== "superadmin") return null;
+  const canViewPerformanceTable = ["admin", "superadmin", "subadmin", "tenant_admin", "manager", "staff", "inspector"].includes(user?.role || "");
+  if (!useInternalTrackingEndpoint && !canViewPerformanceTable) return null;
 
   if (!showPerformanceTable) {
     return (

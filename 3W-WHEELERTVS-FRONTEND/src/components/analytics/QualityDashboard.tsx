@@ -20,6 +20,7 @@ import {
   Layers,
   LayoutGrid,
   ChevronDown,
+  ChevronRight,
   X,
   Filter,
   Users,
@@ -76,14 +77,66 @@ interface DailyTrendItem {
   passRate: number;
 }
 
+interface DailySubmitterItem {
+  submitterName: string;
+  biwCount: number;
+  biwAccepted?: number;
+  biwRejected?: number;
+  biwReworked?: number;
+  tvsCount: number;
+  tvsAccepted?: number;
+  tvsRejected?: number;
+  tvsReworked?: number;
+}
+
+interface DailyReviewerItem {
+  reviewerName: string;
+  biwCount: number;
+  biwAccepted?: number;
+  biwRejected?: number;
+  biwReworked?: number;
+  tvsCount: number;
+  tvsAccepted?: number;
+  tvsRejected?: number;
+  tvsReworked?: number;
+  submitters?: DailySubmitterItem[];
+}
+
 interface DailyReviewEntryItem {
   date: string;
   biwTotal: number;
+  biwAccepted?: number;
+  biwRejected?: number;
+  biwReworked?: number;
   tvsTotal: number;
+  tvsAccepted?: number;
+  tvsRejected?: number;
+  tvsReworked?: number;
   forms: Array<{
+    formId?: string;
     formTitle: string;
+    tenantName?: string;
     biwCount: number;
+    biwAccepted?: number;
+    biwRejected?: number;
+    biwReworked?: number;
     tvsCount: number;
+    tvsAccepted?: number;
+    tvsRejected?: number;
+    tvsReworked?: number;
+    reviewers?: DailyReviewerItem[];
+  }>;
+  tenants?: Array<{
+    tenantName: string;
+    biwCount: number;
+    biwAccepted?: number;
+    biwRejected?: number;
+    biwReworked?: number;
+    tvsCount: number;
+    tvsAccepted?: number;
+    tvsRejected?: number;
+    tvsReworked?: number;
+    reviewers?: DailyReviewerItem[];
   }>;
 }
 
@@ -160,7 +213,7 @@ const qualitySummaryClientCache = new Map<string, {
   timestamp: number;
 }>();
 
-const SWR_STORAGE_KEY_PREFIX = 'quality_summary_swr_v27_';
+const SWR_STORAGE_KEY_PREFIX = 'quality_summary_swr_v31_';
 
 const isValidSummaryData = (item: any): boolean => {
   const d = item?.data || item;
@@ -458,6 +511,8 @@ export const QualityDashboard: React.FC = () => {
   const [biwInspectorSearch, setBiwInspectorSearch] = useState<string>('');
   const [selectedReviewDay, setSelectedReviewDay] = useState<string>('all');
   const [reviewDayWindow, setReviewDayWindow] = useState<'all' | 10 | 15 | 30 | 50>('all');
+  const [reviewBreakdownTab, setReviewBreakdownTab] = useState<'forms' | 'tenants'>('forms');
+  const [expandedReviewRows, setExpandedReviewRows] = useState<Record<string, boolean>>({});
 
   const biwFormItems = useMemo(() => {
     if (!enrichedFormsSummary) return [];
@@ -2081,19 +2136,58 @@ export const QualityDashboard: React.FC = () => {
       }
     };
 
+    const navigateToReviewedResponses = (
+      formId: string | undefined,
+      dayIso: string,
+      kind: 'biw' | 'tvs' | 'all',
+      outcome: 'reviewed' | 'accepted' | 'rejected' | 'rework' = 'reviewed'
+    ) => {
+      if (!formId) return;
+      const statusParam = kind === 'biw'
+        ? `&biwStatus=${outcome}`
+        : kind === 'tvs'
+          ? `&tvsStatus=${outcome}`
+          : '';
+      navigate(`/forms/${formId}/analytics?tab=responses${statusParam}&reviewDate=${dayIso}`);
+    };
+
     return (
       <div className="bg-white rounded-xl p-5 border border-gray-200 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 pb-3 border-b border-gray-100">
           <div>
             <h4 className="font-bold text-gray-900 flex items-center gap-2">
               <Calendar className={`w-5 h-5 ${focusMode === 'tvs' ? 'text-purple-600' : 'text-blue-600'}`} />
-              <span>Day-Wise BIW &amp; TVS Reviews Entered (Form-Wise)</span>
+              <span>Day-Wise BIW &amp; TVS Reviews Entered</span>
             </h4>
             <p className="text-xs text-gray-500 mt-0.5">
-              Daily form-wise count of BIW and TVS reviews entered by your organization
+              Daily {reviewBreakdownTab === 'forms' ? 'form-wise' : 'tenant-wise'} count of BIW and TVS reviews entered by your organization (click counts to view responses)
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <div className="flex items-center bg-gray-100 p-0.5 rounded-lg text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setReviewBreakdownTab('forms')}
+                className={`px-2.5 py-1 rounded-md transition-all ${
+                  reviewBreakdownTab === 'forms'
+                    ? 'bg-white text-purple-700 shadow-xs font-bold'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Form-Wise
+              </button>
+              <button
+                type="button"
+                onClick={() => setReviewBreakdownTab('tenants')}
+                className={`px-2.5 py-1 rounded-md transition-all ${
+                  reviewBreakdownTab === 'tenants'
+                    ? 'bg-white text-purple-700 shadow-xs font-bold'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Tenant-Wise
+              </button>
+            </div>
             <div className="flex items-center bg-gray-100 p-0.5 rounded-lg text-xs font-semibold">
               {([10, 15, 30, 50, 'all'] as const).map((win) => (
                 <button
@@ -2145,47 +2239,394 @@ export const QualityDashboard: React.FC = () => {
             No BIW or TVS reviews entered by your organization in this period.
           </div>
         ) : (
-          <div className="max-h-[420px] overflow-y-auto pr-1 space-y-3">
-            {entries.map((day) => (
-              <div
-                key={day.date}
-                className="rounded-xl border border-gray-200 bg-gray-50/50 p-3.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                  <span className="font-bold text-sm text-gray-900">
-                    {formatDayLabel(day.date)}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-                      BIW Entered: {day.biwTotal.toLocaleString()}
-                    </span>
-                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
-                      TVS Entered: {day.tvsTotal.toLocaleString()}
-                    </span>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {(day.forms || []).map((f, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-gray-200 text-xs"
-                    >
-                      <span className="font-semibold text-gray-800 truncate" title={f.formTitle}>
-                        {f.formTitle}
-                      </span>
-                      <div className="flex items-center gap-1.5 flex-shrink-0 font-bold tabular-nums">
-                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-100">
-                          BIW: {f.biwCount}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-100">
-                          TVS: {f.tvsCount}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
+          <div className="overflow-x-auto max-h-[460px] overflow-y-auto rounded-xl border border-gray-200">
+            <table className="min-w-full divide-y divide-gray-200 text-xs">
+              <thead className="bg-gray-50 sticky top-0 z-10">
+                <tr>
+                  <th className="px-4 py-2.5 text-left font-bold uppercase tracking-wider text-gray-600">
+                    {reviewBreakdownTab === 'forms' ? 'Date / Form Name' : 'Date / Tenant Name'}
+                  </th>
+                  <th className="px-3 py-2.5 text-center font-bold uppercase tracking-wider text-blue-700 bg-blue-50/70 border-l border-blue-100">
+                    BIW Entered
+                  </th>
+                  <th className="px-2.5 py-2.5 text-center font-bold uppercase tracking-wider text-emerald-700 bg-blue-50/40">
+                    Acc
+                  </th>
+                  <th className="px-2.5 py-2.5 text-center font-bold uppercase tracking-wider text-rose-700 bg-blue-50/40">
+                    Rej
+                  </th>
+                  <th className="px-2.5 py-2.5 text-center font-bold uppercase tracking-wider text-amber-700 bg-blue-50/40">
+                    Rew
+                  </th>
+                  <th className="px-3 py-2.5 text-center font-bold uppercase tracking-wider text-purple-700 bg-purple-50/70 border-l border-purple-100">
+                    TVS Entered
+                  </th>
+                  <th className="px-2.5 py-2.5 text-center font-bold uppercase tracking-wider text-emerald-700 bg-purple-50/40">
+                    Acc
+                  </th>
+                  <th className="px-2.5 py-2.5 text-center font-bold uppercase tracking-wider text-rose-700 bg-purple-50/40">
+                    Rej
+                  </th>
+                  <th className="px-2.5 py-2.5 text-center font-bold uppercase tracking-wider text-amber-700 bg-purple-50/40">
+                    Rew
+                  </th>
+                  <th className="px-3 py-2.5 text-center font-bold uppercase tracking-wider text-gray-700 border-l border-gray-200">
+                    Total
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 bg-white">
+                {entries.map((day) => {
+                  const dayTotal = (day.biwTotal || 0) + (day.tvsTotal || 0);
+                  const tenantRows = day.tenants && day.tenants.length > 0
+                    ? day.tenants
+                    : Object.values(
+                        (day.forms || []).reduce((acc: Record<string, {
+                          tenantName: string;
+                          biwCount: number; biwAccepted: number; biwRejected: number; biwReworked: number;
+                          tvsCount: number; tvsAccepted: number; tvsRejected: number; tvsReworked: number;
+                        }>, f) => {
+                          const tn = f.tenantName || 'Unknown Plant';
+                          if (!acc[tn]) {
+                            acc[tn] = {
+                              tenantName: tn,
+                              biwCount: 0, biwAccepted: 0, biwRejected: 0, biwReworked: 0,
+                              tvsCount: 0, tvsAccepted: 0, tvsRejected: 0, tvsReworked: 0
+                            };
+                          }
+                          acc[tn].biwCount += f.biwCount || 0;
+                          acc[tn].biwAccepted += f.biwAccepted || 0;
+                          acc[tn].biwRejected += f.biwRejected || 0;
+                          acc[tn].biwReworked += f.biwReworked || 0;
+                          acc[tn].tvsCount += f.tvsCount || 0;
+                          acc[tn].tvsAccepted += f.tvsAccepted || 0;
+                          acc[tn].tvsRejected += f.tvsRejected || 0;
+                          acc[tn].tvsReworked += f.tvsReworked || 0;
+                          return acc;
+                        }, {})
+                      ).sort((a, b) => (b.biwCount + b.tvsCount) - (a.biwCount + a.tvsCount));
+
+                  const childCount = reviewBreakdownTab === 'forms' ? (day.forms || []).length : tenantRows.length;
+
+                  const renderClickableCount = (
+                    val: number,
+                    formId: string | undefined,
+                    kind: 'biw' | 'tvs' | 'all',
+                    outcome: 'reviewed' | 'accepted' | 'rejected' | 'rework',
+                    hoverClass: string
+                  ) => {
+                    if (formId && val > 0) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => navigateToReviewedResponses(formId, day.date, kind, outcome)}
+                          title="Click to view filtered responses in Table ↗"
+                          className={`px-1.5 py-0.5 rounded hover:underline cursor-pointer ${hoverClass}`}
+                        >
+                          {val.toLocaleString()}
+                        </button>
+                      );
+                    }
+                    return val.toLocaleString();
+                  };
+
+                  const renderReviewerAndSubmitterRows = (reviewers: DailyReviewerItem[], parentRowKey: string) =>
+                    reviewers.map((rv, rIdx) => {
+                      const rvKey = `${parentRowKey}-rv-${rIdx}`;
+                      const rvTotal = (rv.biwCount || 0) + (rv.tvsCount || 0);
+                      const subs = rv.submitters || [];
+                      const hasSubs = subs.length > 0;
+                      const isRvExpanded = !!expandedReviewRows[rvKey];
+                      return (
+                        <React.Fragment key={rvKey}>
+                          <tr className="bg-purple-50/20 text-[11px] hover:bg-purple-50/40">
+                            <td className="pl-12 pr-4 py-1.5 text-gray-600">
+                              <div className="flex items-center gap-1.5">
+                                {hasSubs ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedReviewRows((prev) => ({ ...prev, [rvKey]: !prev[rvKey] }))}
+                                    title="Show tenant inspectors reviewed"
+                                    className="p-0.5 rounded hover:bg-purple-200/60 text-purple-600 cursor-pointer"
+                                  >
+                                    {isRvExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                                  </button>
+                                ) : (
+                                  <span className="text-purple-400">•</span>
+                                )}
+                                <span className="font-semibold text-gray-800">{rv.reviewerName}</span>
+                                {hasSubs && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedReviewRows((prev) => ({ ...prev, [rvKey]: !prev[rvKey] }))}
+                                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                                  >
+                                    {subs.length} inspector{subs.length !== 1 ? 's' : ''}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-3 py-1.5 text-center tabular-nums text-blue-600 border-l border-blue-100">{(rv.biwCount || 0).toLocaleString()}</td>
+                            <td className="px-2.5 py-1.5 text-center tabular-nums text-emerald-600">{(rv.biwAccepted || 0).toLocaleString()}</td>
+                            <td className="px-2.5 py-1.5 text-center tabular-nums text-rose-600">{(rv.biwRejected || 0).toLocaleString()}</td>
+                            <td className="px-2.5 py-1.5 text-center tabular-nums text-amber-600">{(rv.biwReworked || 0).toLocaleString()}</td>
+                            <td className="px-3 py-1.5 text-center tabular-nums text-purple-600 border-l border-purple-100">{(rv.tvsCount || 0).toLocaleString()}</td>
+                            <td className="px-2.5 py-1.5 text-center tabular-nums text-emerald-600">{(rv.tvsAccepted || 0).toLocaleString()}</td>
+                            <td className="px-2.5 py-1.5 text-center tabular-nums text-rose-600">{(rv.tvsRejected || 0).toLocaleString()}</td>
+                            <td className="px-2.5 py-1.5 text-center tabular-nums text-amber-600">{(rv.tvsReworked || 0).toLocaleString()}</td>
+                            <td className="px-3 py-1.5 text-center tabular-nums font-semibold text-gray-700 border-l border-gray-200">{rvTotal.toLocaleString()}</td>
+                          </tr>
+                          {isRvExpanded && subs.map((sb, sIdx) => {
+                            const sbTotal = (sb.biwCount || 0) + (sb.tvsCount || 0);
+                            return (
+                              <tr key={`${rvKey}-sb-${sIdx}`} className="bg-emerald-50/25 text-[11px]">
+                                <td className="pl-20 pr-4 py-1 text-gray-600">
+                                  <span className="text-emerald-500 mr-1.5">↳</span>
+                                  <span className="font-medium text-gray-800">{sb.submitterName}</span>
+                                </td>
+                                <td className="px-3 py-1 text-center tabular-nums text-blue-600 border-l border-blue-100">{(sb.biwCount || 0).toLocaleString()}</td>
+                                <td className="px-2.5 py-1 text-center tabular-nums text-emerald-600">{(sb.biwAccepted || 0).toLocaleString()}</td>
+                                <td className="px-2.5 py-1 text-center tabular-nums text-rose-600">{(sb.biwRejected || 0).toLocaleString()}</td>
+                                <td className="px-2.5 py-1 text-center tabular-nums text-amber-600">{(sb.biwReworked || 0).toLocaleString()}</td>
+                                <td className="px-3 py-1 text-center tabular-nums text-purple-600 border-l border-purple-100">{(sb.tvsCount || 0).toLocaleString()}</td>
+                                <td className="px-2.5 py-1 text-center tabular-nums text-emerald-600">{(sb.tvsAccepted || 0).toLocaleString()}</td>
+                                <td className="px-2.5 py-1 text-center tabular-nums text-rose-600">{(sb.tvsRejected || 0).toLocaleString()}</td>
+                                <td className="px-2.5 py-1 text-center tabular-nums text-amber-600">{(sb.tvsReworked || 0).toLocaleString()}</td>
+                                <td className="px-3 py-1 text-center tabular-nums font-semibold text-gray-700 border-l border-gray-200">{sbTotal.toLocaleString()}</td>
+                              </tr>
+                            );
+                          })}
+                        </React.Fragment>
+                      );
+                    });
+
+                  return (
+                    <React.Fragment key={day.date}>
+                      {/* Day Summary Row */}
+                      <tr className="bg-slate-50/90 hover:bg-slate-100/80 font-bold">
+                        <td className="px-4 py-2.5 text-gray-900 whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <span>{formatDayLabel(day.date)}</span>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-gray-200/80 text-gray-700">
+                              {childCount} {reviewBreakdownTab === 'forms' ? 'form' : 'tenant'}{childCount !== 1 ? 's' : ''}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-center tabular-nums text-blue-700 bg-blue-50/40 border-l border-blue-100">
+                          {(day.biwTotal || 0).toLocaleString()}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-center tabular-nums text-emerald-700 bg-blue-50/20">
+                          {(day.biwAccepted || 0).toLocaleString()}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-center tabular-nums text-rose-700 bg-blue-50/20">
+                          {(day.biwRejected || 0).toLocaleString()}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-center tabular-nums text-amber-700 bg-blue-50/20">
+                          {(day.biwReworked || 0).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2.5 text-center tabular-nums text-purple-700 bg-purple-50/40 border-l border-purple-100">
+                          {(day.tvsTotal || 0).toLocaleString()}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-center tabular-nums text-emerald-700 bg-purple-50/20">
+                          {(day.tvsAccepted || 0).toLocaleString()}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-center tabular-nums text-rose-700 bg-purple-50/20">
+                          {(day.tvsRejected || 0).toLocaleString()}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-center tabular-nums text-amber-700 bg-purple-50/20">
+                          {(day.tvsReworked || 0).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2.5 text-center tabular-nums text-gray-900 border-l border-gray-200">
+                          {dayTotal.toLocaleString()}
+                        </td>
+                      </tr>
+                      {reviewBreakdownTab === 'forms' ? (
+                        (day.forms || []).map((f, idx) => {
+                          const fTotal = (f.biwCount || 0) + (f.tvsCount || 0);
+                          const rowKey = `${day.date}-f-${f.formId || f.formTitle}-${idx}`;
+                          const hasReviewers = (f.reviewers || []).length > 0;
+                          const isExpanded = !!expandedReviewRows[rowKey];
+                          return (
+                            <React.Fragment key={rowKey}>
+                              <tr className="hover:bg-gray-50/80">
+                                <td className="pl-7 pr-4 py-2 text-gray-700">
+                                  <div className="flex items-center gap-1.5">
+                                    {hasReviewers ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setExpandedReviewRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))}
+                                        title="Show who entered these reviews"
+                                        className="p-0.5 rounded hover:bg-gray-200 text-gray-500 cursor-pointer"
+                                      >
+                                        {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                                      </button>
+                                    ) : (
+                                      <span className="text-gray-400">↳</span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={!f.formId}
+                                      onClick={() => navigateToReviewedResponses(f.formId, day.date, (f.tvsCount || 0) >= (f.biwCount || 0) ? 'tvs' : 'biw')}
+                                      title={f.formId ? `Click to view filtered responses for ${f.formTitle} on ${formatDayLabel(day.date)}` : undefined}
+                                      className={`font-medium text-left ${f.formId ? 'hover:text-blue-600 hover:underline cursor-pointer' : ''}`}
+                                    >
+                                      {f.formTitle}
+                                    </button>
+                                    {f.tenantName && (
+                                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">
+                                        {f.tenantName}
+                                      </span>
+                                    )}
+                                    {hasReviewers && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setExpandedReviewRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))}
+                                        className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 hover:bg-purple-100 cursor-pointer"
+                                      >
+                                        {f.reviewers!.length} reviewer{f.reviewers!.length !== 1 ? 's' : ''}
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 text-center tabular-nums font-semibold text-blue-600 bg-blue-50/20 border-l border-blue-100">
+                                  {renderClickableCount(f.biwCount || 0, f.formId, 'biw', 'reviewed', 'hover:bg-blue-100')}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-emerald-600 bg-blue-50/10">
+                                  {renderClickableCount(f.biwAccepted || 0, f.formId, 'biw', 'accepted', 'hover:bg-emerald-100')}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-rose-600 bg-blue-50/10">
+                                  {renderClickableCount(f.biwRejected || 0, f.formId, 'biw', 'rejected', 'hover:bg-rose-100')}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-amber-600 bg-blue-50/10">
+                                  {renderClickableCount(f.biwReworked || 0, f.formId, 'biw', 'rework', 'hover:bg-amber-100')}
+                                </td>
+                                <td className="px-3 py-2 text-center tabular-nums font-semibold text-purple-600 bg-purple-50/20 border-l border-purple-100">
+                                  {renderClickableCount(f.tvsCount || 0, f.formId, 'tvs', 'reviewed', 'hover:bg-purple-100')}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-emerald-600 bg-purple-50/10">
+                                  {renderClickableCount(f.tvsAccepted || 0, f.formId, 'tvs', 'accepted', 'hover:bg-emerald-100')}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-rose-600 bg-purple-50/10">
+                                  {renderClickableCount(f.tvsRejected || 0, f.formId, 'tvs', 'rejected', 'hover:bg-rose-100')}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-amber-600 bg-purple-50/10">
+                                  {renderClickableCount(f.tvsReworked || 0, f.formId, 'tvs', 'rework', 'hover:bg-amber-100')}
+                                </td>
+                                <td className="px-3 py-2 text-center tabular-nums font-semibold text-gray-700 border-l border-gray-200">
+                                  {renderClickableCount(fTotal, f.formId, (f.tvsCount || 0) >= (f.biwCount || 0) ? 'tvs' : 'biw', 'reviewed', 'hover:bg-gray-200')}
+                                </td>
+                              </tr>
+                              {isExpanded && renderReviewerAndSubmitterRows(f.reviewers || [], rowKey)}
+                            </React.Fragment>
+                          );
+                        })
+                      ) : (
+                        tenantRows.map((t: any, idx) => {
+                          const tTotal = (t.biwCount || 0) + (t.tvsCount || 0);
+                          const tRowKey = `${day.date}-t-${t.tenantName}-${idx}`;
+                          const hasReviewers = (t.reviewers || []).length > 0;
+                          const isExpanded = !!expandedReviewRows[tRowKey];
+                          return (
+                            <React.Fragment key={tRowKey}>
+                              <tr className="hover:bg-gray-50/80">
+                                <td className="pl-7 pr-4 py-2 text-gray-700">
+                                  <div className="flex items-center gap-1.5">
+                                    {hasReviewers ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setExpandedReviewRows((prev) => ({ ...prev, [tRowKey]: !prev[tRowKey] }))}
+                                        title="Show who entered these reviews"
+                                        className="p-0.5 rounded hover:bg-gray-200 text-gray-500 cursor-pointer"
+                                      >
+                                        {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                                      </button>
+                                    ) : (
+                                      <span className="text-gray-400">↳</span>
+                                    )}
+                                    <span className="font-semibold text-gray-800">{t.tenantName}</span>
+                                    {hasReviewers && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setExpandedReviewRows((prev) => ({ ...prev, [tRowKey]: !prev[tRowKey] }))}
+                                        className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 hover:bg-purple-100 cursor-pointer"
+                                      >
+                                        {t.reviewers.length} reviewer{t.reviewers.length !== 1 ? 's' : ''}
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 text-center tabular-nums font-semibold text-blue-600 bg-blue-50/20 border-l border-blue-100">
+                                  {(t.biwCount || 0).toLocaleString()}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-emerald-600 bg-blue-50/10">
+                                  {(t.biwAccepted || 0).toLocaleString()}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-rose-600 bg-blue-50/10">
+                                  {(t.biwRejected || 0).toLocaleString()}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-amber-600 bg-blue-50/10">
+                                  {(t.biwReworked || 0).toLocaleString()}
+                                </td>
+                                <td className="px-3 py-2 text-center tabular-nums font-semibold text-purple-600 bg-purple-50/20 border-l border-purple-100">
+                                  {(t.tvsCount || 0).toLocaleString()}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-emerald-600 bg-purple-50/10">
+                                  {(t.tvsAccepted || 0).toLocaleString()}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-rose-600 bg-purple-50/10">
+                                  {(t.tvsRejected || 0).toLocaleString()}
+                                </td>
+                                <td className="px-2.5 py-2 text-center tabular-nums font-semibold text-amber-600 bg-purple-50/10">
+                                  {(t.tvsReworked || 0).toLocaleString()}
+                                </td>
+                                <td className="px-3 py-2 text-center tabular-nums font-semibold text-gray-700 border-l border-gray-200">
+                                  {tTotal.toLocaleString()}
+                                </td>
+                              </tr>
+                              {isExpanded && renderReviewerAndSubmitterRows(t.reviewers || [], tRowKey)}
+                            </React.Fragment>
+                          );
+                        })
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+              <tfoot className="bg-gray-100/90 border-t-2 border-gray-200 font-black sticky bottom-0">
+                <tr>
+                  <td className="px-4 py-2.5 text-gray-900 uppercase tracking-wider">
+                    Total ({entries.length} day{entries.length !== 1 ? 's' : ''})
+                  </td>
+                  <td className="px-3 py-2.5 text-center tabular-nums text-blue-800 border-l border-blue-100">
+                    {entries.reduce((s, d) => s + (d.biwTotal || 0), 0).toLocaleString()}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-center tabular-nums text-emerald-700">
+                    {entries.reduce((s, d) => s + (d.biwAccepted || 0), 0).toLocaleString()}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-center tabular-nums text-rose-700">
+                    {entries.reduce((s, d) => s + (d.biwRejected || 0), 0).toLocaleString()}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-center tabular-nums text-amber-700">
+                    {entries.reduce((s, d) => s + (d.biwReworked || 0), 0).toLocaleString()}
+                  </td>
+                  <td className="px-3 py-2.5 text-center tabular-nums text-purple-800 border-l border-purple-100">
+                    {entries.reduce((s, d) => s + (d.tvsTotal || 0), 0).toLocaleString()}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-center tabular-nums text-emerald-700">
+                    {entries.reduce((s, d) => s + (d.tvsAccepted || 0), 0).toLocaleString()}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-center tabular-nums text-rose-700">
+                    {entries.reduce((s, d) => s + (d.tvsRejected || 0), 0).toLocaleString()}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-center tabular-nums text-amber-700">
+                    {entries.reduce((s, d) => s + (d.tvsReworked || 0), 0).toLocaleString()}
+                  </td>
+                  <td className="px-3 py-2.5 text-center tabular-nums text-gray-900 border-l border-gray-200">
+                    {entries.reduce((s, d) => s + (d.biwTotal || 0) + (d.tvsTotal || 0), 0).toLocaleString()}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
           </div>
         )}
       </div>
@@ -4215,7 +4656,7 @@ export const QualityDashboard: React.FC = () => {
               )}
 
               {/* DEDICATED PERFORMANCE TABLE TAB (kept mounted for instant 0ms tab switching) */}
-              <div className={`p-4 bg-gray-50/50 min-h-[600px] ${activeTab === 'performance-table' ? 'block' : 'hidden'}`}>
+              <div className={`p-4 bg-gray-50/50 min-h-[600px] space-y-6 ${activeTab === 'performance-table' ? 'block' : 'hidden'}`}>
                 <PerformanceTable
                   startDate={startDate}
                   endDate={endDate}
@@ -4225,6 +4666,7 @@ export const QualityDashboard: React.FC = () => {
                   selectedSlice={selectedSlice}
                   onClearSlice={() => handleSelectSlice('all')}
                 />
+                {renderDailyReviewEntriesBox('tvs')}
               </div>
 
               {/* FORMS DATA GRID (Each form of this login shown with summary metrics) */}
@@ -4778,9 +5220,6 @@ export const QualityDashboard: React.FC = () => {
 
                   </div>
 
-                  {/* Day-Wise BIW & TVS Reviews Entered (Form-Wise) */}
-                  {renderDailyReviewEntriesBox('tvs')}
-
                   {/* 3. Inspector TVS Validation Overview */}
                   <div className="bg-white rounded-xl p-5 border border-gray-200 shadow-xs">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-gray-100">
@@ -5118,9 +5557,6 @@ export const QualityDashboard: React.FC = () => {
                     </div>
 
                   </div>
-
-                  {/* Day-Wise BIW & TVS Reviews Entered (Form-Wise) */}
-                  {renderDailyReviewEntriesBox('biw')}
 
                   {/* 3. Inspector BIW Validation Overview */}
                   <div className="bg-white rounded-xl p-5 border border-gray-200 shadow-xs">

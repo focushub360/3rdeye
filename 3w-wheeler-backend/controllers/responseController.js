@@ -5576,6 +5576,44 @@ export const getResponsesByForm = async (req, res) => {
       }
     }
 
+    // Filter by exact IST review entry date (YYYY-MM-DD) when drilling down from Day-Wise Reviews Entered
+    if (req.query.reviewDate) {
+      const rd = String(req.query.reviewDate).trim().split('T')[0];
+      const revStart = new Date(`${rd}T00:00:00.000+05:30`);
+      const revEnd = new Date(`${rd}T23:59:59.999+05:30`);
+      if (!isNaN(revStart.getTime()) && !isNaN(revEnd.getTime())) {
+        const revDateOr = [];
+        if (biwStatusParam) {
+          revDateOr.push(
+            { 'biwReview.reviewedAt': { $gte: revStart, $lte: revEnd } },
+            { 'biwReview.reviewedAt': { $exists: false }, updatedAt: { $gte: revStart, $lte: revEnd } },
+            { 'biwReview.reviewedAt': null, updatedAt: { $gte: revStart, $lte: revEnd } }
+          );
+        } else if (tvsStatusParam) {
+          const revDocIdsOnDay = await Review.distinct('responseId', {
+            createdAt: { $gte: revStart, $lte: revEnd }
+          });
+          const objIds = revDocIdsOnDay.filter((id) => mongoose.Types.ObjectId.isValid(id)).map((id) => new mongoose.Types.ObjectId(id));
+          revDateOr.push(
+            { 'tvsReview.reviewedAt': { $gte: revStart, $lte: revEnd } },
+            { 'review.reviewedAt': { $gte: revStart, $lte: revEnd } },
+            { 'tvsReview.reviewedAt': { $exists: false }, 'review.reviewedAt': { $exists: false }, updatedAt: { $gte: revStart, $lte: revEnd } },
+            ...(objIds.length > 0 ? [{ _id: { $in: objIds } }] : []),
+            ...(revDocIdsOnDay.length > 0 ? [{ id: { $in: revDocIdsOnDay } }] : [])
+          );
+        } else {
+          revDateOr.push(
+            { 'biwReview.reviewedAt': { $gte: revStart, $lte: revEnd } },
+            { 'tvsReview.reviewedAt': { $gte: revStart, $lte: revEnd } },
+            { 'review.reviewedAt': { $gte: revStart, $lte: revEnd } }
+          );
+        }
+        if (revDateOr.length > 0) {
+          query.$and = [...(query.$and || []), { $or: revDateOr }];
+        }
+      }
+    }
+
     // Helper to resolve user names to User ObjectIds + name regexes for exact submitter/reviewer drill-down
     const resolveUserFilter = async (rawParam) => {
       const names = String(rawParam).split(',').map(s => s.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);

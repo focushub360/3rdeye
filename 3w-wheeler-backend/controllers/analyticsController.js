@@ -4242,7 +4242,7 @@ export const getQualitySummary = async (req, res) => {
 
     // ─── Cache check (3 minute TTL) ─────────────────────────────────────
     const formKeyForCache = selectedFormIdList.length > 0 ? [...selectedFormIdList].sort().join(',') : 'all';
-    const cacheKey = `quality_summary_v30_${req.user?._id || 'anon'}_${userTenantId || 'superadmin'}_${formKeyForCache}_${startDate || ''}_${endDate || ''}_${queryTenantId || ''}`;
+    const cacheKey = `quality_summary_v34_${req.user?._id || 'anon'}_${userTenantId || 'superadmin'}_${formKeyForCache}_${startDate || ''}_${endDate || ''}_${queryTenantId || ''}`;
     const shouldBypassCache = req.query.forceNetwork === 'true' || req.query.bypassCache === 'true' || req.headers?.['cache-control'] === 'no-cache';
     if (!shouldBypassCache) {
       const cached = appCache.get(cacheKey);
@@ -6194,33 +6194,195 @@ export const getQualitySummary = async (req, res) => {
       return true;
     };
 
+    const formOwnerTenantNameMap = {};
+    const formCanonicalIdMap = {};
+    accessibleForms.forEach((f) => {
+      const fid1 = f.id ? f.id.toString() : '';
+      const fid2 = f._id ? f._id.toString() : '';
+      const canonicalId = fid1 || fid2;
+      const tIdStr = f.tenantId?._id?.toString() || f.tenantId?.toString() || '';
+      const tName = (tIdStr && tenantMap[tIdStr]) || f.tenantId?.companyName || f.tenantId?.name || 'Unknown Plant';
+      if (fid1) {
+        formOwnerTenantNameMap[fid1] = tName;
+        formCanonicalIdMap[fid1] = canonicalId;
+      }
+      if (fid2) {
+        formOwnerTenantNameMap[fid2] = tName;
+        formCanonicalIdMap[fid2] = canonicalId;
+      }
+    });
+
+    const classifyReviewOutcome = (rawVal) => {
+      if (!rawVal) return null;
+      const s = String(rawVal).trim().toLowerCase();
+      if (s.includes('reject')) return 'rejected';
+      if (s.includes('rework') || s.includes('defect')) return 'rework';
+      if (s.includes('accept') || s.includes('direct ok') || s.includes('ok') || s === 'verified') return 'accepted';
+      return null;
+    };
+
     const reviewDayMap = new Map();
-    const recordReviewEntry = (dayKey, formTitle, kind) => {
+    const applyReviewerStat = (reviewersMap, reviewerName, kind, outcome, submitterName) => {
+      const rKey = (reviewerName || 'Unknown Reviewer').trim() || 'Unknown Reviewer';
+      if (!reviewersMap.has(rKey)) {
+        reviewersMap.set(rKey, {
+          reviewerName: rKey,
+          biwCount: 0,
+          biwAccepted: 0,
+          biwRejected: 0,
+          biwReworked: 0,
+          tvsCount: 0,
+          tvsAccepted: 0,
+          tvsRejected: 0,
+          tvsReworked: 0,
+          submittersMap: new Map()
+        });
+      }
+      const rb = reviewersMap.get(rKey);
+      const sKey = (submitterName || 'Unknown Submitter').trim() || 'Unknown Submitter';
+      if (!rb.submittersMap.has(sKey)) {
+        rb.submittersMap.set(sKey, {
+          submitterName: sKey,
+          biwCount: 0,
+          biwAccepted: 0,
+          biwRejected: 0,
+          biwReworked: 0,
+          tvsCount: 0,
+          tvsAccepted: 0,
+          tvsRejected: 0,
+          tvsReworked: 0
+        });
+      }
+      const sb = rb.submittersMap.get(sKey);
+
+      if (kind === 'biw') {
+        rb.biwCount += 1;
+        sb.biwCount += 1;
+        if (outcome === 'accepted') {
+          rb.biwAccepted += 1;
+          sb.biwAccepted += 1;
+        } else if (outcome === 'rejected') {
+          rb.biwRejected += 1;
+          sb.biwRejected += 1;
+        } else if (outcome === 'rework') {
+          rb.biwReworked += 1;
+          sb.biwReworked += 1;
+        }
+      } else {
+        rb.tvsCount += 1;
+        sb.tvsCount += 1;
+        if (outcome === 'accepted') {
+          rb.tvsAccepted += 1;
+          sb.tvsAccepted += 1;
+        } else if (outcome === 'rejected') {
+          rb.tvsRejected += 1;
+          sb.tvsRejected += 1;
+        } else if (outcome === 'rework') {
+          rb.tvsReworked += 1;
+          sb.tvsReworked += 1;
+        }
+      }
+    };
+
+    const recordReviewEntry = (dayKey, formKey, formTitle, kind, outcome, reviewerName, submitterName) => {
       if (!dayKey) return;
       if (!reviewDayMap.has(dayKey)) {
         reviewDayMap.set(dayKey, {
           date: dayKey,
           biwTotal: 0,
+          biwAccepted: 0,
+          biwRejected: 0,
+          biwReworked: 0,
           tvsTotal: 0,
-          formsMap: new Map()
+          tvsAccepted: 0,
+          tvsRejected: 0,
+          tvsReworked: 0,
+          formsMap: new Map(),
+          tenantsMap: new Map()
         });
       }
       const dayBucket = reviewDayMap.get(dayKey);
-      if (!dayBucket.formsMap.has(formTitle)) {
-        dayBucket.formsMap.set(formTitle, { formTitle, biwCount: 0, tvsCount: 0 });
+      const canonicalFormId = formCanonicalIdMap[formKey] || formKey || '';
+      const ownerTenantName = formOwnerTenantNameMap[formKey] || 'Unknown Plant';
+      const fMapKey = canonicalFormId || formTitle;
+
+      if (!dayBucket.formsMap.has(fMapKey)) {
+        dayBucket.formsMap.set(fMapKey, {
+          formId: canonicalFormId,
+          formTitle,
+          tenantName: ownerTenantName,
+          biwCount: 0,
+          biwAccepted: 0,
+          biwRejected: 0,
+          biwReworked: 0,
+          tvsCount: 0,
+          tvsAccepted: 0,
+          tvsRejected: 0,
+          tvsReworked: 0,
+          reviewersMap: new Map()
+        });
       }
-      const fBucket = dayBucket.formsMap.get(formTitle);
+      const fBucket = dayBucket.formsMap.get(fMapKey);
+
+      if (!dayBucket.tenantsMap.has(ownerTenantName)) {
+        dayBucket.tenantsMap.set(ownerTenantName, {
+          tenantName: ownerTenantName,
+          biwCount: 0,
+          biwAccepted: 0,
+          biwRejected: 0,
+          biwReworked: 0,
+          tvsCount: 0,
+          tvsAccepted: 0,
+          tvsRejected: 0,
+          tvsReworked: 0,
+          reviewersMap: new Map()
+        });
+      }
+      const tBucket = dayBucket.tenantsMap.get(ownerTenantName);
+
+      applyReviewerStat(fBucket.reviewersMap, reviewerName, kind, outcome, submitterName);
+      applyReviewerStat(tBucket.reviewersMap, reviewerName, kind, outcome, submitterName);
+
       if (kind === 'biw') {
         dayBucket.biwTotal += 1;
         fBucket.biwCount += 1;
+        tBucket.biwCount += 1;
+        if (outcome === 'accepted') {
+          dayBucket.biwAccepted += 1;
+          fBucket.biwAccepted += 1;
+          tBucket.biwAccepted += 1;
+        } else if (outcome === 'rejected') {
+          dayBucket.biwRejected += 1;
+          fBucket.biwRejected += 1;
+          tBucket.biwRejected += 1;
+        } else if (outcome === 'rework') {
+          dayBucket.biwReworked += 1;
+          fBucket.biwReworked += 1;
+          tBucket.biwReworked += 1;
+        }
       } else {
         dayBucket.tvsTotal += 1;
         fBucket.tvsCount += 1;
+        tBucket.tvsCount += 1;
+        if (outcome === 'accepted') {
+          dayBucket.tvsAccepted += 1;
+          fBucket.tvsAccepted += 1;
+          tBucket.tvsAccepted += 1;
+        } else if (outcome === 'rejected') {
+          dayBucket.tvsRejected += 1;
+          fBucket.tvsRejected += 1;
+          tBucket.tvsRejected += 1;
+        } else if (outcome === 'rework') {
+          dayBucket.tvsReworked += 1;
+          fBucket.tvsReworked += 1;
+          tBucket.tvsReworked += 1;
+        }
       }
     };
 
     const tenantReviewerIds = new Set();
     const tenantReviewerNames = new Set();
+    const userIdToDisplayName = new Map();
     const scopeToTenant = Boolean(targetTenantId);
     if (scopeToTenant) {
       const tIdStr = targetTenantId.toString();
@@ -6234,12 +6396,20 @@ export const getQualitySummary = async (req, res) => {
         .lean()
         .maxTimeMS(5000);
       tenantUsers.forEach((tu) => {
-        if (tu._id) tenantReviewerIds.add(tu._id.toString());
+        const dispName = `${tu.firstName || ''} ${tu.lastName || ''}`.trim() || tu.username || tu.email || 'Reviewer';
+        if (tu._id) {
+          tenantReviewerIds.add(tu._id.toString());
+          userIdToDisplayName.set(tu._id.toString(), dispName);
+        }
         [tu.email, tu.username, `${tu.firstName || ''} ${tu.lastName || ''}`.trim()]
           .filter(Boolean)
           .forEach((v) => tenantReviewerNames.add(String(v).trim().toLowerCase()));
       });
-      if (req.user?._id) tenantReviewerIds.add(req.user._id.toString());
+      if (req.user?._id) {
+        tenantReviewerIds.add(req.user._id.toString());
+        const selfName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.username || req.user?.email || 'Reviewer';
+        userIdToDisplayName.set(req.user._id.toString(), selfName);
+      }
       [req.user?.email, req.user?.username, `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim()]
         .filter(Boolean)
         .forEach((v) => tenantReviewerNames.add(String(v).trim().toLowerCase()));
@@ -6267,24 +6437,32 @@ export const getQualitySummary = async (req, res) => {
         { 'tvsReview.status': { $exists: true, $ne: null } }
       ]
     })
-      .select('questionId formId biwReview.status biwReview.reviewedAt biwReview.reviewedBy biwReview.reviewedByName review.status review.reviewOption review.reviewedAt review.reviewedBy review.reviewerId review.reviewedByName review.reviewerName tvsReview.status tvsReview.reviewOption tvsReview.reviewedAt tvsReview.reviewedBy tvsReview.reviewerId tvsReview.reviewedByName tvsReview.reviewerName updatedAt createdAt')
+      .select('questionId formId submittedBy biwReview.status biwReview.reviewedAt biwReview.reviewedBy biwReview.reviewedByName review.status review.reviewOption review.reviewedAt review.reviewedBy review.reviewerId review.reviewedByName review.reviewerName tvsReview.status tvsReview.reviewOption tvsReview.reviewedAt tvsReview.reviewedBy tvsReview.reviewerId tvsReview.reviewedByName tvsReview.reviewerName updatedAt createdAt')
       .lean()
       .maxTimeMS(8000);
 
+    const resolveRevName = (revObj) => {
+      if (!revObj) return 'Unknown Reviewer';
+      const idStr = revObj.reviewedBy?.toString() || revObj.reviewerId?.toString() || '';
+      return revObj.reviewedByName || revObj.reviewerName || (idStr && userIdToDisplayName.get(idStr)) || revObj.reviewerEmail || 'Unknown Reviewer';
+    };
+
     const tvsCountedResponseIds = new Set();
     reviewedResponses.forEach((r) => {
+      const fKey = r.questionId?.toString() || r.formId?.toString() || '';
       const fTitle = formTitleMap[r.questionId?.toString()] || formTitleMap[r.formId?.toString()] || 'Unknown Form';
+      const subName = (r.submittedBy || 'Unknown Submitter').trim();
       if (r.biwReview?.status && isEnteredByLoggedTenant(r.biwReview)) {
         const biwDate = r.biwReview.reviewedAt || r.updatedAt || r.createdAt;
         if (isWithinReviewRange(biwDate)) {
-          recordReviewEntry(toISTDayKey(biwDate), fTitle, 'biw');
+          recordReviewEntry(toISTDayKey(biwDate), fKey, fTitle, 'biw', classifyReviewOutcome(r.biwReview.status), resolveRevName(r.biwReview), subName);
         }
       }
       const tvsObj = (r.tvsReview?.reviewOption || r.tvsReview?.status) ? r.tvsReview : r.review;
       if ((tvsObj?.reviewOption || tvsObj?.status) && isEnteredByLoggedTenant(tvsObj)) {
         const tvsDate = tvsObj.reviewedAt || r.updatedAt || r.createdAt;
         if (isWithinReviewRange(tvsDate)) {
-          recordReviewEntry(toISTDayKey(tvsDate), fTitle, 'tvs');
+          recordReviewEntry(toISTDayKey(tvsDate), fKey, fTitle, 'tvs', classifyReviewOutcome(tvsObj.reviewOption || tvsObj.status), resolveRevName(tvsObj), subName);
           if (r._id) tvsCountedResponseIds.add(r._id.toString());
         }
       }
@@ -6305,7 +6483,7 @@ export const getQualitySummary = async (req, res) => {
         ...(startObj || endObj ? { createdAt: { ...(startObj ? { $gte: startObj } : {}), ...(endObj ? { $lte: endObj } : {}) } } : {})
       };
       const tenantCollReviews = await Review.find(collReviewQuery)
-        .select('responseId createdAt')
+        .select('responseId reviewOption reviewerId reviewerName reviewerEmail createdAt')
         .lean()
         .maxTimeMS(5000);
 
@@ -6319,21 +6497,23 @@ export const getQualitySummary = async (req, res) => {
           questionId: { $in: formKeys },
           isSectionSubmit: { $ne: true }
         })
-          .select('_id questionId formId')
+          .select('_id questionId formId submittedBy')
           .lean()
           .maxTimeMS(5000);
-        const respFormTitleMap = new Map();
+        const respFormMetaMap = new Map();
         respMetaList.forEach((rm) => {
+          const fk = rm.questionId?.toString() || rm.formId?.toString() || '';
           const ft = formTitleMap[rm.questionId?.toString()] || formTitleMap[rm.formId?.toString()] || 'Unknown Form';
-          respFormTitleMap.set(rm._id.toString(), ft);
+          const sn = (rm.submittedBy || 'Unknown Submitter').trim();
+          respFormMetaMap.set(rm._id.toString(), { fKey: fk, fTitle: ft, subName: sn });
         });
         tenantCollReviews.forEach((rv) => {
           const rid = rv.responseId?.toString();
           if (!rid || tvsCountedResponseIds.has(rid)) return;
-          const ft = respFormTitleMap.get(rid);
-          if (!ft) return;
+          const meta = respFormMetaMap.get(rid);
+          if (!meta) return;
           if (isWithinReviewRange(rv.createdAt)) {
-            recordReviewEntry(toISTDayKey(rv.createdAt), ft, 'tvs');
+            recordReviewEntry(toISTDayKey(rv.createdAt), meta.fKey, meta.fTitle, 'tvs', classifyReviewOutcome(rv.reviewOption), resolveRevName(rv), meta.subName);
             tvsCountedResponseIds.add(rid);
           }
         });
@@ -6342,15 +6522,42 @@ export const getQualitySummary = async (req, res) => {
       console.warn('[Quality Summary] Could not load tenant Review collection entries:', collErr.message);
     }
 
+    const finalizeReviewers = (item) => {
+      const { reviewersMap, ...rest } = item;
+      return {
+        ...rest,
+        reviewers: Array.from(reviewersMap.values())
+          .map((rv) => {
+            const { submittersMap, ...rvRest } = rv;
+            return {
+              ...rvRest,
+              submitters: Array.from(submittersMap.values()).sort(
+                (a, b) => (b.biwCount + b.tvsCount) - (a.biwCount + a.tvsCount)
+              )
+            };
+          })
+          .sort((a, b) => (b.biwCount + b.tvsCount) - (a.biwCount + a.tvsCount))
+      };
+    };
+
     const dailyReviewEntries = Array.from(reviewDayMap.values())
       .sort((a, b) => b.date.localeCompare(a.date))
       .map((d) => ({
         date: d.date,
         biwTotal: d.biwTotal,
+        biwAccepted: d.biwAccepted,
+        biwRejected: d.biwRejected,
+        biwReworked: d.biwReworked,
         tvsTotal: d.tvsTotal,
-        forms: Array.from(d.formsMap.values()).sort(
-          (a, b) => (b.biwCount + b.tvsCount) - (a.biwCount + a.tvsCount)
-        )
+        tvsAccepted: d.tvsAccepted,
+        tvsRejected: d.tvsRejected,
+        tvsReworked: d.tvsReworked,
+        forms: Array.from(d.formsMap.values())
+          .map(finalizeReviewers)
+          .sort((a, b) => (b.biwCount + b.tvsCount) - (a.biwCount + a.tvsCount)),
+        tenants: Array.from(d.tenantsMap.values())
+          .map(finalizeReviewers)
+          .sort((a, b) => (b.biwCount + b.tvsCount) - (a.biwCount + a.tvsCount))
       }));
 
     const KNOWN_STATIC_TAGS = new Set(['TVS', 'SAFTY', 'SAIFY', 'SRIDEVI', 'EXCEL IMPORT', 'N/A', '-', 'DEFAULT', 'UNKNOWN', 'NONE']);

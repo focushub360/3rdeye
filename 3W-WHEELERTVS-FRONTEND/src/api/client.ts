@@ -1283,6 +1283,7 @@ class ApiClient {
       dispatch?: string;
       tvsStatus?: string;
       biwStatus?: string;
+      reviewDate?: string;
       submittedBy?: string;
       biwReviewedBy?: string;
       reviewedCombined?: string;
@@ -1305,6 +1306,7 @@ class ApiClient {
     if (options?.dispatch) query.set("dispatch", options.dispatch);
     if (options?.tvsStatus) query.set("tvsStatus", options.tvsStatus);
     if (options?.biwStatus) query.set("biwStatus", options.biwStatus);
+    if (options?.reviewDate) query.set("reviewDate", options.reviewDate);
     if (options?.submittedBy) query.set("submittedBy", options.submittedBy);
     if (options?.biwReviewedBy) query.set("biwReviewedBy", options.biwReviewedBy);
     if (options?.reviewedCombined) query.set("reviewedCombined", options.reviewedCombined);
@@ -3822,6 +3824,7 @@ class ApiClient {
       dispatch?: string;
       tvsStatus?: string;
       biwStatus?: string;
+      reviewDate?: string;
       submittedBy?: string;
       biwReviewedBy?: string;
       reviewedCombined?: string;
@@ -3866,6 +3869,7 @@ class ApiClient {
       dispatch: options?.dispatch,
       tvsStatus: options?.tvsStatus,
       biwStatus: options?.biwStatus,
+      reviewDate: options?.reviewDate,
       submittedBy: options?.submittedBy,
       biwReviewedBy: options?.biwReviewedBy,
       reviewedCombined: options?.reviewedCombined,
@@ -3914,6 +3918,7 @@ class ApiClient {
               dispatch: options?.dispatch,
               tvsStatus: options?.tvsStatus,
               biwStatus: options?.biwStatus,
+              reviewDate: options?.reviewDate,
               submittedBy: options?.submittedBy,
               biwReviewedBy: options?.biwReviewedBy,
               reviewedCombined: options?.reviewedCombined,
@@ -3951,6 +3956,7 @@ class ApiClient {
                 dispatch: options?.dispatch,
                 tvsStatus: options?.tvsStatus,
                 biwStatus: options?.biwStatus,
+                reviewDate: options?.reviewDate,
                 submittedBy: options?.submittedBy,
                 biwReviewedBy: options?.biwReviewedBy,
                 reviewedCombined: options?.reviewedCombined,

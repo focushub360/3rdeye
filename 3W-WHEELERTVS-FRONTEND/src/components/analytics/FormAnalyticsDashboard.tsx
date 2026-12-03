@@ -3966,6 +3966,7 @@ export default function FormAnalyticsDashboard({
       const currentDispatch = searchParams.get("dispatch") || searchParams.get("dispatchStatus");
       const currentTvsStatus = searchParams.get("tvsStatus");
       const currentBiwStatus = searchParams.get("biwStatus");
+      const currentReviewDate = searchParams.get("reviewDate");
       const currentStatus = searchParams.get("status");
       const isDerivedStatus = ["rework accepted", "rework completed", "direct ok"].includes((currentStatus || "").toLowerCase().trim());
       const currentSubmittedBy = searchParams.get("submittedBy");
@@ -3989,6 +3990,7 @@ export default function FormAnalyticsDashboard({
         ...(currentDispatch ? { dispatch: currentDispatch } : {}),
         ...(currentTvsStatus ? { tvsStatus: currentTvsStatus } : {}),
         ...(currentBiwStatus ? { biwStatus: currentBiwStatus } : {}),
+        ...(currentReviewDate ? { reviewDate: currentReviewDate } : {}),
         ...(currentStatus && !isDerivedStatus ? { status: currentStatus } : {}),
         ...(currentSubmittedBy ? { submittedBy: currentSubmittedBy } : {}),
         ...(currentBiwReviewedBy ? { biwReviewedBy: currentBiwReviewedBy } : {}),
@@ -4040,6 +4042,7 @@ export default function FormAnalyticsDashboard({
       const currentDispatch = searchParams.get("dispatch") || searchParams.get("dispatchStatus");
       const currentTvsStatus = searchParams.get("tvsStatus");
       const currentBiwStatus = searchParams.get("biwStatus");
+      const currentReviewDate = searchParams.get("reviewDate");
       const currentStatus = searchParams.get("status");
       const isDerivedStatus = ["rework accepted", "rework completed", "direct ok"].includes((currentStatus || "").toLowerCase().trim());
       const currentSubmittedBy = searchParams.get("submittedBy");
@@ -4057,6 +4060,7 @@ export default function FormAnalyticsDashboard({
         ...(currentDispatch ? { dispatch: currentDispatch } : {}),
         ...(currentTvsStatus ? { tvsStatus: currentTvsStatus } : {}),
         ...(currentBiwStatus ? { biwStatus: currentBiwStatus } : {}),
+        ...(currentReviewDate ? { reviewDate: currentReviewDate } : {}),
         ...(currentStatus && !isDerivedStatus ? { status: currentStatus } : {}),
         ...(currentSubmittedBy ? { submittedBy: currentSubmittedBy } : {}),
         ...(currentBiwReviewedBy ? { biwReviewedBy: currentBiwReviewedBy } : {}),
@@ -9369,7 +9373,7 @@ export default function FormAnalyticsDashboard({
                   <button
                     onClick={() => {
                       const nextParams = new URLSearchParams(searchParams);
-                      ["submittedBy", "biwReviewedBy", "reviewedCombined", "biwStatus", "tvsStatus", "status", "dispatch", "startDate", "endDate", "metricLabel"].forEach((k) => nextParams.delete(k));
+                      ["submittedBy", "biwReviewedBy", "reviewedCombined", "biwStatus", "tvsStatus", "reviewDate", "status", "dispatch", "startDate", "endDate", "metricLabel"].forEach((k) => nextParams.delete(k));
                       navigate(`/forms/${id}/analytics?${nextParams.toString()}`);
                     }}
                     className="shrink-0 px-3 py-1.5 text-xs font-semibold bg-white dark:bg-gray-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 rounded-lg shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer self-start sm:self-center"
