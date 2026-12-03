@@ -76,6 +76,17 @@ interface DailyTrendItem {
   passRate: number;
 }
 
+interface DailyReviewEntryItem {
+  date: string;
+  biwTotal: number;
+  tvsTotal: number;
+  forms: Array<{
+    formTitle: string;
+    biwCount: number;
+    tvsCount: number;
+  }>;
+}
+
 interface RawResponse {
   id: string;
   chassisNumber: string;
@@ -139,6 +150,7 @@ interface SummaryData {
   inspectors: InspectorSummary[];
   defectBreakdown: DefectItem[];
   dailyTrends: DailyTrendItem[];
+  dailyReviewEntries?: DailyReviewEntryItem[];
   rawResponses: RawResponse[];
 }
 
@@ -148,7 +160,7 @@ const qualitySummaryClientCache = new Map<string, {
   timestamp: number;
 }>();
 
-const SWR_STORAGE_KEY_PREFIX = 'quality_summary_swr_v25_';
+const SWR_STORAGE_KEY_PREFIX = 'quality_summary_swr_v27_';
 
 const isValidSummaryData = (item: any): boolean => {
   const d = item?.data || item;
@@ -444,6 +456,8 @@ export const QualityDashboard: React.FC = () => {
 
   // BIW Tab State and Form-Related Data Memos
   const [biwInspectorSearch, setBiwInspectorSearch] = useState<string>('');
+  const [selectedReviewDay, setSelectedReviewDay] = useState<string>('all');
+  const [reviewDayWindow, setReviewDayWindow] = useState<'all' | 10 | 15 | 30 | 50>('all');
 
   const biwFormItems = useMemo(() => {
     if (!enrichedFormsSummary) return [];
@@ -2041,6 +2055,142 @@ export const QualityDashboard: React.FC = () => {
       }
     }
   }, [selectedFormIds]);
+
+  const renderDailyReviewEntriesBox = (focusMode: 'tvs' | 'biw') => {
+    const rawEntries = (data?.dailyReviewEntries || []).filter(
+      (d) => (d.biwTotal || 0) > 0 || (d.tvsTotal || 0) > 0
+    );
+    const windowCutoffStr = (() => {
+      if (reviewDayWindow === 'all') return null;
+      const d = new Date();
+      d.setDate(d.getDate() - (reviewDayWindow - 1));
+      return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    })();
+    const allEntries = windowCutoffStr
+      ? rawEntries.filter((d) => d.date >= windowCutoffStr)
+      : rawEntries;
+    const entries = selectedReviewDay === 'all'
+      ? allEntries
+      : allEntries.filter((d) => d.date === selectedReviewDay);
+    const formatDayLabel = (isoDay: string) => {
+      try {
+        const d = new Date(`${isoDay}T00:00:00+05:30`);
+        return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+      } catch {
+        return isoDay;
+      }
+    };
+
+    return (
+      <div className="bg-white rounded-xl p-5 border border-gray-200 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 pb-3 border-b border-gray-100">
+          <div>
+            <h4 className="font-bold text-gray-900 flex items-center gap-2">
+              <Calendar className={`w-5 h-5 ${focusMode === 'tvs' ? 'text-purple-600' : 'text-blue-600'}`} />
+              <span>Day-Wise BIW &amp; TVS Reviews Entered (Form-Wise)</span>
+            </h4>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Daily form-wise count of BIW and TVS reviews entered by your organization
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <div className="flex items-center bg-gray-100 p-0.5 rounded-lg text-xs font-semibold">
+              {([10, 15, 30, 50, 'all'] as const).map((win) => (
+                <button
+                  key={String(win)}
+                  type="button"
+                  onClick={() => {
+                    setReviewDayWindow(win);
+                    setSelectedReviewDay('all');
+                  }}
+                  className={`px-2 py-1 rounded-md transition-all ${
+                    reviewDayWindow === win
+                      ? 'bg-white text-blue-700 shadow-xs font-bold'
+                      : 'text-gray-600 hover:text-gray-900'
+                  }`}
+                >
+                  {win === 'all' ? 'All' : `${win}D`}
+                </button>
+              ))}
+            </div>
+            <select
+              value={selectedReviewDay}
+              onChange={(e) => setSelectedReviewDay(e.target.value)}
+              className="text-xs font-semibold text-gray-700 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="all">All Days ({allEntries.length})</option>
+              {allEntries.map((d) => (
+                <option key={d.date} value={d.date}>
+                  {formatDayLabel(d.date)} (BIW: {d.biwTotal} | TVS: {d.tvsTotal})
+                </option>
+              ))}
+            </select>
+            {(selectedReviewDay !== 'all' || reviewDayWindow !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReviewDayWindow('all');
+                  setSelectedReviewDay('all');
+                }}
+                className="text-xs font-semibold text-blue-600 hover:text-blue-800 px-2 py-1 rounded-md hover:bg-blue-50"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+
+        {entries.length === 0 ? (
+          <div className="py-10 text-center text-sm text-gray-400">
+            No BIW or TVS reviews entered by your organization in this period.
+          </div>
+        ) : (
+          <div className="max-h-[420px] overflow-y-auto pr-1 space-y-3">
+            {entries.map((day) => (
+              <div
+                key={day.date}
+                className="rounded-xl border border-gray-200 bg-gray-50/50 p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <span className="font-bold text-sm text-gray-900">
+                    {formatDayLabel(day.date)}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                      BIW Entered: {day.biwTotal.toLocaleString()}
+                    </span>
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                      TVS Entered: {day.tvsTotal.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {(day.forms || []).map((f, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-gray-200 text-xs"
+                    >
+                      <span className="font-semibold text-gray-800 truncate" title={f.formTitle}>
+                        {f.formTitle}
+                      </span>
+                      <div className="flex items-center gap-1.5 flex-shrink-0 font-bold tabular-nums">
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-100">
+                          BIW: {f.biwCount}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-100">
+                          TVS: {f.tvsCount}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const handleToggleForm = (formId: string, formAltId?: string) => {
     const isCurrentlySelected = selectedFormIds.includes(formId) || (formAltId ? selectedFormIds.includes(formAltId) : false);
@@ -4628,6 +4778,9 @@ export const QualityDashboard: React.FC = () => {
 
                   </div>
 
+                  {/* Day-Wise BIW & TVS Reviews Entered (Form-Wise) */}
+                  {renderDailyReviewEntriesBox('tvs')}
+
                   {/* 3. Inspector TVS Validation Overview */}
                   <div className="bg-white rounded-xl p-5 border border-gray-200 shadow-xs">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-gray-100">
@@ -4965,6 +5118,9 @@ export const QualityDashboard: React.FC = () => {
                     </div>
 
                   </div>
+
+                  {/* Day-Wise BIW & TVS Reviews Entered (Form-Wise) */}
+                  {renderDailyReviewEntriesBox('biw')}
 
                   {/* 3. Inspector BIW Validation Overview */}
                   <div className="bg-white rounded-xl p-5 border border-gray-200 shadow-xs">
