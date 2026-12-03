@@ -59,14 +59,15 @@ const PerformanceTable = ({
   const [selectedInspectorForDetails, setSelectedInspectorForDetails] = useState<any | null>(null);
   const [showInspectorDetailModal, setShowInspectorDetailModal] = useState(false);
 
-  // Lazy-load forms dictionary to ensure exact form titles and owning tenant IDs on breakdown cards
+  // Lazy-load forms dictionary and tenant name->ID map to ensure exact form titles and owning tenant IDs on breakdown cards
   const [internalFormTitles, setInternalFormTitles] = useState<Record<string, string>>({});
   const [internalFormTenants, setInternalFormTenants] = useState<Record<string, string>>({});
+  const [internalTenantNameToId, setInternalTenantNameToId] = useState<Record<string, string>>({});
   useEffect(() => {
     let active = true;
     apiClient.getForms().then((res: any) => {
       if (!active) return;
-      const list = Array.isArray(res) ? res : (res?.data || []);
+      const list = Array.isArray(res) ? res : (res?.forms || res?.data?.forms || res?.data || []);
       const titleMap: Record<string, string> = {};
       const tenantMap: Record<string, string> = {};
       list.forEach((f: any) => {
@@ -82,6 +83,20 @@ const PerformanceTable = ({
       });
       setInternalFormTitles(titleMap);
       setInternalFormTenants(tenantMap);
+    }).catch(() => { });
+
+    apiClient.getTenantsMinimal().catch(() => apiClient.getTenants()).then((res: any) => {
+      if (!active) return;
+      const tenants = Array.isArray(res) ? res : (res?.tenants || res?.data?.tenants || []);
+      const nameMap: Record<string, string> = {};
+      tenants.forEach((t: any) => {
+        const tid = String(t._id || t.id || "");
+        if (!tid) return;
+        if (t.companyName) nameMap[String(t.companyName).trim().toLowerCase()] = tid;
+        if (t.name) nameMap[String(t.name).trim().toLowerCase()] = tid;
+        if (t.slug) nameMap[String(t.slug).trim().toLowerCase()] = tid;
+      });
+      setInternalTenantNameToId(nameMap);
     }).catch(() => { });
     return () => { active = false; };
   }, []);
@@ -128,15 +143,18 @@ const PerformanceTable = ({
 
   const filterOwnPlantForms = useCallback((formBreakdown: any[], entity?: any) => {
     const list = formBreakdown || [];
-    const isPlant = !!(entity?.isPlantSummary || String(entity?.name || "").includes("Plant Total"));
-    const plantTenantId = String(entity?.tenantId?._id || entity?.tenantId || "");
-    if (!isPlant || !plantTenantId) return list;
+    const rawName = String(entity?.name || "");
+    const isPlant = !!(entity?.isPlantSummary || rawName.includes("Plant Total"));
+    if (!isPlant) return list;
+    const cleanPlantName = String(entity?.tenantName || rawName.replace(/\s*\(Plant Total\)\s*$/i, "")).trim().toLowerCase();
+    const plantTenantId = String(entity?.tenantId?._id || entity?.tenantId || "") || internalTenantNameToId[cleanPlantName] || "";
+    if (!plantTenantId) return list;
     return list.filter((f: any) => {
       const fId = f?.formId ? String(f.formId) : "";
       const ownerId = (fId && internalFormTenants[fId]) || String(f?.tenantId?._id || f?.tenantId || "");
       return !ownerId || ownerId === plantTenantId;
     });
-  }, [internalFormTenants]);
+  }, [internalFormTenants, internalTenantNameToId]);
 
   const getFormListForMetric = useCallback((
     metric: string,
