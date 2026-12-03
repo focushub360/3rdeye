@@ -59,19 +59,29 @@ const PerformanceTable = ({
   const [selectedInspectorForDetails, setSelectedInspectorForDetails] = useState<any | null>(null);
   const [showInspectorDetailModal, setShowInspectorDetailModal] = useState(false);
 
-  // Lazy-load forms dictionary to ensure exact form titles on breakdown cards
+  // Lazy-load forms dictionary to ensure exact form titles and owning tenant IDs on breakdown cards
   const [internalFormTitles, setInternalFormTitles] = useState<Record<string, string>>({});
+  const [internalFormTenants, setInternalFormTenants] = useState<Record<string, string>>({});
   useEffect(() => {
     let active = true;
     apiClient.getForms().then((res: any) => {
       if (!active) return;
       const list = Array.isArray(res) ? res : (res?.data || []);
-      const map: Record<string, string> = {};
+      const titleMap: Record<string, string> = {};
+      const tenantMap: Record<string, string> = {};
       list.forEach((f: any) => {
-        if (f.id) map[String(f.id)] = f.title;
-        if (f._id) map[String(f._id)] = f.title;
+        const ownerTenantId = String(f.tenantId?._id || f.tenantId || "");
+        if (f.id) {
+          titleMap[String(f.id)] = f.title;
+          if (ownerTenantId) tenantMap[String(f.id)] = ownerTenantId;
+        }
+        if (f._id) {
+          titleMap[String(f._id)] = f.title;
+          if (ownerTenantId) tenantMap[String(f._id)] = ownerTenantId;
+        }
       });
-      setInternalFormTitles(map);
+      setInternalFormTitles(titleMap);
+      setInternalFormTenants(tenantMap);
     }).catch(() => { });
     return () => { active = false; };
   }, []);
@@ -115,6 +125,18 @@ const PerformanceTable = ({
     forms: Array<{ formId?: string; title: string; count: string | number; subDetail?: string }>;
     times: Array<{ bucketKey: string; title: string; count: string | number; subDetail?: string; startDate?: string; endDate?: string }>;
   } | null>(null);
+
+  const filterOwnPlantForms = useCallback((formBreakdown: any[], entity?: any) => {
+    const list = formBreakdown || [];
+    const isPlant = !!(entity?.isPlantSummary || String(entity?.name || "").includes("Plant Total"));
+    const plantTenantId = String(entity?.tenantId?._id || entity?.tenantId || "");
+    if (!isPlant || !plantTenantId) return list;
+    return list.filter((f: any) => {
+      const fId = f?.formId ? String(f.formId) : "";
+      const ownerId = (fId && internalFormTenants[fId]) || String(f?.tenantId?._id || f?.tenantId || "");
+      return !ownerId || ownerId === plantTenantId;
+    });
+  }, [internalFormTenants]);
 
   const getFormListForMetric = useCallback((
     metric: string,
@@ -395,6 +417,7 @@ const PerformanceTable = ({
       tooltipTimeoutRef.current = null;
     }
     const rect = e.currentTarget.getBoundingClientRect();
+    const scopedFormBreakdown = filterOwnPlantForms(entity.formBreakdown || [], entity);
     const biwRev = entity.biwTotalReviewed ?? entity.totalReviewed ?? 0;
     const tvsRev = entity.tvsTotalReviewed ?? entity.tvsReviewed ?? 0;
     const totalRev = biwRev + tvsRev;
@@ -441,7 +464,7 @@ const PerformanceTable = ({
     } else if (metric === "Dispatch Pending" || metric === "DispatchPending") {
       metricDisplay = "Dispatch Pending";
       sourceCategory = "Shop Floor Inspection & Dispatch";
-      const formsList = getFormListForMetric(metric, entity.formBreakdown || []);
+      const formsList = getFormListForMetric(metric, scopedFormBreakdown);
       const formSum = formsList.reduce((acc, f) => acc + (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0), 0);
       const passedVal = entity.dispatchPending;
       if (formsList.length > 0) {
@@ -482,7 +505,7 @@ const PerformanceTable = ({
     } else if (metric === "BIW Review Pending" || metric === "BIWPending") {
       metricDisplay = "BIW Review Pending";
       sourceCategory = "BIW Review Section (Secondary Quality Audit)";
-      const formsList = getFormListForMetric(metric, entity.formBreakdown || []);
+      const formsList = getFormListForMetric(metric, scopedFormBreakdown);
       const formSum = formsList.reduce((acc, f) => acc + (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0), 0);
       const passedVal = entity.biwReviewPending !== undefined ? entity.biwReviewPending : (entity.reviewPending !== undefined ? entity.reviewPending : undefined);
       if (formsList.length > 0) {
@@ -529,7 +552,7 @@ const PerformanceTable = ({
     } else if (metric === "TVS Review Pending" || metric === "TVSPending") {
       metricDisplay = "TVS Review Pending";
       sourceCategory = "TVS Review Section (Final Customer Audit)";
-      const formsList = getFormListForMetric(metric, entity.formBreakdown || []);
+      const formsList = getFormListForMetric(metric, scopedFormBreakdown);
       const formSum = formsList.reduce((acc, f) => acc + (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0), 0);
       const passedVal = entity.tvsReviewPending !== undefined ? entity.tvsReviewPending : (entity.tvsPending !== undefined ? entity.tvsPending : undefined);
       if (formsList.length > 0) {
@@ -602,7 +625,7 @@ const PerformanceTable = ({
         : (sub > 0 ? `(Submitted (${sub}) - Defects (${reworkQCPending + rejected})) / Submitted (${sub}) × 100% = ${score}%` : `0%`);
     }
 
-    const forms = getFormListForMetric(metric, entity.formBreakdown || []);
+    const forms = getFormListForMetric(metric, scopedFormBreakdown);
     const times = getTimeListForMetric(metric, entity.timeBreakdown || []);
 
     const tooltipWidth = 360;
@@ -627,7 +650,7 @@ const PerformanceTable = ({
       forms,
       times,
     });
-  }, [getFormListForMetric, getTimeListForMetric]);
+  }, [filterOwnPlantForms, getFormListForMetric, getTimeListForMetric]);
 
   const handleReviewCellHover = handleCellHover;
 
@@ -639,6 +662,7 @@ const PerformanceTable = ({
   ) => {
     e.stopPropagation();
     setReviewTooltip(null);
+    const scopedFormBreakdown = filterOwnPlantForms(entity.formBreakdown || [], entity);
     const biwRev = entity.biwTotalReviewed ?? entity.totalReviewed ?? 0;
     const tvsRev = entity.tvsTotalReviewed ?? entity.tvsReviewed ?? 0;
     const totalRev = biwRev + tvsRev;
@@ -681,7 +705,7 @@ const PerformanceTable = ({
     } else if (metric === "Dispatch Pending" || metric === "DispatchPending") {
       metricDisplay = "Dispatch Pending";
       sourceCategory = "Shop Floor Inspection & Dispatch";
-      const formsList = getFormListForMetric(metric, entity.formBreakdown || []);
+      const formsList = getFormListForMetric(metric, scopedFormBreakdown);
       const formSum = formsList.reduce((acc, f) => acc + (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0), 0);
       const passedVal = entity.dispatchPending;
       if (formsList.length > 0) {
@@ -722,7 +746,7 @@ const PerformanceTable = ({
     } else if (metric === "BIW Review Pending" || metric === "BIWPending") {
       metricDisplay = "BIW Review Pending";
       sourceCategory = "BIW Review Section";
-      const formsList = getFormListForMetric(metric, entity.formBreakdown || []);
+      const formsList = getFormListForMetric(metric, scopedFormBreakdown);
       const formSum = formsList.reduce((acc, f) => acc + (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0), 0);
       const passedVal = entity.biwReviewPending !== undefined ? entity.biwReviewPending : (entity.reviewPending !== undefined ? entity.reviewPending : undefined);
       if (formsList.length > 0) {
@@ -769,7 +793,7 @@ const PerformanceTable = ({
     } else if (metric === "TVS Review Pending" || metric === "TVSPending") {
       metricDisplay = "TVS Review Pending";
       sourceCategory = "TVS Review Section";
-      const formsList = getFormListForMetric(metric, entity.formBreakdown || []);
+      const formsList = getFormListForMetric(metric, scopedFormBreakdown);
       const formSum = formsList.reduce((acc, f) => acc + (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0), 0);
       const passedVal = entity.tvsReviewPending !== undefined ? entity.tvsReviewPending : (entity.tvsPending !== undefined ? entity.tvsPending : undefined);
       if (formsList.length > 0) {
@@ -842,7 +866,7 @@ const PerformanceTable = ({
         : (sub > 0 ? `Floor Quality Rating: (Submitted (${sub}) - Defects (${reworkQCPending + rejected})) / Submitted (${sub}) × 100% = ${score}%` : `0%`);
     }
 
-    const forms = getFormListForMetric(metric, entity.formBreakdown || []);
+    const forms = getFormListForMetric(metric, scopedFormBreakdown);
     const times = getTimeListForMetric(metric, entity.timeBreakdown || []);
     const resolvedNames = inspectorNames && inspectorNames.length > 0
       ? inspectorNames
@@ -860,7 +884,7 @@ const PerformanceTable = ({
       forms,
       times,
     });
-  }, [getFormListForMetric, getTimeListForMetric]);
+  }, [filterOwnPlantForms, getFormListForMetric, getTimeListForMetric]);
 
   // ✅ Bind strictly to Top Date Filter (startDate & endDate props)
   const effectiveStartDate = useMemo(() => {
@@ -2831,6 +2855,9 @@ const PerformanceTable = ({
                             const plantInspectors = group.rows.map((r: any) => r.name);
                             const plantEntity = {
                               name: `${group.tenantName} (Plant Total)`,
+                              tenantId: group.tenantId,
+                              tenantName: group.tenantName,
+                              isPlantSummary: true,
                               ...group.totals,
                               biwTotalReviewed: group.totals.totalReviewed,
                               biwReviewPending: group.totals.reviewPending,
