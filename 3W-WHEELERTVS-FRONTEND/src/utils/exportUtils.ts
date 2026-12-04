@@ -2389,7 +2389,8 @@ function parseQuestionsFromStructuredRows(
       ""
     ).toString().trim();
     const correctAnswer = (row["Correct Answer"] || "").toString().trim() || undefined;
-    const rankingLogic = (row["Ranking Logic"] || "FALSE").toString().toLowerCase() === "true";
+    const rankingLogicRaw = (row["Ranking Logic"] ?? row["Track Rank"] ?? "FALSE").toString().trim().toLowerCase();
+    const rankingLogic = rankingLogicRaw === "true" || rankingLogicRaw === "yes" || rankingLogicRaw === "1";
     const trackQuestion = (row["Track Question"] || "FALSE").toString().toLowerCase() === "true";
     const imageUrl = (row["ImageUrl"] || row["Image URL"] || "").toString().trim() || undefined;
 
@@ -3076,7 +3077,7 @@ function parseNewTemplateFormat(
     // Handle the case where the user might have accidentally put a URL or other invalid text in this column
     const filteredAllowedFileTypes = (allowedFileTypes && allowedFileTypes.length > 0) ? allowedFileTypes : undefined;
 
-    const rankingLogicRaw = row["Ranking Logic"]?.toString().trim().toLowerCase() || "false";
+    const rankingLogicRaw = (row["Ranking Logic"] ?? row["Track Rank"] ?? "false").toString().trim().toLowerCase();
     const rankingLogic = rankingLogicRaw === "true" || rankingLogicRaw === "yes" || rankingLogicRaw === "1";
 
     const trackQuestionRaw = row["Track Question"]?.toString().trim().toLowerCase() || "false";

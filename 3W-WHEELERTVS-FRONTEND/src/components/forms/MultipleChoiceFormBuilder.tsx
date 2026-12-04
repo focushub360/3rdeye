@@ -638,7 +638,7 @@ export const MultipleChoiceFormBuilder: React.FC<
       text: "",
       type: "text",
       required: false,
-      trackResponseRank: true,
+      trackResponseRank: false,
     };
 
     setFormData((prev) => ({
@@ -808,7 +808,7 @@ export const MultipleChoiceFormBuilder: React.FC<
       text: `Follow-up for "${option}"`,
       type: "shortText",
       required: false,
-      trackResponseRank: true,
+      trackResponseRank: false,
       parentId: question.id,
       showWhen: {
         questionId: question.id,

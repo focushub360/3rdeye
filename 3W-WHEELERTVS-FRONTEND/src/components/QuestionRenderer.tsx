@@ -496,7 +496,9 @@ export default function QuestionRenderer({
   const imageUrl = getGoogleDriveDirectLink(question.imageUrl || "");
   const isImage = isImageUrl(imageUrl);
 
-  const isRankTrackingEnabled = true;
+  const isRankTrackingEnabled =
+    question.trackResponseRank === true ||
+    String(question.trackResponseRank) === "true";
 
   const isQuestionTrackingEnabled =
     question.trackResponseQuestion === true ||
@@ -509,7 +511,7 @@ export default function QuestionRenderer({
       question.text.toLowerCase().includes("vin")
     ));
 
-  const isTrackingEnabled = true;
+  const isTrackingEnabled = isRankTrackingEnabled || isQuestionTrackingEnabled;
 
   const trackingInputType = question.trackResponseQuestionType || question.trackResponseRankType || "text";
   const trackingInputLabel =

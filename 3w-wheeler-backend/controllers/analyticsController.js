@@ -2541,7 +2541,10 @@ export const getPerformanceTable = async (req, res) => {
     } else {
       // When no specific formId is passed, resolve all accessible forms for the user/tenant
       // (base forms directly accessible to tenant + cross-tenant child forms like Saify paint forms)
-      const formQuery = {};
+      const formQuery = {
+        isDeleted: { $ne: true },
+        isActive: { $ne: false }
+      };
       if (role === 'superadmin' && !queryTenantId) {
         // Superadmin sees all forms
       } else if (targetTenantId || userTenantId) {
@@ -2561,7 +2564,7 @@ export const getPerformanceTable = async (req, res) => {
       }
 
       const baseForms = await Form.find(formQuery)
-        .select('id _id title tenantId sharedWithTenants chassisTenantAssignments sections parentFormId childForms')
+        .select('id _id title tenantId sharedWithTenants chassisTenantAssignments sections parentFormId childForms isDeleted isActive')
         .maxTimeMS(30000)
         .lean();
 
@@ -2579,15 +2582,18 @@ export const getPerformanceTable = async (req, res) => {
       // Only expand linked child/parent forms in single-form mode; when explicit formIds are selected,
       // match getQualitySummary by querying strictly the selected forms.
       const childDocs = (!req.query.formIds && linkedChildIds.length > 0) ? await Form.find({
+        isDeleted: { $ne: true },
+        isActive: { $ne: false },
         $or: [
           { id: { $in: linkedChildIds } },
           { _id: { $in: linkedChildIds.filter(id => mongoose.Types.ObjectId.isValid(id)).map(id => new mongoose.Types.ObjectId(id)) } }
         ]
-      }).select('id _id title tenantId sharedWithTenants chassisTenantAssignments sections parentFormId').maxTimeMS(30000).lean() : [];
+      }).select('id _id title tenantId sharedWithTenants chassisTenantAssignments sections parentFormId isDeleted isActive').maxTimeMS(30000).lean() : [];
 
       // Deduplicate combined docs by MongoDB _id to prevent double-counting
       const seenDocIds = new Set();
       const combinedDocs = [...baseForms, ...childDocs].filter(f => {
+        if (!f || f.isDeleted === true || f.isActive === false) return false;
         const docId = f._id?.toString();
         if (!docId || seenDocIds.has(docId)) return false;
         seenDocIds.add(docId);
@@ -5486,12 +5492,7 @@ export const getQualitySummary = async (req, res) => {
     const directOkCount = Math.max(0, totalAccepted - reworkAcceptedCount);
 
     const totalDispatched = summary.dispatchedCount || 0;
-    // Pending Dispatch: strictly for the last 30 days alone
-    const isWiderThan30Days = !startDate || (startObj && startObj < thirtyDaysAgo);
-    const approved30 = Math.max(0, (summary.total30Count || 0) - (summary.defect30Count || 0));
-    const pendingDispatch = isWiderThan30Days && summary.total30Count !== undefined
-      ? Math.max(0, approved30 - (summary.dispatched30Count || 0))
-      : Math.max(0, (directOkCount + reworkAcceptedCount) - totalDispatched);
+    const pendingDispatch = Math.max(0, (directOkCount + reworkAcceptedCount) - totalDispatched);
     const totalBiwReviewed = summary.biwReviewedCount || 0;
     const pendingBiw = Math.max(0, totalDispatched - totalBiwReviewed);
 
@@ -5910,9 +5911,7 @@ export const getQualitySummary = async (req, res) => {
         directOkCount: directOk,
         dispatchedCount: dDispatched,
         dispatchedApprovedCount: dDispatchedApproved,
-        pendingDispatchCount: isWiderThan30Days && t30 > 0
-          ? Math.max(0, (t30 - def30) - disp30)
-          : Math.max(0, (directOk + rwAccepted) - dDispatched),
+        pendingDispatchCount: Math.max(0, (directOk + rwAccepted) - dDispatched),
         biwAcceptCount: bAccept,
         biwRejectCount: bReject,
         biwDefectCount: bDefect,
