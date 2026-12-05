@@ -1252,6 +1252,185 @@ export const submitReview = async (req, res) => {
             console.warn('[submitReview] Socket emit failed:', sockErr.message);
           }
         }
+
+        // Propagate TVS Review across linked Parent <-> Child forms:
+        // - Child Accepted => Parent also gets Accepted
+        // - One gets Rework => the other (if dispatched and unreviewed) gets Accepted
+        try {
+          const isAccept = reviewOption === 'Accepted';
+          const isRework = reviewOption === 'Rework' || reviewOption === 'Reworked';
+          if (isAccept || isRework) {
+            const qIdStr = String(updatedRespDoc.questionId || updatedRespDoc.formId || '');
+            const currentForm = qIdStr
+              ? await Form.findOne({
+                  $or: [
+                    { id: qIdStr },
+                    ...(mongoose.Types.ObjectId.isValid(qIdStr) ? [{ _id: new mongoose.Types.ObjectId(qIdStr) }] : [])
+                  ]
+                }).select('id _id title parentFormId sections').lean()
+              : null;
+
+            const genericNames = new Set(['tvs', 'saify', 'lmpl', 'sreedevi', 'nahars', 'unknown', 'na', 'n/a']);
+            const extractChassisVal = (respDoc, formDoc) => {
+              const ans = respDoc?.answers instanceof Map
+                ? Object.fromEntries(respDoc.answers)
+                : (respDoc?.answers || {});
+              if (formDoc?.sections) {
+                for (const sec of formDoc.sections) {
+                  for (const q of (sec.questions || [])) {
+                    const isChassisQ = q.trackResponseQuestion || q.trackResponseRank ||
+                      (q.type && String(q.type).toLowerCase().includes('chassis')) ||
+                      (q.text && /chassis|id number|vin/i.test(q.text));
+                    if (isChassisQ && q.id && ans[q.id]) {
+                      const raw = typeof ans[q.id] === 'object' ? (ans[q.id].chassisNumber || ans[q.id].value || '') : String(ans[q.id]);
+                      const trimmed = raw.trim();
+                      if (trimmed && !genericNames.has(trimmed.toLowerCase())) return trimmed;
+                    }
+                  }
+                }
+              }
+              for (const cand of [respDoc?.systemChassisNumber, respDoc?.chassisNumber, ans.chassis_number]) {
+                if (cand && typeof cand === 'string') {
+                  const trimmed = cand.trim();
+                  if (trimmed && !genericNames.has(trimmed.toLowerCase())) return trimmed;
+                }
+              }
+              return null;
+            };
+
+            const getChassisQIds = (formDoc) => {
+              const ids = [];
+              (formDoc?.sections || []).forEach(sec => {
+                (sec.questions || []).forEach(q => {
+                  if (q.id && (q.trackResponseQuestion || q.trackResponseRank ||
+                    (q.type && String(q.type).toLowerCase().includes('chassis')) ||
+                    (q.text && /chassis|id number|vin/i.test(q.text)))) {
+                    ids.push(q.id);
+                  }
+                });
+              });
+              return ids;
+            };
+
+            const findLinkedResponse = async (targetForm, sourceResp, sourceForm) => {
+              const targetKeys = [targetForm.id, targetForm._id?.toString()].filter(Boolean);
+              const unreviewedFilter = {
+                questionId: { $in: targetKeys },
+                isSectionSubmit: { $ne: true },
+                isDispatched: true,
+                'review.reviewOption': { $in: [null, undefined] },
+                'review.status': { $in: [null, undefined] },
+                'tvsReview.reviewOption': { $in: [null, undefined] },
+                'tvsReview.status': { $in: [null, undefined] }
+              };
+
+              const srcParentId = sourceResp.parentResponseId ? String(sourceResp.parentResponseId) : null;
+              if (srcParentId && srcParentId !== String(sourceResp._id) && srcParentId !== String(sourceResp.id)) {
+                const byId = await Response.findOne({
+                  ...unreviewedFilter,
+                  $or: [
+                    ...(mongoose.Types.ObjectId.isValid(srcParentId) ? [{ _id: new mongoose.Types.ObjectId(srcParentId) }] : []),
+                    { id: srcParentId }
+                  ]
+                }).lean();
+                if (byId) return byId;
+              }
+
+              const chassisVal = extractChassisVal(sourceResp, sourceForm);
+              if (!chassisVal) return null;
+              const escaped = chassisVal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const rx = new RegExp(`^${escaped}$`, 'i');
+              const targetChassisQIds = getChassisQIds(targetForm);
+              const chassisOr = [
+                { chassisNumber: rx },
+                { systemChassisNumber: rx },
+                ...targetChassisQIds.map(qid => ({ [`answers.${qid}`]: rx }))
+              ];
+              return Response.findOne({
+                ...unreviewedFilter,
+                $or: chassisOr
+              }).sort({ createdAt: -1 }).lean();
+            };
+
+            // 1. Child reviewed (Accepted or Rework) => auto-accept linked Parent
+            if (currentForm?.parentFormId) {
+              const pIdStr = String(currentForm.parentFormId);
+              const parentForm = await Form.findOne({
+                $or: [
+                  { id: pIdStr },
+                  ...(mongoose.Types.ObjectId.isValid(pIdStr) ? [{ _id: new mongoose.Types.ObjectId(pIdStr) }] : [])
+                ]
+              }).select('id _id title sections').lean();
+
+              if (parentForm) {
+                const linkedParent = await findLinkedResponse(parentForm, updatedRespDoc, currentForm);
+                if (linkedParent) {
+                  const autoParentUpdate = await Response.findByIdAndUpdate(
+                    linkedParent._id,
+                    {
+                      $set: {
+                        'review.status': 'Accepted',
+                        'review.reviewOption': 'Accepted',
+                        'review.reviewedBy': reviewer._id,
+                        'review.reviewedByName': reviewerName,
+                        'review.reviewedAt': new Date(),
+                        'review.remark': isAccept
+                          ? 'Auto-accepted via linked child TVS review'
+                          : 'Auto-accepted (rework on linked child)',
+                        'review.reason': '',
+                        'review.autoLinkedFromChild': true
+                      }
+                    },
+                    { new: true }
+                  );
+                  if (autoParentUpdate) {
+                    const pTargetId = String(autoParentUpdate.formId || autoParentUpdate.questionId || '');
+                    if (pTargetId) {
+                      try { emitResponseUpdated(pTargetId, autoParentUpdate.toObject()); } catch (_) {}
+                    }
+                  }
+                }
+              }
+            } else if (isRework && currentForm) {
+              // 2. Parent got Rework => any linked dispatched unreviewed Child gets Accepted
+              const parentKeys = [currentForm.id, currentForm._id?.toString()].filter(Boolean);
+              const childForms = await Form.find({
+                parentFormId: { $in: parentKeys },
+                isDeleted: { $ne: true }
+              }).select('id _id title sections').lean();
+
+              for (const cf of childForms) {
+                const linkedChild = await findLinkedResponse(cf, updatedRespDoc, currentForm);
+                if (linkedChild) {
+                  const autoChildUpdate = await Response.findByIdAndUpdate(
+                    linkedChild._id,
+                    {
+                      $set: {
+                        'review.status': 'Accepted',
+                        'review.reviewOption': 'Accepted',
+                        'review.reviewedBy': reviewer._id,
+                        'review.reviewedByName': reviewerName,
+                        'review.reviewedAt': new Date(),
+                        'review.remark': 'Auto-accepted (rework on linked parent)',
+                        'review.reason': '',
+                        'review.autoLinkedFromParent': true
+                      }
+                    },
+                    { new: true }
+                  );
+                  if (autoChildUpdate) {
+                    const cTargetId = String(autoChildUpdate.formId || autoChildUpdate.questionId || '');
+                    if (cTargetId) {
+                      try { emitResponseUpdated(cTargetId, autoChildUpdate.toObject()); } catch (_) {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } catch (propErr) {
+          console.warn('[submitReview] Parent-child review propagation warning:', propErr.message);
+        }
       }
     } catch (respErr) {
       console.warn('[submitReview] Could not sync review to Response document:', respErr.message);

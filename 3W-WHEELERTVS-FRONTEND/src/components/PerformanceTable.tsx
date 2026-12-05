@@ -23,6 +23,7 @@ const PerformanceTable = ({
   title,
   selectedSlice,
   onClearSlice,
+  timestampMode = 'standard',
 }: {
   useInternalTrackingEndpoint?: boolean;
   startDate?: string;
@@ -33,6 +34,7 @@ const PerformanceTable = ({
   title?: string;
   selectedSlice?: string;
   onClearSlice?: () => void;
+  timestampMode?: 'standard' | 'responsive';
 }) => {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -1089,8 +1091,8 @@ const PerformanceTable = ({
   // ✅ Cache key for performance data
   const getCacheKey = useCallback(() => {
     const fKey = formIds ? (Array.isArray(formIds) ? formIds.slice().sort().join('-') : String(formIds)) : (formId || 'all');
-    return `perf_v9_${fKey}_${effectiveStartDate}_${effectiveEndDate}_${performancePage}_${performancePageSize}`;
-  }, [formId, formIds, effectiveStartDate, effectiveEndDate, performancePage, performancePageSize]);
+    return `perf_v10_${fKey}_${effectiveStartDate}_${effectiveEndDate}_${timestampMode}_${performancePage}_${performancePageSize}`;
+  }, [formId, formIds, effectiveStartDate, effectiveEndDate, timestampMode, performancePage, performancePageSize]);
 
   // ✅ Load performance data with caching and timeout
   const loadPerformanceData = useCallback(async (force = false, isBackground = false) => {
@@ -1157,6 +1159,7 @@ const PerformanceTable = ({
           limit: performancePageSize,
           bypassCache: force,
           forceNetwork: force,
+          timestampMode,
         });
       }
 
@@ -1248,6 +1251,7 @@ const PerformanceTable = ({
     performancePageSize,
     formId,
     formIds,
+    timestampMode,
     getCacheKey
   ]);
 

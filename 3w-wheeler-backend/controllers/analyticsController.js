@@ -2368,8 +2368,16 @@ const runCoalesced = async (key, fn) => {
 };
 
 const buildPerformanceTableCacheKey = ({
-  tenantKey, startDate, endDate, formId, queryTenantId, page, limit
-}) => `performance_table_v29_${JSON.stringify({ tenantKey, startDate, endDate, formId, queryTenantId, page, limit })}`;
+  tenantKey, startDate, endDate, formId, queryTenantId, page, limit, timestampMode
+}) => `performance_table_v31_${JSON.stringify({ tenantKey, startDate, endDate, formId, queryTenantId, page, limit, timestampMode })}`;
+
+const buildResponsiveTimestampExpr = () => ({
+  $max: [
+    { $convert: { input: '$tvsReview.reviewedAt', to: 'date', onError: null, onNull: null } },
+    { $convert: { input: '$review.reviewedAt', to: 'date', onError: null, onNull: null } },
+    { $convert: { input: '$biwReview.reviewedAt', to: 'date', onError: null, onNull: null } }
+  ]
+});
 
 const getCachedPerformanceTable = (key) => {
   return appCache.get(key) || null;
@@ -2382,6 +2390,7 @@ const setCachedPerformanceTable = (key, payload) => {
 export const getPerformanceTable = async (req, res) => {
   try {
     const { startDate, endDate, formId, formIds: queryFormIds, tenantId: queryTenantId } = req.query;
+    const timestampMode = req.query.timestampMode === 'responsive' ? 'responsive' : 'standard';
     const rawFormIds = queryFormIds || formId;
     const formIdList = rawFormIds
       ? (Array.isArray(rawFormIds) ? rawFormIds : String(rawFormIds).split(',')).map(s => s.trim()).filter(Boolean)
@@ -2451,7 +2460,8 @@ export const getPerformanceTable = async (req, res) => {
       formId: formIdList.length > 0 ? formIdList.slice().sort().join(',') : null,
       queryTenantId: queryTenantId || null,
       page,
-      limit
+      limit,
+      timestampMode
     });
 
     const shouldBypassPerfCache =
@@ -2642,9 +2652,19 @@ export const getPerformanceTable = async (req, res) => {
 
     // Build response query — must exclude section-submit responses to match getQualitySummary
     const responseBaseFilter = {
-      createdAt: { $gte: start, $lte: end },
       isSectionSubmit: { $ne: true }
     };
+    if (timestampMode === 'responsive') {
+      const tsExpr = buildResponsiveTimestampExpr();
+      responseBaseFilter.$expr = {
+        $and: [
+          { $gte: [tsExpr, start] },
+          { $lte: [tsExpr, end] }
+        ]
+      };
+    } else {
+      responseBaseFilter.createdAt = { $gte: start, $lte: end };
+    }
 
     if (formIdVariants && formIdVariants.length > 0) {
       responseBaseFilter.questionId = { $in: formIdVariants };
@@ -4219,6 +4239,7 @@ export const getQualitySummary = async (req, res) => {
   try {
     const startTimer = Date.now();
     const { formId, formIds, startDate, endDate, tenantId: queryTenantId } = req.query;
+    const timestampMode = req.query.timestampMode === 'responsive' ? 'responsive' : 'standard';
     const { role, tenantId: userTenantId } = req.user;
 
     // Parse date objects safely once at function level (normalized to full day UTC boundaries)
@@ -4248,7 +4269,7 @@ export const getQualitySummary = async (req, res) => {
 
     // ─── Cache check (3 minute TTL) ─────────────────────────────────────
     const formKeyForCache = selectedFormIdList.length > 0 ? [...selectedFormIdList].sort().join(',') : 'all';
-    const cacheKey = `quality_summary_v34_${req.user?._id || 'anon'}_${userTenantId || 'superadmin'}_${formKeyForCache}_${startDate || ''}_${endDate || ''}_${queryTenantId || ''}`;
+    const cacheKey = `quality_summary_v36_${req.user?._id || 'anon'}_${userTenantId || 'superadmin'}_${formKeyForCache}_${startDate || ''}_${endDate || ''}_${queryTenantId || ''}_${timestampMode}`;
     const shouldBypassCache = req.query.forceNetwork === 'true' || req.query.bypassCache === 'true' || req.headers?.['cache-control'] === 'no-cache';
     if (!shouldBypassCache) {
       const cached = appCache.get(cacheKey);
@@ -4465,7 +4486,13 @@ export const getQualitySummary = async (req, res) => {
       return emptyPayload;
     }
 
-    if (startObj || endObj) {
+    if (timestampMode === 'responsive') {
+      const tsExpr = buildResponsiveTimestampExpr();
+      const bounds = [{ $ne: [tsExpr, null] }];
+      if (startObj) bounds.push({ $gte: [tsExpr, startObj] });
+      if (endObj) bounds.push({ $lte: [tsExpr, endObj] });
+      responseFilter.$expr = bounds.length === 1 ? bounds[0] : { $and: bounds };
+    } else if (startObj || endObj) {
       responseFilter.createdAt = {};
       if (startObj) responseFilter.createdAt.$gte = startObj;
       if (endObj) responseFilter.createdAt.$lte = endObj;
@@ -6436,7 +6463,7 @@ export const getQualitySummary = async (req, res) => {
         { 'tvsReview.status': { $exists: true, $ne: null } }
       ]
     })
-      .select('questionId formId submittedBy biwReview.status biwReview.reviewedAt biwReview.reviewedBy biwReview.reviewedByName review.status review.reviewOption review.reviewedAt review.reviewedBy review.reviewerId review.reviewedByName review.reviewerName tvsReview.status tvsReview.reviewOption tvsReview.reviewedAt tvsReview.reviewedBy tvsReview.reviewerId tvsReview.reviewedByName tvsReview.reviewerName updatedAt createdAt')
+      .select('questionId formId submittedBy biwReview.status biwReview.reviewedAt biwReview.reviewedBy biwReview.reviewedByName review.status review.reviewOption review.reviewedAt review.reviewedBy review.reviewerId review.reviewedByName review.reviewerName review.autoLinkedFromChild review.autoLinkedFromParent tvsReview.status tvsReview.reviewOption tvsReview.reviewedAt tvsReview.reviewedBy tvsReview.reviewerId tvsReview.reviewedByName tvsReview.reviewerName updatedAt createdAt')
       .lean()
       .maxTimeMS(8000);
 
@@ -6458,7 +6485,7 @@ export const getQualitySummary = async (req, res) => {
         }
       }
       const tvsObj = (r.tvsReview?.reviewOption || r.tvsReview?.status) ? r.tvsReview : r.review;
-      if ((tvsObj?.reviewOption || tvsObj?.status) && isEnteredByLoggedTenant(tvsObj)) {
+      if ((tvsObj?.reviewOption || tvsObj?.status) && !tvsObj?.autoLinkedFromChild && !tvsObj?.autoLinkedFromParent && isEnteredByLoggedTenant(tvsObj)) {
         const tvsDate = tvsObj.reviewedAt || r.updatedAt || r.createdAt;
         if (isWithinReviewRange(tvsDate)) {
           recordReviewEntry(toISTDayKey(tvsDate), fKey, fTitle, 'tvs', classifyReviewOutcome(tvsObj.reviewOption || tvsObj.status), resolveRevName(tvsObj), subName);

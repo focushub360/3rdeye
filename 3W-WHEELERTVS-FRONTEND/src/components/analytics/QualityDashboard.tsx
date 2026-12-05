@@ -509,8 +509,7 @@ export const QualityDashboard: React.FC = () => {
 
   // BIW Tab State and Form-Related Data Memos
   const [biwInspectorSearch, setBiwInspectorSearch] = useState<string>('');
-  const [selectedReviewDay, setSelectedReviewDay] = useState<string>('all');
-  const [reviewDayWindow, setReviewDayWindow] = useState<'all' | 10 | 15 | 30 | 50>('all');
+  const [timestampMode, setTimestampMode] = useState<'standard' | 'responsive'>('standard');
   const [reviewBreakdownTab, setReviewBreakdownTab] = useState<'forms' | 'tenants'>('forms');
   const [expandedReviewRows, setExpandedReviewRows] = useState<Record<string, boolean>>({});
 
@@ -1490,7 +1489,7 @@ export const QualityDashboard: React.FC = () => {
   const fetchSummary = async (forceNetwork = false) => {
     const requestId = ++currentRequestIdRef.current;
     const sortedFormKey = [...selectedFormIds].sort().join(',');
-    const cacheKey = `v22_${sortedFormKey}_${startDate || ''}_${endDate || ''}`;
+    const cacheKey = `v23_${sortedFormKey}_${startDate || ''}_${endDate || ''}_${timestampMode}`;
     const cached = getClientCachedData(cacheKey) || getLastGoodCachedData();
 
     // ─── 0ms SWR Instant Loading: Render immediately from cache ONLY IF VALID ────
@@ -1512,6 +1511,7 @@ export const QualityDashboard: React.FC = () => {
         formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
         startDate,
         endDate,
+        timestampMode,
         forceNetwork: true
       }).then(res => {
         if (requestId !== currentRequestIdRef.current) return;
@@ -1539,14 +1539,20 @@ export const QualityDashboard: React.FC = () => {
       setElapsedMs(0);
       setLoadTimeMs(null);
 
-      // Safety timeout: automatically unblock loading if network or server exceeds 6s
+      // Safety timeout: automatically unblock loading if network or server exceeds 30s
       safetyTimeoutRef.current = setTimeout(() => {
         if (requestId === currentRequestIdRef.current) {
           if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
           setLoadingProgress(100);
           setLoading(false);
+          setData((prev) => {
+            if (!prev) {
+              setError("Dashboard is taking longer than expected to load. Please click Retry.");
+            }
+            return prev;
+          });
         }
-      }, 6000);
+      }, 30000);
 
       progressIntervalRef.current = setInterval(() => {
         setLoadingProgress((prev) => {
@@ -1567,6 +1573,7 @@ export const QualityDashboard: React.FC = () => {
         formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
         startDate,
         endDate,
+        timestampMode,
         forceNetwork: forceNetwork
       });
 
@@ -1677,7 +1684,7 @@ export const QualityDashboard: React.FC = () => {
       fetchSummary(false);
     }, 80);
     return () => clearTimeout(timer);
-  }, [selectedFormIds, startDate, endDate]);
+  }, [selectedFormIds, startDate, endDate, timestampMode]);
 
   // Auto-refresh time-to-time when returning to tab or when another tab imports/updates reviews
   const lastAutoRefreshRef = useRef<number>(Date.now());
@@ -1708,7 +1715,7 @@ export const QualityDashboard: React.FC = () => {
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('storage', handleStorage);
     };
-  }, [selectedFormIds, startDate, endDate]);
+  }, [selectedFormIds, startDate, endDate, timestampMode]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -2112,21 +2119,9 @@ export const QualityDashboard: React.FC = () => {
   }, [selectedFormIds]);
 
   const renderDailyReviewEntriesBox = (focusMode: 'tvs' | 'biw') => {
-    const rawEntries = (data?.dailyReviewEntries || []).filter(
+    const entries = (data?.dailyReviewEntries || []).filter(
       (d) => (d.biwTotal || 0) > 0 || (d.tvsTotal || 0) > 0
     );
-    const windowCutoffStr = (() => {
-      if (reviewDayWindow === 'all') return null;
-      const d = new Date();
-      d.setDate(d.getDate() - (reviewDayWindow - 1));
-      return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-    })();
-    const allEntries = windowCutoffStr
-      ? rawEntries.filter((d) => d.date >= windowCutoffStr)
-      : rawEntries;
-    const entries = selectedReviewDay === 'all'
-      ? allEntries
-      : allEntries.filter((d) => d.date === selectedReviewDay);
     const formatDayLabel = (isoDay: string) => {
       try {
         const d = new Date(`${isoDay}T00:00:00+05:30`);
@@ -2188,49 +2183,6 @@ export const QualityDashboard: React.FC = () => {
                 Tenant-Wise
               </button>
             </div>
-            <div className="flex items-center bg-gray-100 p-0.5 rounded-lg text-xs font-semibold">
-              {([10, 15, 30, 50, 'all'] as const).map((win) => (
-                <button
-                  key={String(win)}
-                  type="button"
-                  onClick={() => {
-                    setReviewDayWindow(win);
-                    setSelectedReviewDay('all');
-                  }}
-                  className={`px-2 py-1 rounded-md transition-all ${
-                    reviewDayWindow === win
-                      ? 'bg-white text-blue-700 shadow-xs font-bold'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  {win === 'all' ? 'All' : `${win}D`}
-                </button>
-              ))}
-            </div>
-            <select
-              value={selectedReviewDay}
-              onChange={(e) => setSelectedReviewDay(e.target.value)}
-              className="text-xs font-semibold text-gray-700 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="all">All Days ({allEntries.length})</option>
-              {allEntries.map((d) => (
-                <option key={d.date} value={d.date}>
-                  {formatDayLabel(d.date)} (BIW: {d.biwTotal} | TVS: {d.tvsTotal})
-                </option>
-              ))}
-            </select>
-            {(selectedReviewDay !== 'all' || reviewDayWindow !== 'all') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setReviewDayWindow('all');
-                  setSelectedReviewDay('all');
-                }}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-800 px-2 py-1 rounded-md hover:bg-blue-50"
-              >
-                Reset
-              </button>
-            )}
           </div>
         </div>
 
@@ -2671,7 +2623,21 @@ export const QualityDashboard: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Timestamp Mode Selector */}
+          <div className="relative flex items-center bg-white border border-gray-300 rounded-lg px-3 py-2 shadow-xs hover:border-blue-400 transition-all">
+            <Clock className="w-4 h-4 text-gray-500 mr-2 flex-shrink-0" />
+            <select
+              value={timestampMode}
+              onChange={(e) => setTimestampMode(e.target.value as 'standard' | 'responsive')}
+              aria-label="Timestamp Mode"
+              className="text-sm font-semibold text-gray-800 bg-transparent focus:outline-none cursor-pointer pr-1"
+            >
+              <option value="standard">Standard TimeStamp</option>
+              <option value="responsive">Responsive TimeStamp</option>
+            </select>
+          </div>
+
           {/* Multi-Form Selection Filter Dropdown */}
           <div className="relative" ref={formDropdownRef}>
             <button
@@ -3028,9 +2994,34 @@ export const QualityDashboard: React.FC = () => {
 
         {/* Error State */}
         {error && (
-          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg flex items-center">
-            <AlertTriangle className="w-5 h-5 mr-3 text-red-500" />
-            {error}
+          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg flex items-center justify-between gap-3">
+            <div className="flex items-center">
+              <AlertTriangle className="w-5 h-5 mr-3 text-red-500 flex-shrink-0" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => fetchSummary(true)}
+              className="px-3 py-1.5 text-xs font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors flex-shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Fallback when loading finished with no data and no error */}
+        {!loading && !data && !error && (
+          <div className="flex flex-col items-center justify-center py-16 px-6 bg-white rounded-2xl border border-gray-200 shadow-xs text-center">
+            <p className="text-sm font-medium text-gray-600 mb-3">
+              No analytics data loaded yet for this period.
+            </p>
+            <button
+              type="button"
+              onClick={() => fetchSummary(true)}
+              className="px-4 py-2 text-xs font-semibold bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+            >
+              Reload Dashboard
+            </button>
           </div>
         )}
 
@@ -4665,6 +4656,7 @@ export const QualityDashboard: React.FC = () => {
                   title={selectedFormIds.length > 1 ? `Combined Performance Table (${selectedFormIds.length} Forms)` : undefined}
                   selectedSlice={selectedSlice}
                   onClearSlice={() => handleSelectSlice('all')}
+                  timestampMode={timestampMode}
                 />
                 {renderDailyReviewEntriesBox('tvs')}
               </div>
