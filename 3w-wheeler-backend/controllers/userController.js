@@ -1391,8 +1391,8 @@ export const submitReview = async (req, res) => {
                   }
                 }
               }
-            } else if (isRework && currentForm) {
-              // 2. Parent got Rework => any linked dispatched unreviewed Child gets Accepted
+            } else if ((isAccept || isRework) && currentForm) {
+              // 2. Parent got Accepted or Rework => any linked dispatched unreviewed Child gets Accepted
               const parentKeys = [currentForm.id, currentForm._id?.toString()].filter(Boolean);
               const childForms = await Form.find({
                 parentFormId: { $in: parentKeys },
@@ -1411,7 +1411,9 @@ export const submitReview = async (req, res) => {
                         'review.reviewedBy': reviewer._id,
                         'review.reviewedByName': reviewerName,
                         'review.reviewedAt': new Date(),
-                        'review.remark': 'Auto-accepted (rework on linked parent)',
+                        'review.remark': isAccept
+                          ? 'Auto-accepted via linked parent TVS review'
+                          : 'Auto-accepted (rework on linked parent)',
                         'review.reason': '',
                         'review.autoLinkedFromParent': true
                       }

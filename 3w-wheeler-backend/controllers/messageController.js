@@ -267,8 +267,24 @@ export const getTenantMessages = async (req, res) => {
     const tenantId = req.user.tenantId;
     
     console.log("[getTenantMessages] tenantId:", tenantId);
+
+    const tenantUsers = tenantId
+      ? await User.find({ tenantId }).select('_id email').lean()
+      : [];
+    const tenantUserIds = tenantUsers.map(u => u._id);
+    const tenantUserEmails = tenantUsers.map(u => u.email).filter(Boolean);
+
+    const msgQuery = tenantId
+      ? {
+          $or: [
+            { tenantId },
+            ...(tenantUserIds.length > 0 ? [{ from: { $in: tenantUserIds } }, { toUser: { $in: tenantUserIds } }] : []),
+            ...(tenantUserEmails.length > 0 ? [{ toEmail: { $in: tenantUserEmails } }] : [])
+          ]
+        }
+      : {};
     
-    const messages = await ChatMessage.find({ tenantId })
+    const messages = await ChatMessage.find(msgQuery)
       .populate('from', 'name email username firstName lastName')
       .sort({ createdAt: -1 })
       .limit(500);
@@ -278,22 +294,51 @@ export const getTenantMessages = async (req, res) => {
     // Manually attach responses because responseId can be either custom string ID (id) or ObjectId (_id)
     const responseIds = [...new Set(messages.map(m => m.responseId))].filter(Boolean);
     const objectIds = responseIds.filter(id => mongoose.Types.ObjectId.isValid(id));
-    const findQuery = {
-      $or: [
-        { id: { $in: responseIds } },
-        { _id: { $in: objectIds } }
-      ]
-    };
-    const responses = await Response.find(findQuery);
+    const findQuery = responseIds.length > 0
+      ? {
+          $or: [
+            { id: { $in: responseIds } },
+            ...(objectIds.length > 0 ? [{ _id: { $in: objectIds } }] : [])
+          ]
+        }
+      : { _id: null };
+    const responses = responseIds.length > 0 ? await Response.find(findQuery).lean() : [];
+
+    // Resolve form titles for responses missing formTitle
+    const formIdsToResolve = [...new Set(responses.map(r => r.formId || r.questionId).filter(Boolean).map(String))];
+    const formObjIds = formIdsToResolve.filter(id => mongoose.Types.ObjectId.isValid(id));
+    const formDocs = formIdsToResolve.length > 0
+      ? await Form.find({
+          $or: [
+            { id: { $in: formIdsToResolve } },
+            ...(formObjIds.length > 0 ? [{ _id: { $in: formObjIds } }] : [])
+          ]
+        }).select('id _id title').lean()
+      : [];
+    const formTitleMap = {};
+    formDocs.forEach(f => {
+      if (f.id) formTitleMap[String(f.id)] = f.title;
+      if (f._id) formTitleMap[f._id.toString()] = f.title;
+    });
+
     const responseMap = responses.reduce((acc, r) => {
-      acc[r.id] = r;
-      acc[r._id.toString()] = r;
+      const fKey = String(r.formId || r.questionId || '');
+      const enriched = {
+        ...r,
+        formTitle: r.formTitle || formTitleMap[fKey] || 'Service Request'
+      };
+      if (r.id) acc[r.id] = enriched;
+      acc[r._id.toString()] = enriched;
       return acc;
     }, {});
 
     const messagesWithResponses = messages.map(m => {
       const msgObj = m.toObject();
-      msgObj.responseId = responseMap[m.responseId] || m.responseId;
+      const resp = responseMap[m.responseId] || null;
+      msgObj.responseId = resp || m.responseId;
+      if (resp && (resp.tvsReview?.reviewOption || resp.tvsReview?.status || resp.review?.reviewOption || resp.review?.status)) {
+        msgObj.latestReview = (resp.tvsReview?.reviewOption || resp.tvsReview?.status) ? resp.tvsReview : resp.review;
+      }
       return msgObj;
     });
     
@@ -315,23 +360,19 @@ export const replyToMessage = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Parent message not found' });
     }
 
+    const originalSender = await User.findById(parentMsg.from);
     const reply = new ChatMessage({
       from: req.user._id,
-      toEmail: parentMsg.from.email || '', // We'll need to populate the parentMsg.from
+      toEmail: originalSender?.email || parentMsg.toEmail || '',
       toUser: parentMsg.from,
       message,
       responseId: parentMsg.responseId,
+      formId: parentMsg.formId,
       questionIds: parentMsg.questionIds,
       isReply: true,
       parentMessageId,
-      tenantId: req.user.tenantId
+      tenantId: parentMsg.tenantId || req.user.tenantId
     });
-
-    // Populate toEmail from the sender of the parent message
-    const originalSender = await User.findById(parentMsg.from);
-    if (originalSender) {
-      reply.toEmail = originalSender.email;
-    }
 
     await reply.save();
 

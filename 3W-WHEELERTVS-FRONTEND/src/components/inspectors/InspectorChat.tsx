@@ -401,40 +401,23 @@ const response = await apiClient.getTenantMessages();
           }
         });
         
-        // Load reviews for all unique response IDs
-        const responseIds = [...new Set(newMessages.map((msg: any) => {
-          const resId = (typeof msg.responseId === 'object' && msg.responseId?._id)
-            ? msg.responseId._id
-            : (msg.responseId || 'unknown');
-          return resId;
-        }).filter(id => id !== 'unknown'))];
-
-        // Load cached reviews first
+        // Load cached reviews + inline latestReview from getTenantMessages (no blocking N+1 loop)
         const cachedReviews = JSON.parse(localStorage.getItem('chatReviews') || '{}');
         const reviewsData: Record<string, any> = { ...cachedReviews };
 
-        console.log('Cached reviews:', cachedReviews);
-
-        // Fetch fresh reviews from API
-        for (const responseId of responseIds) {
-          try {
-            const reviewsResponse = await apiClient.getReviewsForResponse(responseId);
-            if (reviewsResponse && reviewsResponse.success && reviewsResponse.reviews && reviewsResponse.reviews.length > 0) {
-              reviewsData[responseId] = reviewsResponse.reviews[0]; // Get latest review
-            } else if (reviewsData[responseId]) {
-              // Keep cached review if API doesn't return data but we have cached data
-              console.log(`Keeping cached review for response ${responseId}`);
-            }
-          } catch (reviewError) {
-            console.warn(`Failed to load reviews for response ${responseId}, using cached data if available:`, reviewError);
-            // Keep cached review on API failure
-            if (!reviewsData[responseId]) {
-              console.log(`No cached review available for response ${responseId}`);
+        newMessages.forEach((msg: any) => {
+          const resId = (typeof msg.responseId === 'object' && msg.responseId?._id)
+            ? msg.responseId._id
+            : (msg.responseId || 'unknown');
+          if (resId !== 'unknown') {
+            const inlineRev = msg.latestReview ||
+              (typeof msg.responseId === 'object' && (msg.responseId.tvsReview?.reviewOption || msg.responseId.tvsReview?.status ? msg.responseId.tvsReview : msg.responseId.review));
+            if (inlineRev && (inlineRev.reviewOption || inlineRev.status)) {
+              reviewsData[resId] = inlineRev;
             }
           }
-        }
+        });
 
-        // Cache the reviews data
         localStorage.setItem('chatReviews', JSON.stringify(reviewsData));
 
         prevMessagesRef.current = newMessages;

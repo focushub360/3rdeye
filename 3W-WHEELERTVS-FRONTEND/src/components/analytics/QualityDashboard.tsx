@@ -2122,6 +2122,45 @@ export const QualityDashboard: React.FC = () => {
     const entries = (data?.dailyReviewEntries || []).filter(
       (d) => (d.biwTotal || 0) > 0 || (d.tvsTotal || 0) > 0
     );
+
+    const formRelationMap = (() => {
+      const map = new Map<string, { isChild: boolean; isParent: boolean; parentTitle?: string; childTitles: string[] }>();
+      const formsList = data?.formsSummary || [];
+      const titleById = new Map<string, string>();
+      formsList.forEach((fs: any) => {
+        if (fs.id) titleById.set(String(fs.id), fs.title);
+        if (fs._id) titleById.set(String(fs._id), fs.title);
+      });
+      const childrenByParent = new Map<string, string[]>();
+      formsList.forEach((fs: any) => {
+        if (fs.parentFormId) {
+          const pid = String(fs.parentFormId);
+          const list = childrenByParent.get(pid) || [];
+          if (fs.title && !list.includes(fs.title)) list.push(fs.title);
+          childrenByParent.set(pid, list);
+        }
+      });
+      formsList.forEach((fs: any) => {
+        const ids = [fs.id, fs._id].filter(Boolean).map(String);
+        const childTitlesFromRefs: string[] = [];
+        ids.forEach((fid) => {
+          (childrenByParent.get(fid) || []).forEach((t) => {
+            if (!childTitlesFromRefs.includes(t)) childTitlesFromRefs.push(t);
+          });
+        });
+        (fs.childForms || []).forEach((cf: any) => {
+          const cfId = typeof cf === 'string' ? cf : (cf?.formId || cf?.id || cf?._id);
+          const cfTitle = (typeof cf === 'object' && (cf?.title || cf?.formTitle)) || (cfId ? titleById.get(String(cfId)) : undefined);
+          if (cfTitle && !childTitlesFromRefs.includes(cfTitle)) childTitlesFromRefs.push(cfTitle);
+        });
+        const isChild = Boolean(fs.isChildForm || fs.parentFormId);
+        const isParent = Boolean((fs.childForms && fs.childForms.length > 0) || childTitlesFromRefs.length > 0);
+        const parentTitle = fs.parentFormTitle || (fs.parentFormId ? titleById.get(String(fs.parentFormId)) : undefined);
+        const info = { isChild, isParent, parentTitle, childTitles: childTitlesFromRefs };
+        ids.forEach((fid) => map.set(fid, info));
+      });
+      return map;
+    })();
     const formatDayLabel = (isoDay: string) => {
       try {
         const d = new Date(`${isoDay}T00:00:00+05:30`);
@@ -2429,6 +2468,34 @@ export const QualityDashboard: React.FC = () => {
                                         {f.tenantName}
                                       </span>
                                     )}
+                                    {(() => {
+                                      const rel = f.formId ? formRelationMap.get(String(f.formId)) : undefined;
+                                      if (!rel) return null;
+                                      return (
+                                        <>
+                                          {rel.isParent && (
+                                            <span className="relative group inline-flex items-center">
+                                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 cursor-help">
+                                                Parent
+                                              </span>
+                                              <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-0 bottom-full mb-1.5 z-50 whitespace-nowrap rounded-md bg-gray-900 px-2.5 py-1 text-[11px] font-medium text-white shadow-lg">
+                                                {rel.childTitles.length ? `Child: ${rel.childTitles.join(', ')}` : 'Parent Form'}
+                                              </span>
+                                            </span>
+                                          )}
+                                          {rel.isChild && (
+                                            <span className="relative group inline-flex items-center">
+                                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 cursor-help">
+                                                Child
+                                              </span>
+                                              <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-0 bottom-full mb-1.5 z-50 whitespace-nowrap rounded-md bg-gray-900 px-2.5 py-1 text-[11px] font-medium text-white shadow-lg">
+                                                {rel.parentTitle ? `Parent: ${rel.parentTitle}` : 'Child Form'}
+                                              </span>
+                                            </span>
+                                          )}
+                                        </>
+                                      );
+                                    })()}
                                     {hasReviewers && (
                                       <button
                                         type="button"
