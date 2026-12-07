@@ -718,7 +718,7 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
             row.getCell(39).font = { name: 'Arial', size: 9, color: { argb: 'FF2563EB' }, underline: true };
           }
         } else {
-          row.getCell(39).value = 'No photo uploaded';
+          row.getCell(39).value = 'No image found';
         }
       }
     }
