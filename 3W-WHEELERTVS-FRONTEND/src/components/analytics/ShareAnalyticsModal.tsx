@@ -341,32 +341,36 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
     setDownloadingAll(true);
     try {
       for (const tpl of toDownload) {
-        const res = await tpl.generate({ previewOnly: false });
-        let b64 = res?.base64 || '';
-        if (!b64 && res?.wb) {
-          b64 = XLSX.write(res.wb, { bookType: 'xlsx', type: 'base64' });
+        try {
+          const res = await tpl.generate({ previewOnly: false });
+          let b64 = res?.base64 || '';
+          if (!b64 && res?.wb) {
+            b64 = XLSX.write(res.wb, { bookType: 'xlsx', type: 'base64' });
+          }
+          if (!b64) continue;
+          const rawB64 = b64.includes(',') ? b64.split(',')[1] : b64;
+          const byteChars = atob(rawB64);
+          const byteNumbers = new Array(byteChars.length);
+          for (let i = 0; i < byteChars.length; i++) {
+            byteNumbers[i] = byteChars.charCodeAt(i);
+          }
+          const blob = new Blob([new Uint8Array(byteNumbers)], {
+            type: res.fileName?.endsWith('.pptx')
+              ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+              : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = res.fileName || `${tpl.id}.xlsx`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          await new Promise((r) => setTimeout(r, 250));
+        } catch (tplErr) {
+          console.error(`Download failed for ${tpl.id}:`, tplErr);
         }
-        if (!b64) continue;
-        const rawB64 = b64.includes(',') ? b64.split(',')[1] : b64;
-        const byteChars = atob(rawB64);
-        const byteNumbers = new Array(byteChars.length);
-        for (let i = 0; i < byteChars.length; i++) {
-          byteNumbers[i] = byteChars.charCodeAt(i);
-        }
-        const blob = new Blob([new Uint8Array(byteNumbers)], {
-          type: res.fileName?.endsWith('.pptx')
-            ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-            : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = res.fileName || `${tpl.id}.xlsx`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        await new Promise((r) => setTimeout(r, 250));
       }
     } catch (err) {
       console.error('Download all failed:', err);
@@ -456,7 +460,9 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           to: Array.from(nextTo.values()).sort((a, b) => b.count - a.count).slice(0, 8),
           cc: Array.from(nextCc.values()).sort((a, b) => b.count - a.count).slice(0, 8)
         };
-        localStorage.setItem(SUGGESTIONS_KEY, JSON.stringify(updated));
+        try {
+          localStorage.setItem(SUGGESTIONS_KEY, JSON.stringify(updated));
+        } catch {}
         return updated;
       });
     } catch {}
@@ -1079,6 +1085,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   const handleDownloadPreviewExcel = async () => {
     if (!previewWorkbook) return;
     let base64 = previewWorkbook.base64;
+    if (!base64 && previewWorkbook.wb) {
+      XLSX.writeFile(previewWorkbook.wb, previewWorkbook.fileName);
+      return;
+    }
     if (!base64 && activeTemplate?.generate) {
       try {
         setDownloadingPreview(true);

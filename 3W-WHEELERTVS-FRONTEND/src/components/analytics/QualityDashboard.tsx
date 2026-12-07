@@ -1835,7 +1835,14 @@ export const QualityDashboard: React.FC = () => {
       const wb = buildDailyReportWorkbook(payload);
       return { base64: '', fileName, wb };
     }
-    const { base64, wb } = await buildDailyReportBase64WithPhotos(payload);
+    try {
+      const { base64, wb } = await buildDailyReportBase64WithPhotos(payload);
+      if (base64) return { base64, fileName, wb };
+    } catch (err) {
+      console.warn('Daily report photo embedding failed, using workbook without photos:', err);
+    }
+    const wb = buildDailyReportWorkbook(payload);
+    const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
     return { base64, fileName, wb };
   };
 
@@ -1905,7 +1912,22 @@ export const QualityDashboard: React.FC = () => {
               limit: 500
             }).catch(() => null)
       ]);
-      const trackerData = res?.data || { forms: [], monthLabel: '' };
+      const rawTracker = res?.data?.forms ? res.data : (res?.forms ? res : null);
+      const trackerFormsList = (rawTracker?.forms && rawTracker.forms.length > 0)
+        ? rawTracker.forms
+        : (data?.formsSummary || []).map((f: any) => ({
+            id: f.id || f._id,
+            _id: f._id || f.id,
+            title: f.title,
+            ownerTenantName: f.ownerTenantName || f.tenantName,
+            dailyTotals: {},
+            topDefects: [],
+            dailyEfficiency: []
+          }));
+      const trackerData = {
+        forms: trackerFormsList,
+        monthLabel: rawTracker?.monthLabel || ''
+      };
       const perfUsers: any[] = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
       const enrichedForms = (trackerData.forms || []).map((f: any) => {
         const formInspectors: any[] = [];
@@ -1945,12 +1967,20 @@ export const QualityDashboard: React.FC = () => {
       if (opts?.previewOnly) {
         return { base64: '', fileName, wb };
       }
-      const base64 = await buildDefectTrackerBase64WithCharts({
-        forms: enrichedForms,
-        monthLabel: trackerData.monthLabel,
-        dashboardSummary: data?.summary,
-        formsSummary: filteredFormsSummary
-      });
+      let base64 = '';
+      try {
+        base64 = await buildDefectTrackerBase64WithCharts({
+          forms: enrichedForms,
+          monthLabel: trackerData.monthLabel,
+          dashboardSummary: data?.summary,
+          formsSummary: filteredFormsSummary
+        });
+      } catch (chartErr) {
+        console.warn('Defect tracker chart build failed, using workbook fallback:', chartErr);
+      }
+      if (!base64) {
+        base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+      }
       return { base64, fileName, wb };
     } catch (err) {
       console.error('Failed to generate defect tracker Excel:', err);
@@ -1983,7 +2013,21 @@ export const QualityDashboard: React.FC = () => {
         }).catch(() => null)
       ]);
 
-      const trackerData = trackerRes?.data || { forms: [], monthLabel: '' };
+      const rawTracker = trackerRes?.data?.forms ? trackerRes.data : (trackerRes?.forms ? trackerRes : null);
+      const trackerFormsList = (rawTracker?.forms && rawTracker.forms.length > 0)
+        ? rawTracker.forms
+        : (data?.formsSummary || []).map((f: any) => ({
+            id: f.id || f._id,
+            _id: f._id || f.id,
+            title: f.title,
+            dailyTotals: {},
+            topDefects: [],
+            dailyEfficiency: []
+          }));
+      const trackerData = {
+        forms: trackerFormsList,
+        monthLabel: rawTracker?.monthLabel || ''
+      };
       const perfUsers: any[] = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
 
       const pptForms = (trackerData.forms || []).map((f: any) => {

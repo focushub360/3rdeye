@@ -63,12 +63,28 @@ export async function buildDefectTrackPpt(opts: {
     color: 'E11D48'
   });
 
-  const locBullets = forms.map(f => ({
+  const makeBullet = (f: DefectTrackPptForm) => ({
     text: `➢   ${f.title}`,
-    options: { breakLine: true, fontFace: 'Georgia', fontSize: 18, italic: true, bold: true, color: 'FFFFFF', paraSpaceAfter: 10 }
-  }));
-  if (locBullets.length > 0) {
-    s1.addText(locBullets as any, { x: 3.3, y: 1.75, w: 6.2, h: 2.9, valign: 'top', wrap: true, shrinkText: true });
+    options: {
+      breakLine: true,
+      fontFace: 'Georgia',
+      fontSize: forms.length > 8 ? 13 : 16,
+      italic: true,
+      bold: true,
+      color: 'FFFFFF',
+      paraSpaceAfter: forms.length > 8 ? 5 : 8
+    }
+  });
+
+  if (forms.length > 6) {
+    const mid = Math.ceil(forms.length / 2);
+    const leftBullets = forms.slice(0, mid).map(makeBullet);
+    const rightBullets = forms.slice(mid).map(makeBullet);
+    s1.addText(leftBullets as any, { x: 0.7, y: 1.65, w: 4.3, h: 3.05, valign: 'top', wrap: true, shrinkText: true });
+    s1.addText(rightBullets as any, { x: 5.1, y: 1.65, w: 4.3, h: 3.05, valign: 'top', wrap: true, shrinkText: true });
+  } else if (forms.length > 0) {
+    const locBullets = forms.map(makeBullet);
+    s1.addText(locBullets as any, { x: 3.1, y: 1.7, w: 6.3, h: 3.0, valign: 'top', wrap: true, shrinkText: true });
   }
 
   slidesMeta.push({

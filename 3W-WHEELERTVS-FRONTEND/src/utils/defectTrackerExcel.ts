@@ -1008,7 +1008,13 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
   });
 
   for (const [tenantName, tForms] of tenantFormsMap.entries()) {
-    const dataTabName = makeSafeSheetName(`${tenantName} Data`, usedNames);
+    let dataTabName = `${tenantName} Data`.replace(/[\\/?*[\]:]/g, '-').trim().slice(0, 31) || 'Tenant Data';
+    let tIdx = 2;
+    while (usedNames.has(dataTabName.toLowerCase())) {
+      const suf = ` ${tIdx++}`;
+      dataTabName = dataTabName.slice(0, 31 - suf.length) + suf;
+    }
+    usedNames.add(dataTabName.toLowerCase());
     const wsData = wb.addWorksheet(dataTabName);
     wsData.columns = [
       { width: 14 }, // Date

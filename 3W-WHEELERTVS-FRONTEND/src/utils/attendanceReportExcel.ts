@@ -326,6 +326,23 @@ export function buildAttendanceReportWorkbook({
     }
   }
 
+  // Sheet 0: Dashboard (KPI Summary)
+  const dashRows: any[][] = [
+    [`Attendance & Performance Dashboard (${formatDisplayDate(startDate)} to ${formatDisplayDate(endDate)})`],
+    [],
+    ['Metric', 'Value'],
+    ['Total Staff', rows.length],
+    ['Total Present Days', totalPresent],
+    ['Total Half Days', totalHalfDay],
+    ['Total Absent Days', totalAbsent],
+    ['Total Working Hours', formatHoursMinutes(totalHoursAll)],
+    ['Total OT Hours', formatOtWithDays(totalOtAll)]
+  ];
+  const wsDash = XLSX.utils.aoa_to_sheet(dashRows);
+  wsDash['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } }];
+  wsDash['!cols'] = [{ wch: 28 }, { wch: 22 }];
+  XLSX.utils.book_append_sheet(wb, wsDash, 'Dashboard');
+
   XLSX.utils.book_append_sheet(wb, ws, 'Attendance Summary');
 
   // Sheet 2: Attendance Calendar (Day-by-Day P/HA/A/WO + OT Hrs)
