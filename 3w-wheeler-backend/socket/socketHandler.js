@@ -116,21 +116,33 @@ export const getIO = () => {
   return io;
 };
 
+const normalizeSocketResponse = (response) => {
+  if (!response || typeof response !== 'object') return response;
+  const plain = typeof response.toObject === 'function'
+    ? response.toObject({ flattenMaps: true })
+    : { ...response };
+  if (plain.answers instanceof Map) {
+    plain.answers = Object.fromEntries(plain.answers);
+  }
+  return plain;
+};
+
 // Emit events for real-time updates
 export const emitResponseCreated = (formId, response) => {
   clearAnalyticsCache();
   if (io) {
+    const payload = normalizeSocketResponse(response);
     // Emit to specific form analytics room
     io.to(`form-analytics-${formId}`).emit('response-created', {
       formId,
-      response,
+      response: payload,
       timestamp: new Date()
     });
 
     // Also emit to dashboard analytics
     io.to('dashboard-analytics').emit('response-created', {
       formId,
-      response,
+      response: payload,
       timestamp: new Date()
     });
 
@@ -141,17 +153,18 @@ export const emitResponseCreated = (formId, response) => {
 export const emitResponseUpdated = (formId, response) => {
   clearAnalyticsCache();
   if (io) {
+    const payload = normalizeSocketResponse(response);
     // Emit to specific form analytics room
     io.to(`form-analytics-${formId}`).emit('response-updated', {
       formId,
-      response,
+      response: payload,
       timestamp: new Date()
     });
 
     // Also emit to dashboard analytics
     io.to('dashboard-analytics').emit('response-updated', {
       formId,
-      response,
+      response: payload,
       timestamp: new Date()
     });
 

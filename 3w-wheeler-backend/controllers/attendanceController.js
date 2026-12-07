@@ -88,7 +88,7 @@ export const checkIn = async (req, res) => {
     }
 
     // 2. Check for existing attendance today
-    const now = getISTNow();
+    const now = new Date();
     const today = getISTToday();
 
     let existingAttendance = await Attendance.findOne({
@@ -253,7 +253,7 @@ export const checkIn = async (req, res) => {
       shiftStartTime: shift.startTime,
       shiftEndTime: shift.endTime,
       date: today,
-      checkInTime: now,
+      checkInTime: new Date(),
       checkInLat: lat,
       checkInLng: lng,
       checkInPlace: place || 'Position Captured',
@@ -314,7 +314,7 @@ export const checkOut = async (req, res) => {
   try {
     const { lat = 0, lng = 0, accuracy = 0 } = req.body || {};
     const inspectorId = req.user._id;
-    const now = getISTNow();
+    const now = new Date();
     const today = getISTToday();
 
     let attendance = await Attendance.findOne({
@@ -429,7 +429,7 @@ export const checkOut = async (req, res) => {
 export const startLunchBreak = async (req, res) => {
   try {
     const inspectorId = req.user._id;
-    const now = getISTNow();
+    const now = new Date();
     const today = getISTToday();
 
     let attendance = await Attendance.findOne({
@@ -483,7 +483,7 @@ export const startLunchBreak = async (req, res) => {
 export const endLunchBreak = async (req, res) => {
   try {
     const inspectorId = req.user._id;
-    const now = getISTNow();
+    const now = new Date();
     const today = getISTToday();
 
     let attendance = await Attendance.findOne({
@@ -546,7 +546,7 @@ export const getMyStatus = async (req, res) => {
     console.log('getMyStatus - inspectorId:', inspectorId, 'tenantId:', tenantId);
 
     const today = getISTToday();
-    const now = getISTNow();
+    const now = new Date();
 
     let attendance = await Attendance.findOne({
       inspector: inspectorId,
@@ -678,7 +678,7 @@ export const getMyMonthlySummary = async (req, res) => {
       ? req.query.inspectorId
       : req.user._id;
 
-    const now = getISTNow();
+    const now = new Date();
     const month = parseInt(req.query.month) || (now.getMonth() + 1); // 1-indexed (1 to 12)
     const year = parseInt(req.query.year) || now.getFullYear();
 

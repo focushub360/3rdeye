@@ -6453,8 +6453,7 @@ export const getQualitySummary = async (req, res) => {
     };
 
     const reviewedResponses = await Response.find({
-      questionId: { $in: formKeys },
-      isSectionSubmit: { $ne: true },
+      ...responseFilter,
       $or: [
         { 'biwReview.status': { $exists: true, $ne: null } },
         { 'review.reviewOption': { $exists: true, $ne: null } },
@@ -6463,7 +6462,7 @@ export const getQualitySummary = async (req, res) => {
         { 'tvsReview.status': { $exists: true, $ne: null } }
       ]
     })
-      .select('questionId formId submittedBy biwReview.status biwReview.reviewedAt biwReview.reviewedBy biwReview.reviewedByName review.status review.reviewOption review.reviewedAt review.reviewedBy review.reviewerId review.reviewedByName review.reviewerName review.autoLinkedFromChild review.autoLinkedFromParent tvsReview.status tvsReview.reviewOption tvsReview.reviewedAt tvsReview.reviewedBy tvsReview.reviewerId tvsReview.reviewedByName tvsReview.reviewerName updatedAt createdAt')
+      .select('questionId formId submittedBy isDispatched biwReview.status biwReview.reviewedAt biwReview.reviewedBy biwReview.reviewedByName review.status review.reviewOption review.reviewedAt review.reviewedBy review.reviewerId review.reviewedByName review.reviewerName review.autoLinkedFromChild review.autoLinkedFromParent tvsReview.status tvsReview.reviewOption tvsReview.reviewedAt tvsReview.reviewedBy tvsReview.reviewerId tvsReview.reviewedByName tvsReview.reviewerName updatedAt createdAt')
       .lean()
       .maxTimeMS(8000);
 
@@ -6478,14 +6477,14 @@ export const getQualitySummary = async (req, res) => {
       const fKey = r.questionId?.toString() || r.formId?.toString() || '';
       const fTitle = formTitleMap[r.questionId?.toString()] || formTitleMap[r.formId?.toString()] || 'Unknown Form';
       const subName = (r.submittedBy || 'Unknown Submitter').trim();
-      if (r.biwReview?.status && isEnteredByLoggedTenant(r.biwReview)) {
+      if (r.biwReview?.status) {
         const biwDate = r.biwReview.reviewedAt || r.updatedAt || r.createdAt;
         if (isWithinReviewRange(biwDate)) {
           recordReviewEntry(toISTDayKey(biwDate), fKey, fTitle, 'biw', classifyReviewOutcome(r.biwReview.status), resolveRevName(r.biwReview), subName);
         }
       }
       const tvsObj = (r.tvsReview?.reviewOption || r.tvsReview?.status) ? r.tvsReview : r.review;
-      if ((tvsObj?.reviewOption || tvsObj?.status) && !tvsObj?.autoLinkedFromChild && !tvsObj?.autoLinkedFromParent && isEnteredByLoggedTenant(tvsObj)) {
+      if (r.isDispatched && (tvsObj?.reviewOption || tvsObj?.status)) {
         const tvsDate = tvsObj.reviewedAt || r.updatedAt || r.createdAt;
         if (isWithinReviewRange(tvsDate)) {
           recordReviewEntry(toISTDayKey(tvsDate), fKey, fTitle, 'tvs', classifyReviewOutcome(tvsObj.reviewOption || tvsObj.status), resolveRevName(tvsObj), subName);
@@ -6519,9 +6518,9 @@ export const getQualitySummary = async (req, res) => {
 
       if (missingRespIds.length > 0) {
         const respMetaList = await Response.find({
+          ...responseFilter,
           _id: { $in: missingRespIds.filter((id) => mongoose.Types.ObjectId.isValid(id)) },
-          questionId: { $in: formKeys },
-          isSectionSubmit: { $ne: true }
+          isDispatched: true
         })
           .select('_id questionId formId submittedBy')
           .lean()

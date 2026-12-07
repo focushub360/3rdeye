@@ -95,6 +95,7 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow) => {
   const forms = await Form.find(formQuery).select('id _id title').lean();
 
   const wb = XLSX.utils.book_new();
+  const usedSheetNames = new Set(['summary']);
   const summaryRows = [
     [`Daily Inspection Summary (${label})`],
     [],
@@ -145,7 +146,13 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow) => {
       }
     }
     const wsForm = XLSX.utils.aoa_to_sheet(formRows);
-    const cleanName = String(f.title || 'Form').replace(/[\\/?*[\]:]/g, '-').slice(0, 31);
+    let cleanName = String(f.title || 'Form').replace(/[\\/?*[\]:]/g, '-').trim().slice(0, 31) || 'Form';
+    let sufIdx = 2;
+    while (usedSheetNames.has(cleanName.toLowerCase())) {
+      const suf = ` ${sufIdx++}`;
+      cleanName = cleanName.slice(0, 31 - suf.length) + suf;
+    }
+    usedSheetNames.add(cleanName.toLowerCase());
     XLSX.utils.book_append_sheet(wb, wsForm, cleanName);
   }
 
@@ -253,6 +260,7 @@ const buildScheduledAttendanceBuffer = async (tenantId, dateWindow) => {
   });
 
   const wb = XLSX.utils.book_new();
+  const usedSheetNames = new Set(['summary']);
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sumRows), 'Attendance Summary');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(calRows), 'Attendance Calendar');
   const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });

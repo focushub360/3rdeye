@@ -35,7 +35,9 @@ import {
 import {
   updateAutoSendConfig,
   getAutoSendConfig,
-  getAutoSendHistory
+  getAutoSendHistory,
+  deleteAutoSendConfig,
+  getAutoSendOverview
 } from '../controllers/autoSendController.js';
 import {
   authenticate,
@@ -154,7 +156,9 @@ router.get('/:id/section-branching/public/:tenantSlug', getSectionBranchingPubli
 // AutoSend routes
 router.put('/:id/autosend/config', updateAutoSendConfig);
 router.get('/:id/autosend/config', getAutoSendConfig);
+router.delete('/:id/autosend/config', deleteAutoSendConfig);
 router.get('/:id/autosend/history', getAutoSendHistory);
+router.get('/:id/autosend/overview', getAutoSendOverview);
 
 // Form invite routes
 router.use('/:formId/invites', formInviteRoutes);
