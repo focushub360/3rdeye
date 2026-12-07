@@ -999,6 +999,87 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
     });
   }
 
+  // Tenant-Wise Data Sheets (e.g., LMPL Data, Saify Data, Sridevi Data)
+  const tenantFormsMap = new Map<string, typeof forms>();
+  forms.forEach((f: any) => {
+    const tName = String(f.ownerTenantName || f.tenantName || f.ownerTenant || 'General').trim() || 'General';
+    if (!tenantFormsMap.has(tName)) tenantFormsMap.set(tName, []);
+    tenantFormsMap.get(tName)!.push(f);
+  });
+
+  for (const [tenantName, tForms] of tenantFormsMap.entries()) {
+    const dataTabName = makeSafeSheetName(`${tenantName} Data`, usedNames);
+    const wsData = wb.addWorksheet(dataTabName);
+    wsData.columns = [
+      { width: 14 }, // Date
+      { width: 28 }, // Location
+      { width: 12 }, // Shifts
+      { width: 22 }, // QC Inspector
+      { width: 16 }, // Total Inspection
+      { width: 14 }, // Direct Ok
+      { width: 18 }, // Rework Completed
+      { width: 16 }, // Rework Pending
+      { width: 12 }, // Rejected
+      { width: 14 }  // Dispatched
+    ];
+
+    const dataHdrs = [
+      'Date',
+      'Location',
+      'Shifts',
+      'QC Inspector',
+      'Total Inspection',
+      'Direct Ok',
+      'Rework Completed',
+      'Rework Pending',
+      'Rejected',
+      'Dispatched'
+    ];
+    const hdrRow = wsData.getRow(1);
+    dataHdrs.forEach((h, i) => {
+      const c = hdrRow.getCell(i + 1);
+      c.value = h;
+      styleExcelJsCell(c, { bold: true, size: 10, color: 'FFFFFFFF', bg: 'FF1E40AF' });
+    });
+
+    let rIdx = 2;
+    tForms.forEach((f: any) => {
+      const rows = Array.isArray(f.dailyInspectorRows) && f.dailyInspectorRows.length > 0
+        ? f.dailyInspectorRows
+        : (f.dailyEfficiency || []).map((d: any) => ({
+            date: d.date,
+            shift: 'General',
+            inspector: 'All Inspectors',
+            total: d.total || 0,
+            directOk: d.directOk || 0,
+            reworkCompleted: 0,
+            reworkPending: 0,
+            rejected: d.rejected || 0,
+            dispatched: d.dispatched || 0
+          }));
+
+      rows.forEach((rowItem: any) => {
+        const row = wsData.getRow(rIdx++);
+        [
+          rowItem.date || '',
+          f.title || '',
+          rowItem.shift || 'General',
+          rowItem.inspector || 'Unknown',
+          rowItem.total || 0,
+          rowItem.directOk || 0,
+          rowItem.reworkCompleted || 0,
+          rowItem.reworkPending || 0,
+          rowItem.rejected || 0,
+          rowItem.dispatched || 0
+        ].forEach((v, i) => {
+          const c = row.getCell(i + 1);
+          c.value = v;
+          styleExcelJsCell(c, { align: i <= 3 ? 'left' : 'center' });
+        });
+      });
+    });
+  }
+
   const buffer = await wb.xlsx.writeBuffer();
   return uint8ToBase64(new Uint8Array(buffer));
 }

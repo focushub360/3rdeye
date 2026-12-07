@@ -445,16 +445,19 @@ export default function FormAnalyticsDashboard({
     }
   };
 
+  const cacheScopeId = `${(user as any)?._id || (user as any)?.id || "anon"}_${id || ""}`;
+  const storageCacheKey = `form_analytics_cache_${cacheScopeId}`;
+
   const [responses, setResponses] = useState<Response[]>(() => {
     if (!id) return [];
-    const mem = formAnalyticsMemoryCache.get(id);
+    const mem = formAnalyticsMemoryCache.get(cacheScopeId);
     if (mem?.responses && mem.responses.length > 0) return mem.responses;
     try {
-      const stored = sessionStorage.getItem(`form_analytics_cache_${id}`);
+      const stored = sessionStorage.getItem(storageCacheKey);
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed?.responses && parsed.responses.length > 0) {
-          formAnalyticsMemoryCache.set(id, parsed);
+          formAnalyticsMemoryCache.set(cacheScopeId, parsed);
           return parsed.responses;
         }
       }
@@ -463,10 +466,10 @@ export default function FormAnalyticsDashboard({
   });
   const [form, setForm] = useState<Form | null>(() => {
     if (!id) return null;
-    const mem = formAnalyticsMemoryCache.get(id);
+    const mem = formAnalyticsMemoryCache.get(cacheScopeId);
     if (mem?.form) return mem.form;
     try {
-      const stored = sessionStorage.getItem(`form_analytics_cache_${id}`);
+      const stored = sessionStorage.getItem(storageCacheKey);
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed?.form) return parsed.form;
@@ -476,10 +479,10 @@ export default function FormAnalyticsDashboard({
   });
   const [loading, setLoading] = useState(() => {
     if (!id) return true;
-    const mem = formAnalyticsMemoryCache.get(id);
+    const mem = formAnalyticsMemoryCache.get(cacheScopeId);
     if (mem?.form) return false;
     try {
-      const stored = sessionStorage.getItem(`form_analytics_cache_${id}`);
+      const stored = sessionStorage.getItem(storageCacheKey);
       if (stored) return false;
     } catch (_) { }
     return true;
@@ -3863,16 +3866,16 @@ export default function FormAnalyticsDashboard({
   useEffect(() => {
     if (!id) return;
 
-    // SWR: Check if we have recent analytics data for this form to display instantly
-    let cached = formAnalyticsMemoryCache.get(id);
+    // SWR: Check if we have recent analytics data for this form & user to display instantly
+    let cached = formAnalyticsMemoryCache.get(cacheScopeId);
     if (!cached) {
       try {
-        const stored = sessionStorage.getItem(`form_analytics_cache_${id}`) || localStorage.getItem(`form_analytics_cache_${id}`);
+        const stored = sessionStorage.getItem(storageCacheKey) || localStorage.getItem(storageCacheKey);
         if (stored) {
           const parsed = JSON.parse(stored);
           if (Date.now() - parsed.timestamp < 1800000) {
             cached = parsed;
-            formAnalyticsMemoryCache.set(id, parsed);
+            formAnalyticsMemoryCache.set(cacheScopeId, parsed);
           }
         }
       } catch (_) { }
@@ -3918,7 +3921,7 @@ export default function FormAnalyticsDashboard({
         tableResponses,
         timestamp: Date.now(),
       };
-      formAnalyticsMemoryCache.set(id, payload);
+      formAnalyticsMemoryCache.set(cacheScopeId, payload);
       if (!analyticsResponsesLoading && responses.length > 0) {
         try {
           const compactPayload = {
@@ -3928,12 +3931,12 @@ export default function FormAnalyticsDashboard({
             timestamp: Date.now(),
           };
           const json = JSON.stringify(compactPayload);
-          sessionStorage.setItem(`form_analytics_cache_${id}`, json);
-          localStorage.setItem(`form_analytics_cache_${id}`, json);
+          sessionStorage.setItem(storageCacheKey, json);
+          localStorage.setItem(storageCacheKey, json);
         } catch (_) { }
       }
     }
-  }, [id, form, responses, tableResponses, analyticsResponsesLoading]);
+  }, [id, cacheScopeId, storageCacheKey, form, responses, tableResponses, analyticsResponsesLoading]);
 
   // ── Lazy loading by tab ──────────────────────────────────────────────
   // Fetches the FULL analytics response set (used by Dashboard/Question/
@@ -4118,12 +4121,29 @@ export default function FormAnalyticsDashboard({
     setActiveTab(tab);
   }, [analyticsView]);
 
-  // Dashboard tab: inspector summary + performance table + the full
-  // analytics response set. Always refresh summary & performance when viewing dashboard.
+  // Dashboard tab (or Responses tab when client-side filters are active):
+  // Ensure the full analytics response set is loaded for charts, status counts, and filtered tables.
   useEffect(() => {
-    if (activeTab === "dashboard" && id) {
+    if (!id) return;
+    if (activeTab === "dashboard") {
       fetchSummary();
       fetchPerformanceTable();
+    }
+    const spTvs = searchParams.get("tvsStatus");
+    const spBiw = searchParams.get("biwStatus");
+    const spDisp = searchParams.get("dispatch") || searchParams.get("dispatchStatus");
+    const spStatus = searchParams.get("status");
+    const spSub = searchParams.get("submittedBy");
+    const spBiwRev = searchParams.get("biwReviewedBy");
+    const spRevComb = searchParams.get("reviewedCombined");
+    const needsFullResponses =
+      activeTab === "dashboard" ||
+      (activeTab === "responses" && (
+        Boolean(spTvs || spBiw || spDisp || spStatus || spSub || spBiwRev || spRevComb) ||
+        dateFilter.type !== "all" ||
+        Object.values(columnFilters).some((v) => v && v.length > 0)
+      ));
+    if (needsFullResponses) {
       const dfStart = searchParams.get("startDate") || (dateFilter.type !== "all" ? dateFilter.startDate : "");
       const dfEnd = searchParams.get("endDate") || (dateFilter.type !== "all" ? dateFilter.endDate : "");
       const nextDateKey = `${id}|${dateFilter.type}|${dfStart}|${dfEnd}`;
@@ -4132,7 +4152,7 @@ export default function FormAnalyticsDashboard({
         setLoadedTabs((prev) => new Set(prev).add("dashboard"));
       }
     }
-  }, [activeTab, id, dateFilter.type, dateFilter.startDate, dateFilter.endDate]);
+  }, [activeTab, id, dateFilter.type, dateFilter.startDate, dateFilter.endDate, searchParams]);
 
   // ── Real-time Socket.IO Connection ───────────────────────────────────────────
   // Subscribes to the form's analytics room ('form-analytics-${id}') to receive
@@ -4224,10 +4244,19 @@ export default function FormAnalyticsDashboard({
 
       console.log("🔔 [FormAnalytics] Real-time response-updated received:", respId);
 
+      const mergeResponsePreservingAnswers = (r: any, upd: any) => {
+        const hasNewAnswers = upd?.answers && typeof upd.answers === "object" && Object.keys(upd.answers).length > 0;
+        return {
+          ...r,
+          ...upd,
+          answers: hasNewAnswers ? upd.answers : (r.answers || upd?.answers || {}),
+        };
+      };
+
       setResponses((prev) =>
         prev.map((r) =>
           (r.id && r.id === respId) || ((r as any)._id && (r as any)._id === respId)
-            ? { ...r, ...updatedResp }
+            ? mergeResponsePreservingAnswers(r, updatedResp)
             : r
         )
       );
@@ -4235,7 +4264,7 @@ export default function FormAnalyticsDashboard({
       setTableResponses((prev) =>
         prev.map((r) =>
           (r.id && r.id === respId) || ((r as any)._id && (r as any)._id === respId)
-            ? { ...r, ...updatedResp }
+            ? mergeResponsePreservingAnswers(r, updatedResp)
             : r
         )
       );
@@ -12424,6 +12453,7 @@ export default function FormAnalyticsDashboard({
         handleSendMessage={handleSendMessage}
         handleReviewSubmit={handleReviewSubmit}
         showToast={showToast}
+        tenantsMap={tenantsMap}
       />
 
       {/* BIW Review Excel Modal (Dropdown validation, Bulk import & Email template) */}

@@ -68,7 +68,7 @@ export async function buildDefectTrackPpt(opts: {
     options: { breakLine: true, fontFace: 'Georgia', fontSize: 18, italic: true, bold: true, color: 'FFFFFF', paraSpaceAfter: 10 }
   }));
   if (locBullets.length > 0) {
-    s1.addText(locBullets as any, { x: 3.3, y: 1.75, w: 6.2, h: 2.9, valign: 'top' });
+    s1.addText(locBullets as any, { x: 3.3, y: 1.75, w: 6.2, h: 2.9, valign: 'top', wrap: true, shrinkText: true });
   }
 
   slidesMeta.push({
@@ -85,7 +85,7 @@ export async function buildDefectTrackPpt(opts: {
     });
     slide.addText(headerTitle, {
       x: 1.45, y: 0.14, w: 7.4, h: 0.42,
-      fontFace: 'Arial', fontSize: 16, bold: true, color: '0F2C67'
+      fontFace: 'Arial', fontSize: 16, bold: true, color: '0F2C67', wrap: true, shrinkText: true
     });
     slide.addShape('rect', { x: 1.45, y: 0.56, w: 7.8, h: 0.03, fill: { color: 'E11D48' }, line: { color: 'E11D48' } });
     // Footer

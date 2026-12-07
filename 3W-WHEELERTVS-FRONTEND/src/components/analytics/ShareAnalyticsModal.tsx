@@ -44,6 +44,7 @@ interface ShareAnalyticsModalProps {
   customExcelGenerator?: () => Promise<{ base64: string; fileName: string; wb?: any }> | { base64: string; fileName: string; wb?: any };
   reportTemplates?: ReportTemplateOption[];
   formIds?: string[];
+  onFilterChange?: (formId: string, timeRange: string, startDate?: string, endDate?: string) => void;
 }
 
 export interface InviteItem {
@@ -292,7 +293,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   formSchema,
   customExcelGenerator,
   reportTemplates,
-  formIds
+  formIds,
+  onFilterChange
 }) => {
   // State declarations
   // Dedicated recipient state: 1 Main (To) and 1 CC Sender ready for instant input
@@ -330,6 +332,84 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   const [autoMailLastSent, setAutoMailLastSent] = useState<string | null>(null);
   const [autoMailHasSaved, setAutoMailHasSaved] = useState(false);
   const [showScheduleInfo, setShowScheduleInfo] = useState(false);
+  const [downloadingAll, setDownloadingAll] = useState(false);
+
+  const handleDownloadAllSelected = async () => {
+    if (!reportTemplates || reportTemplates.length === 0) return;
+    const toDownload = reportTemplates.filter(t => selectedTemplateIds.includes(t.id));
+    if (toDownload.length === 0) return;
+    setDownloadingAll(true);
+    try {
+      for (const tpl of toDownload) {
+        const res = await tpl.generate({ previewOnly: false });
+        if (!res?.base64) continue;
+        const rawB64 = res.base64.includes(',') ? res.base64.split(',')[1] : res.base64;
+        const byteChars = atob(rawB64);
+        const byteNumbers = new Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) {
+          byteNumbers[i] = byteChars.charCodeAt(i);
+        }
+        const blob = new Blob([new Uint8Array(byteNumbers)], {
+          type: res.fileName?.endsWith('.pptx')
+            ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+            : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = res.fileName || `${tpl.id}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    } catch (err) {
+      console.error('Download all failed:', err);
+    } finally {
+      setDownloadingAll(false);
+    }
+  };
+  const [autoSendQueue, setAutoSendQueue] = useState<any[]>([]);
+  const [autoSendSentHistory, setAutoSendSentHistory] = useState<any[]>([]);
+  const [loadingAutoSendOverview, setLoadingAutoSendOverview] = useState(false);
+  const [autoSendActivityTab, setAutoSendActivityTab] = useState<'queue' | 'sent'>('queue');
+
+  const loadAutoSendOverview = async () => {
+    setLoadingAutoSendOverview(true);
+    try {
+      const res: any = await apiClient.getAutoSendOverview(formId || 'all', 25);
+      const data = res?.data || res;
+      if (data) {
+        setAutoSendQueue(Array.isArray(data.queue) ? data.queue : []);
+        setAutoSendSentHistory(Array.isArray(data.sentHistory) ? data.sentHistory : []);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingAutoSendOverview(false);
+    }
+  };
+
+  const handleDeleteAutoSchedule = async (targetFormId?: string) => {
+    const idToDelete = targetFormId || formId;
+    if (!idToDelete) return;
+    setAutoMailSaving(true);
+    try {
+      await apiClient.deleteAutoSendConfig(idToDelete);
+      if (!targetFormId || targetFormId === formId) {
+        setAutoMailEnabled(false);
+        setAutoMailNextRun(null);
+        setAutoMailHasSaved(false);
+        setAutoMailSavedRecipients([]);
+      }
+      await loadAutoSendOverview();
+    } catch (err) {
+      console.error('Failed to delete schedule:', err);
+    } finally {
+      setAutoMailSaving(false);
+    }
+  };
   const [autoMailSavedRecipients, setAutoMailSavedRecipients] = useState<Array<{ type: string; value: string }>>([]);
 
   // Merge multiple Excel templates into 1 workbook (via drag-and-drop or toggle)
@@ -379,7 +459,19 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen || !formId) return;
+    if (!isOpen) return;
+    loadAutoSendOverview();
+    apiClient.getForms().then((res: any) => {
+      const list = res?.data?.forms || res?.forms || res?.data || res || [];
+      if (Array.isArray(list)) {
+        setModalFormsList(
+          list
+            .map((f: any) => ({ id: String(f.id || f._id || ''), title: String(f.title || f.name || '') }))
+            .filter((f) => f.id && f.title)
+        );
+      }
+    }).catch(() => {});
+    if (!formId) return;
     apiClient.getAutoSendConfig(formId).then((res: any) => {
       const cfg = res?.data || res;
       if (cfg) {
@@ -461,6 +553,66 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
   // Local responses and schema fallback
   const [localResponses, setLocalResponses] = useState<any[]>(responses);
+  const [filterFormId, setFilterFormId] = useState<string>('all');
+  const [filterTimeRange, setFilterTimeRange] = useState<'all' | 'today' | 'yesterday' | 'last7' | 'last30' | 'custom'>('all');
+  const [filterStartDate, setFilterStartDate] = useState<string>('');
+  const [filterEndDate, setFilterEndDate] = useState<string>('');
+
+  const [modalFormsList, setModalFormsList] = useState<Array<{ id: string; title: string }>>([]);
+
+  const availableFormsList = React.useMemo(() => {
+    const map = new Map<string, string>();
+    modalFormsList.forEach((f) => {
+      if (f.id && f.title) map.set(f.id, f.title);
+    });
+    (localResponses || []).forEach((r: any) => {
+      const fid = String(r.formId || r.questionId || '');
+      const ftitle = String(r.formTitle || r.questionTitle || r.formName || r.title || '');
+      if (fid && ftitle) map.set(fid, ftitle);
+    });
+    if (Array.isArray(analyticsData?.formBreakdown)) {
+      analyticsData.formBreakdown.forEach((f: any) => {
+        const fid = String(f.formId || f._id || f.id || '');
+        const ftitle = String(f.formTitle || f.title || '');
+        if (fid && ftitle) map.set(fid, ftitle);
+      });
+    }
+    return Array.from(map.entries()).map(([id, title]) => ({ id, title }));
+  }, [modalFormsList, localResponses, analyticsData]);
+
+  const filteredLocalResponses = React.useMemo(() => {
+    return (localResponses || []).filter((r: any) => {
+      if (filterFormId !== 'all') {
+        const fid = String(r.formId || r.questionId || '');
+        if (fid !== filterFormId) return false;
+      }
+      if (filterTimeRange !== 'all') {
+        const rawDate = r.createdAt || r.submittedAt || r.timestamp;
+        if (!rawDate) return false;
+        const d = new Date(rawDate);
+        if (Number.isNaN(d.getTime())) return false;
+        const istDay = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+        const now = new Date();
+        const todayIst = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+        if (filterTimeRange === 'today') {
+          if (istDay !== todayIst) return false;
+        } else if (filterTimeRange === 'yesterday') {
+          const yest = new Date(now.getTime() - 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+          if (istDay !== yest) return false;
+        } else if (filterTimeRange === 'last7') {
+          const cut = new Date(now.getTime() - 7 * 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+          if (istDay < cut) return false;
+        } else if (filterTimeRange === 'last30') {
+          const cut = new Date(now.getTime() - 30 * 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+          if (istDay < cut) return false;
+        } else if (filterTimeRange === 'custom') {
+          if (filterStartDate && istDay < filterStartDate) return false;
+          if (filterEndDate && istDay > filterEndDate) return false;
+        }
+      }
+      return true;
+    });
+  }, [localResponses, filterFormId, filterTimeRange, filterStartDate, filterEndDate]);
   const [localForm, setLocalForm] = useState<any>(formSchema);
 
   // Sync props or fetch if missing
@@ -602,7 +754,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   const ccCount = invites.filter(i => i.type === 'email_cc' && i.email.trim().length > 0).length;
   const waCount = invites.filter(i => i.type === 'whatsapp' && ((i.phone || '').trim().length > 0 || i.email.trim().length > 0)).length;
 
-  const responsesCount = localResponses.length;
+  const responsesCount = filteredLocalResponses.length;
 
   // Handle send
   const handleSend = async () => {
@@ -1028,6 +1180,87 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {/* Forms & Time Filter inside Modal for easy monitoring & sending */}
+          <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-gray-700 bg-slate-50/80 dark:bg-gray-800/50 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                Filter Reports (Forms &amp; Time)
+              </span>
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300">
+                {localResponses.length > 0
+                  ? `${filteredLocalResponses.length} / ${localResponses.length} records`
+                  : `${analyticsData?.totalSubmissions ?? 0} records`}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                  Form
+                </label>
+                <select
+                  value={filterFormId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFilterFormId(val);
+                    onFilterChange?.(val, filterTimeRange, filterStartDate, filterEndDate);
+                  }}
+                  className="w-full px-3 py-1.5 text-xs font-semibold border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                >
+                  <option value="all">All Forms ({availableFormsList.length})</option>
+                  {availableFormsList.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                  Time Range (IST)
+                </label>
+                <select
+                  value={filterTimeRange}
+                  onChange={(e) => {
+                    const val = e.target.value as any;
+                    setFilterTimeRange(val);
+                    onFilterChange?.(filterFormId, val, filterStartDate, filterEndDate);
+                  }}
+                  className="w-full px-3 py-1.5 text-xs font-semibold border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                >
+                  <option value="all">All Loaded Period</option>
+                  <option value="today">Today</option>
+                  <option value="yesterday">Yesterday</option>
+                  <option value="last7">Last 7 Days</option>
+                  <option value="last30">Last 30 Days</option>
+                  <option value="custom">Custom Date Range</option>
+                </select>
+              </div>
+            </div>
+            {filterTimeRange === 'custom' && (
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <input
+                  type="date"
+                  value={filterStartDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFilterStartDate(val);
+                    onFilterChange?.(filterFormId, filterTimeRange, val, filterEndDate);
+                  }}
+                  className="px-3 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                />
+                <input
+                  type="date"
+                  value={filterEndDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFilterEndDate(val);
+                    onFilterChange?.(filterFormId, filterTimeRange, filterStartDate, val);
+                  }}
+                  className="px-3 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                />
+              </div>
+            )}
+          </div>
           
           {/* SHARE CONTENT FORMAT */}
           {reportTemplates && reportTemplates.length > 0 ? (
@@ -1072,6 +1305,16 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   >
                     {previewLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
                     {previewLoading ? 'Loading Preview...' : `Preview All (${reportTemplates.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingAll || selectedTemplateIds.length === 0}
+                    onClick={handleDownloadAllSelected}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer disabled:opacity-50"
+                    title="Download all selected report files"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {downloadingAll ? 'Downloading...' : `Download All (${selectedTemplateIds.length})`}
                   </button>
                 </div>
               </div>
@@ -1713,16 +1956,30 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     <Info className="w-4 h-4" />
                   </button>
                 </div>
-                {autoMailEnabled && (
-                  <button
-                    type="button"
-                    disabled={autoMailSaving}
-                    onClick={() => handleSaveAutoSchedule(false)}
-                    className="px-2.5 py-1 text-[11px] font-bold rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
-                  >
-                    Pause Schedule
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {autoMailEnabled && (
+                    <button
+                      type="button"
+                      disabled={autoMailSaving}
+                      onClick={() => handleSaveAutoSchedule(false)}
+                      className="px-2.5 py-1 text-[11px] font-bold rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-900/20"
+                    >
+                      Pause Schedule
+                    </button>
+                  )}
+                  {autoMailHasSaved && (
+                    <button
+                      type="button"
+                      disabled={autoMailSaving}
+                      onClick={() => handleDeleteAutoSchedule()}
+                      title="Delete automation schedule"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Delete
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
@@ -1865,6 +2122,113 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               })()}
             </div>
           )}
+
+          {/* Automation Queue & Sent Mail Log */}
+          <div className="p-4 rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/70 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setAutoSendActivityTab('queue')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    autoSendActivityTab === 'queue'
+                      ? 'bg-white dark:bg-gray-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                  }`}
+                >
+                  Mail in Queue ({autoSendQueue.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoSendActivityTab('sent')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    autoSendActivityTab === 'sent'
+                      ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                  }`}
+                >
+                  Sent Mails ({autoSendSentHistory.length})
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={loadAutoSendOverview}
+                disabled={loadingAutoSendOverview}
+                className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50"
+              >
+                {loadingAutoSendOverview ? 'Refreshing...' : 'Refresh'}
+              </button>
+            </div>
+
+            {autoSendActivityTab === 'queue' ? (
+              autoSendQueue.length === 0 ? (
+                <div className="text-xs text-gray-500 dark:text-gray-400 py-3 text-center">
+                  No active automations in queue.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                  {autoSendQueue.map((q) => (
+                    <div
+                      key={q.formId}
+                      className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-gray-900 dark:text-gray-100 truncate">
+                          {q.formTitle}
+                        </div>
+                        <div className="text-[11px] text-gray-600 dark:text-gray-400 truncate">
+                          {q.frequency} at {q.scheduleTime} IST • {q.reportWindow}
+                          {q.nextScheduledTime ? ` • Next: ${new Date(q.nextScheduledTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={autoMailSaving}
+                        onClick={() => handleDeleteAutoSchedule(q.formId)}
+                        title="Delete this scheduled automation"
+                        className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 text-[11px] font-bold"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Delete
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : autoSendSentHistory.length === 0 ? (
+              <div className="text-xs text-gray-500 dark:text-gray-400 py-3 text-center">
+                No sent mails recorded yet.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                {autoSendSentHistory.map((h, idx) => (
+                  <div
+                    key={h._id || idx}
+                    className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-gray-100 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-800/40 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-gray-900 dark:text-gray-100 truncate">
+                        {h.formTitle || 'Report Mail'} • {h.recipientCount || (Array.isArray(h.recipients) ? h.recipients.length : 0)} recipient(s)
+                      </div>
+                      <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                        {h.sentAt ? `${new Date(h.sentAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST` : ''}
+                        {h.errorMessage ? ` • ${h.errorMessage}` : ''}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        h.status === 'failed'
+                          ? 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                          : 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {h.status || 'sent'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Footer */}

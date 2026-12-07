@@ -196,7 +196,28 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
   const summaryStylesToApply: Array<{ r: number; cStart: number; cEnd: number; style: any }> = [];
 
   // Blank top row + Yellow Title Banner
-  summaryRows.push([]);
+  // Row 1: Form Name, Owner Tenant, and Assigned Tenant(s) metadata
+  const formNamesLabel = forms.map((f: any) => f.title).filter(Boolean).join(', ') || 'All Forms';
+  const ownerTenantsLabel = Array.from(new Set(forms.map((f: any) => f.ownerTenantName || f.tenantName || f.ownerTenant || '').filter(Boolean))).join(', ') || 'TVS / Plant';
+  const assignedTenantsLabel = Array.from(new Set(forms.flatMap((f: any) => {
+    if (Array.isArray(f.assignedTenantNames)) return f.assignedTenantNames;
+    if (Array.isArray(f.sharedWithTenants)) return f.sharedWithTenants.map((t: any) => t?.name || t?.businessName || t).filter(Boolean);
+    return f.assignedTenantName ? [f.assignedTenantName] : [];
+  }).filter(Boolean))).join(', ') || 'All Assigned';
+  summaryRows.push([
+    `Form: ${formNamesLabel}`,
+    '',
+    '',
+    `Owner Tenant: ${ownerTenantsLabel}`,
+    '',
+    `Assigned Tenant(s): ${assignedTenantsLabel}`,
+    '',
+    '',
+    ''
+  ]);
+  summaryMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 2 } });
+  summaryMerges.push({ s: { r: 0, c: 3 }, e: { r: 0, c: 4 } });
+  summaryMerges.push({ s: { r: 0, c: 5 }, e: { r: 0, c: 8 } });
   const titleRowIdx = summaryRows.length;
   summaryRows.push(['Summary', '', '', '', '', '', '', `Date: ${dateLabel}`, '']);
   summaryMerges.push({ s: { r: titleRowIdx, c: 0 }, e: { r: titleRowIdx, c: 6 } });
@@ -244,7 +265,28 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
         summaryMerges.push({ s: { r: startRow, c: 0 }, e: { r: summaryRows.length - 1, c: 0 } });
       }
     }
-    summaryRows.push([]);
+    // Row 1: Form Name, Owner Tenant, and Assigned Tenant(s) metadata
+  const formNamesLabel = forms.map((f: any) => f.title).filter(Boolean).join(', ') || 'All Forms';
+  const ownerTenantsLabel = Array.from(new Set(forms.map((f: any) => f.ownerTenantName || f.tenantName || f.ownerTenant || '').filter(Boolean))).join(', ') || 'TVS / Plant';
+  const assignedTenantsLabel = Array.from(new Set(forms.flatMap((f: any) => {
+    if (Array.isArray(f.assignedTenantNames)) return f.assignedTenantNames;
+    if (Array.isArray(f.sharedWithTenants)) return f.sharedWithTenants.map((t: any) => t?.name || t?.businessName || t).filter(Boolean);
+    return f.assignedTenantName ? [f.assignedTenantName] : [];
+  }).filter(Boolean))).join(', ') || 'All Assigned';
+  summaryRows.push([
+    `Form: ${formNamesLabel}`,
+    '',
+    '',
+    `Owner Tenant: ${ownerTenantsLabel}`,
+    '',
+    `Assigned Tenant(s): ${assignedTenantsLabel}`,
+    '',
+    '',
+    ''
+  ]);
+  summaryMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 2 } });
+  summaryMerges.push({ s: { r: 0, c: 3 }, e: { r: 0, c: 4 } });
+  summaryMerges.push({ s: { r: 0, c: 5 }, e: { r: 0, c: 8 } });
   }
 
   // Block B: Painted / Multi-Stage Locations
@@ -292,7 +334,28 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
       if (rows.length > 1) {
         summaryMerges.push({ s: { r: startRow, c: 0 }, e: { r: summaryRows.length - 1, c: 0 } });
       }
-      summaryRows.push([]);
+      // Row 1: Form Name, Owner Tenant, and Assigned Tenant(s) metadata
+  const formNamesLabel = forms.map((f: any) => f.title).filter(Boolean).join(', ') || 'All Forms';
+  const ownerTenantsLabel = Array.from(new Set(forms.map((f: any) => f.ownerTenantName || f.tenantName || f.ownerTenant || '').filter(Boolean))).join(', ') || 'TVS / Plant';
+  const assignedTenantsLabel = Array.from(new Set(forms.flatMap((f: any) => {
+    if (Array.isArray(f.assignedTenantNames)) return f.assignedTenantNames;
+    if (Array.isArray(f.sharedWithTenants)) return f.sharedWithTenants.map((t: any) => t?.name || t?.businessName || t).filter(Boolean);
+    return f.assignedTenantName ? [f.assignedTenantName] : [];
+  }).filter(Boolean))).join(', ') || 'All Assigned';
+  summaryRows.push([
+    `Form: ${formNamesLabel}`,
+    '',
+    '',
+    `Owner Tenant: ${ownerTenantsLabel}`,
+    '',
+    `Assigned Tenant(s): ${assignedTenantsLabel}`,
+    '',
+    '',
+    ''
+  ]);
+  summaryMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 2 } });
+  summaryMerges.push({ s: { r: 0, c: 3 }, e: { r: 0, c: 4 } });
+  summaryMerges.push({ s: { r: 0, c: 5 }, e: { r: 0, c: 8 } });
     }
   }
 
@@ -397,6 +460,13 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
     styles.push({ r: 1, cStart: 0, cEnd: 5, style: STYLE_GREEN_BANNER });
 
     rows.push(['Location:', f.title, '', '', 'Date:', dateLabel]);
+    const fOwner = f.ownerTenantName || f.tenantName || f.ownerTenant || 'TVS / Plant';
+    const fAssigned = Array.isArray(f.assignedTenantNames)
+      ? f.assignedTenantNames.join(', ')
+      : Array.isArray(f.sharedWithTenants)
+        ? f.sharedWithTenants.map((t: any) => t?.name || t?.businessName || t).filter(Boolean).join(', ')
+        : (f.assignedTenantName || 'All Assigned');
+    rows.push(['Owner Tenant:', fOwner, '', '', 'Assigned Tenant(s):', fAssigned || 'All Assigned']);
     styles.push({ r: 2, cStart: 0, cEnd: 1, style: STYLE_CELL_BOLD });
     styles.push({ r: 2, cStart: 4, cEnd: 5, style: STYLE_CELL_BOLD });
 

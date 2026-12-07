@@ -3374,7 +3374,7 @@ const PerformanceTable = ({
                                 onClick={(e) => handleCellClick(e, "PerformanceScore", row)}
                                 onMouseLeave={() => setReviewTooltip(null)}
                               >
-                                {(row.totalReviewed || row.biwTotalReviewed || 0) === 0 ? (
+                                {(row.totalReviewed || row.biwTotalReviewed || row.tvsTotalReviewed || ((row.biwAccepted || 0) + (row.biwRejected || 0) + (row.biwReworked || 0)) || ((row.tvsAccepted || 0) + (row.tvsRejected || 0) + (row.tvsReworked || 0)) || 0) === 0 ? (
                                   <span className="px-2 py-1 rounded-full text-[10px] font-bold text-gray-400 dark:text-gray-500 bg-gray-100 dark:bg-gray-800 tabular-nums">
                                     N/A
                                   </span>
@@ -3392,9 +3392,9 @@ const PerformanceTable = ({
                                 )}
                               </td>
                               <td className="px-2 py-1.5 text-center">
-                                {(row.totalReviewed || row.biwTotalReviewed || 0) === 0 ? (
-                                  <span className="px-2 py-1 rounded-full text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/30">
-                                    Pending Review
+                                {(row.totalReviewed || row.biwTotalReviewed || row.tvsTotalReviewed || ((row.biwAccepted || 0) + (row.biwRejected || 0) + (row.biwReworked || 0)) || ((row.tvsAccepted || 0) + (row.tvsRejected || 0) + (row.tvsReworked || 0)) || 0) === 0 ? (
+                                  <span className="px-2 py-1 rounded-full text-[10px] font-bold text-gray-400 dark:text-gray-500">
+                                    -
                                   </span>
                                 ) : (
                                   <span
@@ -3829,8 +3829,8 @@ const PerformanceTable = ({
                         </td>
                         <td className="px-2 py-1.5 text-center">
                           {(row.totalReviewed || row.biwTotalReviewed || 0) === 0 ? (
-                            <span className="px-2 py-1 rounded-full text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/30">
-                              Pending Review
+                            <span className="px-2 py-1 rounded-full text-[10px] font-bold text-gray-400 dark:text-gray-500">
+                              -
                             </span>
                           ) : (
                             <span

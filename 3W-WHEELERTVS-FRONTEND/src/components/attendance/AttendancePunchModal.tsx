@@ -193,8 +193,8 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
     shift?.startTime && shift?.endTime
       ? `${shift.startTime} - ${shift.endTime}`
       : attendance?.shiftStartTime && attendance?.shiftEndTime
-      ? `${attendance.shiftStartTime} - ${attendance.shiftEndTime}`
-      : "Standard Hours";
+        ? `${attendance.shiftStartTime} - ${attendance.shiftEndTime}`
+        : "Standard Hours";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
@@ -203,11 +203,10 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-slate-50 to-white dark:from-slate-900 dark:to-slate-800/80">
           <div className="flex items-center space-x-3">
             <div
-              className={`p-2.5 rounded-xl ${
-                isCheckedIn
-                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
-                  : "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400"
-              }`}
+              className={`p-2.5 rounded-xl ${isCheckedIn
+                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
+                : "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400"
+                }`}
             >
               <Clock className="w-5 h-5" />
             </div>
@@ -326,9 +325,8 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
                   >
                     <div className="flex items-center gap-2">
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          p.type === "in" ? "bg-emerald-500" : "bg-rose-500"
-                        }`}
+                        className={`w-1.5 h-1.5 rounded-full ${p.type === "in" ? "bg-emerald-500" : "bg-rose-500"
+                          }`}
                       />
                       <span className="font-semibold uppercase tracking-wider text-[10px] text-slate-700 dark:text-slate-300">
                         {p.type === "in" ? "Punch In" : "Punch Out"}
@@ -337,11 +335,11 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
                     <div className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
                       {p.time
                         ? new Date(p.time).toLocaleTimeString("en-IN", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                            second: "2-digit",
-                            hour12: true,
-                          })
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                          hour12: true,
+                        })
                         : "--"}
                     </div>
                   </div>

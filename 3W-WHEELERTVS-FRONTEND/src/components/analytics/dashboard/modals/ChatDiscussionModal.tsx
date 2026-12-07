@@ -44,6 +44,7 @@ export interface ChatDiscussionModalProps {
   handleSendMessage: (messageOverride?: string) => Promise<void>;
   handleReviewSubmit: (responseId: string, option: string, note?: string) => Promise<void>;
   showToast: (message: string, type: "success" | "error" | "info") => void;
+  tenantsMap?: Map<string, string>;
 }
 
 export const ChatDiscussionModal: React.FC<ChatDiscussionModalProps> = ({
@@ -74,6 +75,7 @@ export const ChatDiscussionModal: React.FC<ChatDiscussionModalProps> = ({
   handleSendMessage,
   handleReviewSubmit,
   showToast,
+  tenantsMap,
 }) => {
   const navigate = useNavigate();
   if (!isOpen || !chatResponse) return null;
@@ -1035,16 +1037,71 @@ export const ChatDiscussionModal: React.FC<ChatDiscussionModalProps> = ({
 
                   // If user is from creator/other tenant (not assigned reviewer) and nothing has arisen in chat:
                   if (!isAssignedReviewer && !hasChatArisen) {
+                    const resolveAssignedTenantNames = (): string[] => {
+                      const names: string[] = [];
+                      const addTenant = (t: any) => {
+                        if (!t) return;
+                        const idStr = String(typeof t === "object" ? (t._id || t.id || "") : t).trim();
+                        const objName = typeof t === "object" ? (t.companyName || t.name || t.tenantName || "") : "";
+                        const resolved = objName || (idStr && tenantsMap?.get(idStr)) || "";
+                        if (resolved && !names.includes(resolved)) names.push(resolved);
+                      };
+
+                      const assignments = (form as any)?.chassisTenantAssignments || (form as any)?.parentForm?.chassisTenantAssignments;
+                      if (Array.isArray(assignments) && assignments.length > 0) {
+                        const chassisCandidates = new Set<string>();
+                        if (chatResponse?.chassisNumber) chassisCandidates.add(String(chatResponse.chassisNumber).trim().toLowerCase());
+                        if ((chatResponse as any)?.systemChassisNumber) chassisCandidates.add(String((chatResponse as any).systemChassisNumber).trim().toLowerCase());
+                        if (chatResponse?.answers && typeof chatResponse.answers === "object") {
+                          for (const [k, v] of Object.entries(chatResponse.answers)) {
+                            if (v !== undefined && v !== null && (typeof v === "string" || typeof v === "number")) {
+                              const sv = String(v).trim().toLowerCase();
+                              if (sv) {
+                                chassisCandidates.add(sv);
+                                if (k.toLowerCase().includes("chassis") || k.toLowerCase().includes("vin")) {
+                                  chassisCandidates.add(sv);
+                                }
+                              }
+                            }
+                          }
+                        }
+                        const matched = assignments.find((a: any) => {
+                          const ac = String(a?.chassisNumber || "").trim().toLowerCase();
+                          return ac && chassisCandidates.has(ac);
+                        });
+                        if (matched && Array.isArray(matched.assignedTenants)) {
+                          matched.assignedTenants.forEach(addTenant);
+                        }
+                      }
+
+                      if (names.length === 0 && Array.isArray((form as any)?.sharedWithTenants)) {
+                        const ownerIdStr = String((form?.tenantId as any)?._id || (form?.tenantId as any)?.id || form?.tenantId || "");
+                        (form as any).sharedWithTenants.forEach((t: any) => {
+                          const tid = String(typeof t === "object" ? (t._id || t.id || "") : t);
+                          if (!ownerIdStr || tid !== ownerIdStr) addTenant(t);
+                        });
+                      }
+                      return names;
+                    };
+
+                    const assignedTenantNames = resolveAssignedTenantNames();
+                    const assignedLabel = assignedTenantNames.length > 0 ? assignedTenantNames.join(", ") : "Assigned Tenant";
+
                     return (
                       <div className="p-4 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/50 text-center space-y-1.5 shadow-sm">
                         <div className="inline-flex items-center justify-center p-2.5 bg-indigo-100 dark:bg-indigo-900/50 rounded-full text-indigo-600 dark:text-indigo-400 mb-1">
                           <MessageCircle className="w-5 h-5" />
                         </div>
                         <p className="text-xs font-bold text-gray-800 dark:text-gray-200">
-                          Awaiting Discussion from Assigned Tenant
+                          Awaiting Discussion from {assignedLabel}
                         </p>
+                        {assignedTenantNames.length > 0 && (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                            Assigned Tenant: {assignedLabel}
+                          </div>
+                        )}
                         <p className="text-[11px] text-gray-500 dark:text-gray-400 max-w-sm mx-auto leading-relaxed">
-                          Chat must be initiated by the assigned tenant reviewer. You will be able to reply here once a review or message has been posted.
+                          Chat must be initiated by the assigned tenant reviewer ({assignedLabel}). You will be able to reply here once a review or message has been posted.
                         </p>
                       </div>
                     );

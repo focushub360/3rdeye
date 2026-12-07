@@ -4284,7 +4284,9 @@ export const QualityDashboard: React.FC = () => {
                     }
 
                     const formIdStr = form.id || form._id;
-                    const dateQuerySuffix = `${startDate ? `&startDate=${encodeURIComponent(startDate)}` : ''}${endDate ? `&endDate=${encodeURIComponent(endDate)}` : ''}`;
+                    const dateQuerySuffix = dateRange === 'all'
+                      ? '&dateRange=all'
+                      : `${startDate ? `&startDate=${encodeURIComponent(startDate)}` : ''}${endDate ? `&endDate=${encodeURIComponent(endDate)}` : ''}`;
                     const getFormMetricUrl = (slice: string) => {
                       if (slice === 'pendingDispatch') return `/forms/${formIdStr}/analytics?tab=responses&dispatch=pending${dateQuerySuffix}`;
                       if (slice === 'dispatched') return `/forms/${formIdStr}/analytics?tab=responses&dispatch=dispatched${dateQuerySuffix}`;
@@ -5175,7 +5177,10 @@ export const QualityDashboard: React.FC = () => {
                                     {passRate}% Rate
                                   </span>
                                   <button
-                                    onClick={() => navigate(`/forms/${form.id || form._id}/analytics?tab=responses&tvsStatus=reviewed`)}
+                                    onClick={() => {
+                                      const dq = dateRange === 'all' ? '&dateRange=all' : `${startDate ? `&startDate=${encodeURIComponent(startDate)}` : ''}${endDate ? `&endDate=${encodeURIComponent(endDate)}` : ''}`;
+                                      navigate(`/forms/${form.id || form._id}/analytics?tab=responses&tvsStatus=reviewed${dq}`);
+                                    }}
                                     className="p-1 hover:bg-gray-100 text-gray-500 hover:text-purple-600 rounded transition-colors"
                                     title="View TVS Reviewed responses"
                                   >
@@ -5195,7 +5200,10 @@ export const QualityDashboard: React.FC = () => {
                                 <div className="flex items-center gap-3">
                                   <button
                                     type="button"
-                                    onClick={() => navigate(`/forms/${form.id || form._id}/analytics?tab=responses&tvsStatus=accepted`)}
+                                    onClick={() => {
+                                      const dq = dateRange === 'all' ? '&dateRange=all' : `${startDate ? `&startDate=${encodeURIComponent(startDate)}` : ''}${endDate ? `&endDate=${encodeURIComponent(endDate)}` : ''}`;
+                                      navigate(`/forms/${form.id || form._id}/analytics?tab=responses&tvsStatus=accepted${dq}`);
+                                    }}
                                     className="font-semibold text-green-700 hover:text-green-900 hover:underline cursor-pointer"
                                     title="View TVS Accepted responses"
                                   >
@@ -5203,7 +5211,10 @@ export const QualityDashboard: React.FC = () => {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => navigate(`/forms/${form.id || form._id}/analytics?tab=responses&tvsStatus=rework`)}
+                                    onClick={() => {
+                                      const dq = dateRange === 'all' ? '&dateRange=all' : `${startDate ? `&startDate=${encodeURIComponent(startDate)}` : ''}${endDate ? `&endDate=${encodeURIComponent(endDate)}` : ''}`;
+                                      navigate(`/forms/${form.id || form._id}/analytics?tab=responses&tvsStatus=rework${dq}`);
+                                    }}
                                     className="font-semibold text-red-600 hover:text-red-900 hover:underline cursor-pointer"
                                     title="View TVS Defects / Rework responses"
                                   >
@@ -5707,6 +5718,18 @@ export const QualityDashboard: React.FC = () => {
         formIds={selectedFormIds}
         formTitle={combinedReportTitle}
         analyticsData={data?.summary}
+        onFilterChange={(fid, timeRange, startD, endD) => {
+          setSelectedFormIds(fid === 'all' ? [] : [fid]);
+          if (timeRange === 'today') setDateRange('1d');
+          else if (timeRange === 'yesterday') setDateRange('yesterday');
+          else if (timeRange === 'last7') setDateRange('7d');
+          else if (timeRange === 'last30' || timeRange === 'all') setDateRange('30d');
+          else if (timeRange === 'custom') {
+            if (startD) setCustomStartDate(startD);
+            if (endD) setCustomEndDate(endD);
+            setDateRange('custom');
+          }
+        }}
         customExcelGenerator={generateCombinedExcelBase64}
         reportTemplates={[
           {

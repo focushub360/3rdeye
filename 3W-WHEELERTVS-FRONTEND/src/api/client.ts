@@ -1209,6 +1209,14 @@ class ApiClient {
     return this.get<any>(`/forms/${formId}/autosend/history?page=${page}`);
   }
 
+  async deleteAutoSendConfig(formId: string) {
+    return this.delete<any>(`/forms/${formId}/autosend/config`);
+  }
+
+  async getAutoSendOverview(formId: string = 'all', limit: number = 25) {
+    return this.get<any>(`/forms/${formId}/autosend/overview?limit=${limit}`);
+  }
+
   // Child Form Management (Parent-Child Relationships)
   async linkChildForm(parentFormId: string, childFormId: string) {
     const res = await this.request<{ parentForm: any; childForm: any }>(
@@ -2219,11 +2227,19 @@ class ApiClient {
         uploadHeaders["Authorization"] = `Bearer ${this.token}`;
       }
 
-      const res = await fetch(`${this.baseUrl}/upload/direct`, {
-        method: "POST",
-        headers: uploadHeaders,
-        body: formData,
-      });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 30000);
+      let res: Response;
+      try {
+        res = await fetch(`${this.baseUrl}/upload/direct`, {
+          method: "POST",
+          headers: uploadHeaders,
+          body: formData,
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       if (!res.ok) {
         const errText = await res.text();

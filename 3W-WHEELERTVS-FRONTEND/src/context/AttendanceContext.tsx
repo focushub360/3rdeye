@@ -71,7 +71,7 @@ const AttendanceContext = createContext<AttendanceContextType>({
   lunchRemainingSeconds: 45 * 60,
   checkInTime: null,
   elapsedTime: "",
-  refreshStatus: async () => {},
+  refreshStatus: async () => { },
   punchIn: async () => ({ success: false, message: "Not initialized" }),
   punchOut: async () => ({ success: false, message: "Not initialized" }),
   startLunch: async () => ({ success: false, message: "Not initialized" }),
@@ -288,10 +288,10 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
 
   const checkInTime = attendance?.checkInTime
     ? new Date(attendance.checkInTime).toLocaleTimeString("en-IN", {
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: true,
-      })
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    })
     : null;
 
   return (
