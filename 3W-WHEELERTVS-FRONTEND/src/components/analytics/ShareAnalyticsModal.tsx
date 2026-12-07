@@ -342,8 +342,12 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
     try {
       for (const tpl of toDownload) {
         const res = await tpl.generate({ previewOnly: false });
-        if (!res?.base64) continue;
-        const rawB64 = res.base64.includes(',') ? res.base64.split(',')[1] : res.base64;
+        let b64 = res?.base64 || '';
+        if (!b64 && res?.wb) {
+          b64 = XLSX.write(res.wb, { bookType: 'xlsx', type: 'base64' });
+        }
+        if (!b64) continue;
+        const rawB64 = b64.includes(',') ? b64.split(',')[1] : b64;
         const byteChars = atob(rawB64);
         const byteNumbers = new Array(byteChars.length);
         for (let i = 0; i < byteChars.length; i++) {
