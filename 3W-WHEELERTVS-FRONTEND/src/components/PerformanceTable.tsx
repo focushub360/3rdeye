@@ -210,7 +210,7 @@ const PerformanceTable = ({
         subDetail = `Acc: ${fBiwAcc} | Rej: ${fBiwRej} | Rew: ${fBiwRew}`;
       } else if (metric === "BIW Review Pending" || metric === "BIWPending") {
         const fEligible = fDispatched;
-        cnt = f.biwReviewPending !== undefined ? f.biwReviewPending : (f.reviewPending !== undefined ? f.reviewPending : Math.max(0, fEligible - fBiwRev));
+        cnt = Math.max(0, fEligible - fBiwRev);
         subDetail = `Dispatched: ${fDispatched} | BIW Reviewed: ${fBiwRev}`;
       } else if (metric === "BIW Accepted" || metric === "BIWAccepted") {
         cnt = fBiwAcc;
@@ -226,7 +226,7 @@ const PerformanceTable = ({
         subDetail = `Acc: ${fTvsAcc} | Rej: ${fTvsRej} | Rew: ${fTvsRew}`;
       } else if (metric === "TVS Review Pending" || metric === "TVSPending") {
         const fEligible = fDispatched;
-        cnt = f.tvsReviewPending !== undefined ? f.tvsReviewPending : (f.tvsPending !== undefined ? f.tvsPending : Math.max(0, fEligible - fTvsRev));
+        cnt = Math.max(0, fEligible - fTvsRev);
         subDetail = `Dispatched: ${fDispatched} | TVS Reviewed: ${fTvsRev}`;
       } else if (metric === "TVS Accepted" || metric === "TVSAccepted") {
         cnt = fTvsAcc;
@@ -528,7 +528,10 @@ const PerformanceTable = ({
       const formsList = getFormListForMetric(metric, scopedFormBreakdown);
       const formSum = formsList.reduce((acc, f) => acc + (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0), 0);
       const passedVal = entity.biwReviewPending !== undefined ? entity.biwReviewPending : (entity.reviewPending !== undefined ? entity.reviewPending : undefined);
-      if (formsList.length > 0) {
+      if (passedVal !== undefined) {
+        totalVal = passedVal;
+        formula = `Dispatched Units (${dispatched}) - BIW Reviewed (${biwRev}) = ${totalVal}`;
+      } else if (formsList.length > 0) {
         totalVal = formSum;
         const activeForms = formsList.filter(f => (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0) > 0);
         if (formSum === 0) {
@@ -541,9 +544,6 @@ const PerformanceTable = ({
         } else {
           formula = `Sum of form pending units: ${formSum} units awaiting BIW review`;
         }
-      } else if (passedVal !== undefined) {
-        totalVal = passedVal;
-        formula = `Dispatched Units (${dispatched}) - BIW Reviewed (${biwRev}) = ${totalVal}`;
       } else {
         const eligibleUnits = dispatched || 0;
         totalVal = Math.max(0, eligibleUnits - biwRev);
@@ -769,7 +769,10 @@ const PerformanceTable = ({
       const formsList = getFormListForMetric(metric, scopedFormBreakdown);
       const formSum = formsList.reduce((acc, f) => acc + (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0), 0);
       const passedVal = entity.biwReviewPending !== undefined ? entity.biwReviewPending : (entity.reviewPending !== undefined ? entity.reviewPending : undefined);
-      if (formsList.length > 0) {
+      if (passedVal !== undefined) {
+        totalVal = passedVal;
+        formula = `Dispatched Units (${dispatched}) - BIW Reviewed (${biwRev}) = ${totalVal}`;
+      } else if (formsList.length > 0) {
         totalVal = formSum;
         const activeForms = formsList.filter(f => (typeof f.count === "number" ? f.count : parseInt(String(f.count), 10) || 0) > 0);
         if (formSum === 0) {
@@ -782,9 +785,6 @@ const PerformanceTable = ({
         } else {
           formula = `Sum of form pending units: ${formSum} units awaiting BIW review`;
         }
-      } else if (passedVal !== undefined) {
-        totalVal = passedVal;
-        formula = `Dispatched Units (${dispatched}) - BIW Reviewed (${biwRev}) = ${totalVal}`;
       } else {
         const eligibleUnits = dispatched || 0;
         totalVal = Math.max(0, eligibleUnits - biwRev);
@@ -1794,15 +1794,19 @@ const PerformanceTable = ({
     const reviewedRows = filteredData.filter(
       (row) => (row.totalReviewed || row.biwTotalReviewed || 0) > 0,
     );
+    const totalTvsRevAll = filteredData.reduce((sum, row) => sum + (row.tvsTotalReviewed || 0), 0);
+    const totalTvsAccAll = filteredData.reduce((sum, row) => sum + (row.tvsAccepted || 0), 0);
     const avgPerformance =
-      reviewedRows.length > 0
-        ? Math.round(
-          reviewedRows.reduce(
-            (sum, row) => sum + (row.performanceScore || 0),
-            0,
-          ) / reviewedRows.length,
-        )
-        : null;
+      totalTvsRevAll > 0
+        ? Math.round((totalTvsAccAll / totalTvsRevAll) * 100)
+        : reviewedRows.length > 0
+          ? Math.round(
+            reviewedRows.reduce(
+              (sum, row) => sum + (row.performanceScore || 0),
+              0,
+            ) / reviewedRows.length,
+          )
+          : null;
 
     const statusTotals: Record<string, number> = {};
     const statusKeyMap: Record<string, string> = {
@@ -2089,15 +2093,20 @@ const PerformanceTable = ({
         );
       }
 
-      const reviewed = g.rows.filter(r => (r.totalReviewed || r.biwTotalReviewed || 0) > 0);
-      if (reviewed.length > 0) {
-        g.totals.performanceScore = Math.round(
-          reviewed.reduce((sum, r) => sum + (r.performanceScore || 0), 0) / reviewed.length
-        );
+      const plantTvsRev = g.totals.tvsReviewed || ((g.totals.tvsAccepted || 0) + (g.totals.tvsRejected || 0) + (g.totals.tvsRework || 0));
+      if (plantTvsRev > 0) {
+        g.totals.performanceScore = Math.round(((g.totals.tvsAccepted || 0) / plantTvsRev) * 100);
       } else {
-        g.totals.performanceScore = g.totals.totalSubmitted > 0
-          ? Math.round((g.totals.directOk / g.totals.totalSubmitted) * 100)
-          : 0;
+        const reviewed = g.rows.filter(r => (r.totalReviewed || r.biwTotalReviewed || 0) > 0);
+        if (reviewed.length > 0) {
+          g.totals.performanceScore = Math.round(
+            reviewed.reduce((sum, r) => sum + (r.performanceScore || 0), 0) / reviewed.length
+          );
+        } else {
+          g.totals.performanceScore = g.totals.totalSubmitted > 0
+            ? Math.round((g.totals.directOk / g.totals.totalSubmitted) * 100)
+            : 0;
+        }
       }
     });
 

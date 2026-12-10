@@ -3306,14 +3306,16 @@ class ApiClient {
     status?: string;
     shiftId?: string;
     role?: string;
+    forceNetwork?: boolean;
   }) {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([key, value]) => {
-      if (value) query.set(key, value);
+      if (value && key !== 'forceNetwork') query.set(key, String(value));
     });
     console.log("getHRAttendanceReport - query:", query.toString());
     return this.request<{ data: any }>(
       "/hr/attendance/report?" + query.toString(),
+      { forceNetwork: params.forceNetwork }
     );
   }
 

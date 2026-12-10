@@ -49,12 +49,8 @@ export async function buildDefectTrackPpt(opts: {
   s1.addShape('rect', { x: 0, y: 4.85, w: 10, h: 0.14, fill: { color: 'E11D48' }, line: { color: 'E11D48' } });
   s1.addShape('rect', { x: 0, y: 4.99, w: 10, h: 0.64, fill: { color: 'FFFFFF' }, line: { color: 'FFFFFF' } });
 
-  // Top-right TVS text mark
-  s1.addText('TVS', {
-    x: 7.4, y: 0.45, w: 2.1, h: 0.7,
-    fontFace: 'Arial', fontSize: 34, bold: true, italic: true,
-    color: 'FFFFFF', align: 'right'
-  });
+  // Top-right TVS logo
+  s1.addImage({ path: '/tvs-logo.png', x: 7.3, y: 0.35, w: 2.3, h: 0.65 });
 
   // Location heading
   s1.addText('Location :', {
@@ -95,15 +91,12 @@ export async function buildDefectTrackPpt(opts: {
 
   const addSlideChrome = (slide: any, headerTitle: string) => {
     slide.background = { color: 'FFFFFF' };
-    slide.addText('TVS', {
-      x: 0.3, y: 0.12, w: 1.1, h: 0.45,
-      fontFace: 'Arial', fontSize: 22, bold: true, italic: true, color: '0F2C67'
-    });
+    slide.addImage({ path: '/tvs-logo.png', x: 0.25, y: 0.1, w: 1.55, h: 0.44 });
     slide.addText(headerTitle, {
-      x: 1.45, y: 0.14, w: 7.4, h: 0.42,
-      fontFace: 'Arial', fontSize: 16, bold: true, color: '0F2C67', wrap: true, shrinkText: true
+      x: 1.9, y: 0.14, w: 7.4, h: 0.42,
+      fontFace: 'Arial', fontSize: 15, bold: true, color: '0F2C67', wrap: true, shrinkText: true
     });
-    slide.addShape('rect', { x: 1.45, y: 0.56, w: 7.8, h: 0.03, fill: { color: 'E11D48' }, line: { color: 'E11D48' } });
+    slide.addShape('rect', { x: 1.9, y: 0.56, w: 7.8, h: 0.03, fill: { color: 'E11D48' }, line: { color: 'E11D48' } });
     // Footer
     slide.addShape('rect', { x: 0.3, y: 5.18, w: 9.4, h: 0.02, fill: { color: '0F2C67' }, line: { color: '0F2C67' } });
     slide.addText('Classification: Internal', {
@@ -131,9 +124,27 @@ export async function buildDefectTrackPpt(opts: {
       topDefects: f.topDefects || []
     });
 
-    if (trendB64) {
-      sa.addImage({ data: `data:image/png;base64,${trendB64}`, x: 0.3, y: 0.68, w: 6.45, h: 2.25 });
-    }
+    const dayLabels = Array.from({ length: 31 }, (_, i) => String(i + 1));
+    const dayValues = dayLabels.map(d => Number(f.dailyTotals?.[Number(d)] || 0));
+    sa.addChart(
+      pptx.ChartType.line,
+      [{ name: 'Defects', labels: dayLabels, values: dayValues }],
+      {
+        x: 0.3,
+        y: 0.68,
+        w: 6.45,
+        h: 2.25,
+        showTitle: true,
+        title: `${f.title} — Day wise Trend`,
+        titleFontSize: 10,
+        chartColors: ['DC2626'],
+        showLegend: false,
+        showValue: true,
+        dataLabelFontSize: 8,
+        valAxisMinVal: 0,
+        valGridLine: { style: 'none' }
+      }
+    );
 
     const top3 = (f.topDefects || []).slice(0, 3).map(t => t.name);
     const paretoNote = top3.length > 0
@@ -146,8 +157,34 @@ export async function buildDefectTrackPpt(opts: {
       fontFace: 'Arial', fontSize: 11.5, color: '111827', valign: 'top'
     });
 
-    if (paretoB64) {
-      sa.addImage({ data: `data:image/png;base64,${paretoB64}`, x: 0.3, y: 3.0, w: 9.4, h: 2.1 });
+    const paretoItems = (f.topDefects || []).slice(0, 10);
+    if (paretoItems.length > 0) {
+      sa.addChart(
+        pptx.ChartType.bar,
+        [{ name: 'Defects', labels: paretoItems.map(p => p.name.slice(0, 22)), values: paretoItems.map(p => p.qty) }],
+        {
+          x: 0.3,
+          y: 3.0,
+          w: 9.4,
+          h: 2.1,
+          barDir: 'col',
+          showTitle: true,
+          title: `Top Defect Pareto (${f.title}) - ${opts.monthLabel}`,
+          titleFontSize: 10,
+          chartColors: ['DC2626'],
+          showLegend: false,
+          showValue: true,
+          dataLabelFontSize: 8,
+          catAxisLabelFontSize: 8,
+          valAxisMinVal: 0,
+          valGridLine: { style: 'none' }
+        }
+      );
+    } else {
+      sa.addText('No defects recorded in this period.', {
+        x: 0.3, y: 3.6, w: 9.4, h: 0.6,
+        fontFace: 'Arial', fontSize: 11, color: '6B7280', align: 'center'
+      });
     }
 
     slidesMeta.push({
@@ -172,11 +209,63 @@ export async function buildDefectTrackPpt(opts: {
       inspectors: f.inspectors || []
     });
 
-    if (unitEffB64) {
-      sb.addImage({ data: `data:image/png;base64,${unitEffB64}`, x: 0.3, y: 0.65, w: 9.4, h: 2.22 });
+    const effDays = f.dailyEfficiency || [];
+    if (effDays.length > 0) {
+      sb.addChart(
+        pptx.ChartType.bar,
+        [
+          { name: 'Total Inspection', labels: effDays.map(d => d.date), values: effDays.map(d => d.total) },
+          { name: 'Dispatched', labels: effDays.map(d => d.date), values: effDays.map(d => d.dispatched) }
+        ],
+        {
+          x: 0.3,
+          y: 0.65,
+          w: 9.4,
+          h: 2.22,
+          barDir: 'col',
+          barGrouping: 'clustered',
+          showTitle: true,
+          title: `${f.title} Unit Efficiency`,
+          titleFontSize: 10,
+          chartColors: ['9CA3AF', '3B82F6'],
+          showLegend: true,
+          legendPos: 'b',
+          showValue: true,
+          dataLabelFontSize: 8,
+          catAxisLabelFontSize: 8,
+          valAxisMinVal: 0,
+          valGridLine: { style: 'none' }
+        }
+      );
     }
-    if (inspEffB64) {
-      sb.addImage({ data: `data:image/png;base64,${inspEffB64}`, x: 0.3, y: 2.92, w: 9.4, h: 2.18 });
+    const inspList = (f.inspectors || []).slice(0, 12);
+    if (inspList.length > 0) {
+      sb.addChart(
+        pptx.ChartType.bar,
+        [
+          { name: 'Total Inspection', labels: inspList.map(i => i.name.slice(0, 16)), values: inspList.map(i => i.total) },
+          { name: 'Direct Ok', labels: inspList.map(i => i.name.slice(0, 16)), values: inspList.map(i => i.directOk) }
+        ],
+        {
+          x: 0.3,
+          y: 2.92,
+          w: 9.4,
+          h: 2.18,
+          barDir: 'col',
+          barGrouping: 'clustered',
+          showTitle: true,
+          title: `${f.title} Inspectors Efficiency`,
+          titleFontSize: 10,
+          chartColors: ['9CA3AF', '3B82F6'],
+          showLegend: true,
+          legendPos: 'b',
+          showValue: true,
+          dataLabelFontSize: 8,
+          catAxisLabelFontSize: 8,
+          valAxisMinVal: 0,
+          valGridLine: { style: 'none' }
+        }
+      );
     }
 
     slidesMeta.push({

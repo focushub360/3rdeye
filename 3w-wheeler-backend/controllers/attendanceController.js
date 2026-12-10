@@ -1066,11 +1066,10 @@ export const createAttendance = async (req, res) => {
     // Parse date
     const parseLocalDate = (dateStr) => {
       const parts = dateStr.split('-').map(Number);
-      return new Date(parts[0], parts[1] - 1, parts[2]);
+      return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0));
     };
 
     const attendanceDate = parseLocalDate(date);
-    attendanceDate.setHours(0, 0, 0, 0);
 
     // Check if attendance already exists for this user and date
     let attendance = await Attendance.findOne({

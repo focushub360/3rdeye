@@ -21,6 +21,7 @@ import {
   Building,
   X,
   Edit,
+  Trash2,
   Plus,
   UserCheck,
 } from "lucide-react";
@@ -235,7 +236,7 @@ export default function Attendance() {
 
     const cached = apiClient.getCachedData<any>(cacheKey);
     const logs = cached?.detailedLogs || cached?.data?.detailedLogs || [];
-    
+
     const userMap = new Map<string, UserAttendance>();
     const cachedInspectors = apiClient.getCachedData<any>("/attendance/inspectors") || [];
     const inspectorsList = Array.isArray(cachedInspectors) ? cachedInspectors : cachedInspectors?.data || [];
@@ -313,7 +314,7 @@ export default function Attendance() {
         }
       });
     }
-    
+
     return Array.from(userMap.values());
   };
 
@@ -357,6 +358,8 @@ export default function Attendance() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDate, setEditingDate] = useState<string | null>(null);
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [lastUndoAction, setLastUndoAction] = useState<{ type: 'create' | 'edit'; recordId: string; previousData?: any } | null>(null);
+  const [undoing, setUndoing] = useState(false);
 
 
   const [swapTargetDate, setSwapTargetDate] = useState("");
@@ -1632,16 +1635,43 @@ export default function Attendance() {
     return (
       <div className="flex flex-col gap-0.5 p-1 text-xs relative">
         {canEditAttendanceTime && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              handleEditClick(record);
-            }}
-            className="absolute top-0 right-0 p-1 text-gray-400 hover:text-primary-600 rounded"
-            title="Edit attendance time"
-          >
-            <Edit className="w-3 h-3" />
-          </button>
+          <div className="absolute top-0 right-0 flex items-center gap-0.5">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                handleEditClick(record);
+              }}
+              className="p-1 text-gray-400 hover:text-primary-600 rounded"
+              title="Edit attendance time"
+            >
+              <Edit className="w-3 h-3" />
+            </button>
+            {record._id && !isAbsent && (
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  try {
+                    await apiClient.updateAttendanceTime(record._id!, {
+                      status: 'absent',
+                      isPresent: false,
+                      checkInTime: null,
+                      checkOutTime: null,
+                      checkIn: null,
+                      checkOut: null
+                    } as any);
+                    (apiClient as any).clearCache?.();
+                    await fetchAttendance(true);
+                  } catch (err: any) {
+                    alert(err?.message || 'Failed to undo/clear attendance');
+                  }
+                }}
+                className="p-1 text-gray-400 hover:text-red-600 rounded"
+                title="Undo / Clear this attendance entry"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         )}
         <div className="text-left space-y-0.5">
           <div className="flex items-center gap-1">
@@ -1802,6 +1832,7 @@ export default function Attendance() {
         userId: createAttendanceUserId,
         date: createAttendanceDate,
         status: createAttendanceStatus,
+        isPresent: createAttendanceStatus !== 'absent',
       };
 
       // Add shift times
@@ -1815,12 +1846,14 @@ export default function Attendance() {
         payload.shift = createShiftName;
       }
 
-      await apiClient.createAttendance(payload);
+      const createdRes: any = await apiClient.createAttendance(payload);
+      const createdId = createdRes?.data?._id || createdRes?._id;
+      if (createdId) {
+        setLastUndoAction({ type: 'create', recordId: createdId });
+      }
       // alert("Attendance created successfully");
       handleCloseCreateModal();
-      await fetchAttendance();
-      // Refresh attendance data
-      setCurrentDate(new Date(currentDate));
+      await fetchAttendance(true);
     } catch (error: any) {
       console.error("Error creating attendance:", error);
       alert(error.response?.message || error.message || "Failed to create attendance");
@@ -1829,11 +1862,36 @@ export default function Attendance() {
     }
   };
 
+  const handleUndoLastAction = async () => {
+    if (!lastUndoAction?.recordId) return;
+    setUndoing(true);
+    try {
+      if (lastUndoAction.type === 'create') {
+        await apiClient.updateAttendanceTime(lastUndoAction.recordId, {
+          status: 'absent',
+          isPresent: false,
+          checkInTime: null,
+          checkOutTime: null,
+          checkIn: null,
+          checkOut: null
+        } as any);
+      } else if (lastUndoAction.previousData) {
+        await apiClient.updateAttendanceTime(lastUndoAction.recordId, lastUndoAction.previousData);
+      }
+      setLastUndoAction(null);
+      await fetchAttendance(true);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to undo last attendance action');
+    } finally {
+      setUndoing(false);
+    }
+  };
+
   // Move fetchAttendance out of useEffect so it can be called on-demand
-  const fetchAttendance = async () => {
+  const fetchAttendance = async (forceNetwork: boolean = true) => {
     setLoading(true);
     try {
-      const response = await apiClient.getHRAttendanceReport({ startDate, endDate });
+      const response = await apiClient.getHRAttendanceReport({ startDate, endDate, forceNetwork });
       const logs = response?.detailedLogs || response?.data?.detailedLogs || [];
       if (logs && logs.length > 0) {
         processAttendanceData(logs);
@@ -2080,11 +2138,10 @@ export default function Attendance() {
               <button
                 type="button"
                 onClick={() => setAttendanceViewMode("daily-register")}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all ${
-                  attendanceViewMode === "daily-register"
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all ${attendanceViewMode === "daily-register"
                     ? "bg-white dark:bg-gray-800 text-primary-600 dark:text-primary-400 shadow-sm"
                     : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
-                }`}
+                  }`}
               >
                 <UserCheck className="w-4 h-4" />
                 Daily Register
@@ -2092,11 +2149,10 @@ export default function Attendance() {
               <button
                 type="button"
                 onClick={() => setAttendanceViewMode("monthly-matrix")}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all ${
-                  attendanceViewMode === "monthly-matrix"
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all ${attendanceViewMode === "monthly-matrix"
                     ? "bg-white dark:bg-gray-800 text-primary-600 dark:text-primary-400 shadow-sm"
                     : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
-                }`}
+                  }`}
               >
                 <Calendar className="w-4 h-4" />
                 Monthly Matrix
@@ -2117,102 +2173,114 @@ export default function Attendance() {
           <>
             {/* Month Selector and Controls */}
             <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-4">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="flex items-center flex-wrap gap-2">
-              <div className="flex items-center gap-2 bg-gray-100 dark:bg-gray-700 rounded-lg p-1">
-                <button
-                  onClick={() => { setDateRangeMode('month'); handlePrevMonth(); }}
-                  className="p-2 rounded-md hover:bg-white dark:hover:bg-gray-600 text-gray-600 dark:text-gray-300 transition-colors"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div className="flex items-center flex-wrap gap-2">
+                  <div className="flex items-center gap-2 bg-gray-100 dark:bg-gray-700 rounded-lg p-1">
+                    <button
+                      onClick={() => { setDateRangeMode('month'); handlePrevMonth(); }}
+                      className="p-2 rounded-md hover:bg-white dark:hover:bg-gray-600 text-gray-600 dark:text-gray-300 transition-colors"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
 
-                <div className="flex items-center gap-2 px-4 min-w-[160px] justify-center">
-                  <Calendar className="w-4 h-4 text-gray-400" />
-                  <span className="text-base font-semibold text-gray-900 dark:text-white whitespace-nowrap">
-                    {dateRangeMode === 'month' ? `${monthDetails.monthName} ${year}` : `${formatDate(startDate)} – ${formatDate(endDate)}`}
-                  </span>
+                    <div className="flex items-center gap-2 px-4 min-w-[160px] justify-center">
+                      <Calendar className="w-4 h-4 text-gray-400" />
+                      <span className="text-base font-semibold text-gray-900 dark:text-white whitespace-nowrap">
+                        {dateRangeMode === 'month' ? `${monthDetails.monthName} ${year}` : `${formatDate(startDate)} – ${formatDate(endDate)}`}
+                      </span>
+                    </div>
+
+                    <button
+                      onClick={() => { setDateRangeMode('month'); handleNextMonth(); }}
+                      className="p-2 rounded-md hover:bg-white dark:hover:bg-gray-600 text-gray-600 dark:text-gray-300 transition-colors"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  <button
+                    onClick={() => { setDateRangeMode('month'); setCurrentDate(new Date()); }}
+                    className="px-4 py-2 text-sm font-medium text-primary-600 hover:text-primary-700 border border-primary-200 rounded-lg hover:bg-primary-50 transition-colors bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-primary-400 dark:hover:bg-gray-700"
+                  >
+                    Current Month
+                  </button>
+
+                  <select
+                    value={dateRangeMode}
+                    onChange={(e) => setDateRangeMode(e.target.value as any)}
+                    className="px-3 py-2 text-sm font-medium border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-white cursor-pointer"
+                  >
+                    <option value="month">Monthly</option>
+                    <option value="7d">Last 7 Days</option>
+                    <option value="30d">Last 30 Days</option>
+                    <option value="cycle_24">24th to 24th (Cycle)</option>
+                    <option value="custom">Custom Range</option>
+                  </select>
+
+                  {dateRangeMode === 'custom' && (
+                    <div className="flex items-center gap-2 bg-gray-50 dark:bg-gray-700/60 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600">
+                      <input
+                        type="date"
+                        value={rangeStartDate}
+                        onChange={(e) => setRangeStartDate(e.target.value)}
+                        className="text-xs sm:text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-gray-900 dark:text-white"
+                      />
+                      <span className="text-xs font-semibold text-gray-500">to</span>
+                      <input
+                        type="date"
+                        value={rangeEndDate}
+                        min={rangeStartDate}
+                        onChange={(e) => setRangeEndDate(e.target.value)}
+                        className="text-xs sm:text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-gray-900 dark:text-white"
+                      />
+                    </div>
+                  )}
                 </div>
 
-                <button
-                  onClick={() => { setDateRangeMode('month'); handleNextMonth(); }}
-                  className="p-2 rounded-md hover:bg-white dark:hover:bg-gray-600 text-gray-600 dark:text-gray-300 transition-colors"
-                >
-                  <ChevronRight className="w-5 h-5" />
-                </button>
-              </div>
-
-              <button
-                onClick={() => { setDateRangeMode('month'); setCurrentDate(new Date()); }}
-                className="px-4 py-2 text-sm font-medium text-primary-600 hover:text-primary-700 border border-primary-200 rounded-lg hover:bg-primary-50 transition-colors bg-white dark:bg-gray-800 dark:border-gray-600 dark:text-primary-400 dark:hover:bg-gray-700"
-              >
-                Current Month
-              </button>
-
-              <select
-                value={dateRangeMode}
-                onChange={(e) => setDateRangeMode(e.target.value as any)}
-                className="px-3 py-2 text-sm font-medium border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-white cursor-pointer"
-              >
-                <option value="month">Monthly</option>
-                <option value="7d">Last 7 Days</option>
-                <option value="30d">Last 30 Days</option>
-                <option value="cycle_24">24th to 24th (Cycle)</option>
-                <option value="custom">Custom Range</option>
-              </select>
-
-              {dateRangeMode === 'custom' && (
-                <div className="flex items-center gap-2 bg-gray-50 dark:bg-gray-700/60 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600">
-                  <input
-                    type="date"
-                    value={rangeStartDate}
-                    onChange={(e) => setRangeStartDate(e.target.value)}
-                    className="text-xs sm:text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-gray-900 dark:text-white"
-                  />
-                  <span className="text-xs font-semibold text-gray-500">to</span>
-                  <input
-                    type="date"
-                    value={rangeEndDate}
-                    min={rangeStartDate}
-                    onChange={(e) => setRangeEndDate(e.target.value)}
-                    className="text-xs sm:text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-gray-900 dark:text-white"
-                  />
-                </div>
-              )}
-            </div>
-
-            {(activeTab === "attendance" || activeTab === "calendar-grid" || activeTab === "attendance-summary") && (
-              <button
-                onClick={handleExport}
-                disabled={exporting}
-                className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50"
-              >
-                {exporting ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Download className="w-4 h-4" />
+                {(activeTab === "attendance" || activeTab === "calendar-grid" || activeTab === "attendance-summary") && (
+                  <div className="flex items-center gap-2">
+                    {lastUndoAction && (
+                      <button
+                        onClick={handleUndoLastAction}
+                        disabled={undoing}
+                        className="flex items-center gap-1.5 px-3 py-2 bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900/50 text-xs font-bold disabled:opacity-50"
+                        title="Undo last attendance change"
+                      >
+                        {undoing ? 'Undoing...' : 'Undo'}
+                      </button>
+                    )}
+                    <button
+                      onClick={handleExport}
+                      disabled={exporting}
+                      className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50"
+                    >
+                      {exporting ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Download className="w-4 h-4" />
+                      )}
+                      Export Excel
+                    </button>
+                  </div>
                 )}
-                Export Excel
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Search */}
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-4">
-          <div className="flex flex-col sm:flex-row gap-4">
-            <div className="flex-1 relative">
-              <input
-                type="text"
-                placeholder="Search by name or username..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-              />
-              <SearchIcon className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
+              </div>
             </div>
 
-            {/* Hide Superadmin Toggle Button 
+            {/* Search */}
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-4">
+              <div className="flex flex-col sm:flex-row gap-4">
+                <div className="flex-1 relative">
+                  <input
+                    type="text"
+                    placeholder="Search by name or username..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
+                  />
+                  <SearchIcon className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
+                </div>
+
+                {/* Hide Superadmin Toggle Button 
                         <div className="flex items-center gap-2">
                             <button
                                 onClick={() => setHideSuperadmin(!hideSuperadmin)}
@@ -2238,268 +2306,438 @@ export default function Attendance() {
                                 )}
                             </button>
                         </div>*/}
-          </div>
-        </div>
-        {/* Attendance Table with Date Columns */}
-        {/* ─── TABLE CONTENT ────────────────────────────────────────────── */}
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
-          {activeTab === "attendance" ? (
-            // ═══════════════════════════════════════════════════════════════
-            // ATTENDANCE TABLE
-            // ═══════════════════════════════════════════════════════════════
-            loading ? (
-              <div className="flex items-center justify-center py-12">
-                <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
               </div>
-            ) : (
-              <>
-                {/* Desktop Table View */}
-                <div className="hidden lg:block overflow-x-auto">
-                  <table className="w-full min-w-[1400px]">
-                    <thead className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700">
-                      <tr>
-                        <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-0 bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[150px]">
-                          User Name
-                        </th>
-                        <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-[150px] bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[100px]">
-                          Role
-                        </th>
-                        <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-[250px] bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[120px]">
-                          Dealer
-                        </th>
-                        {visibleDates.map((d) => (
-                          <th
-                            key={d.dateString}
-                            className={`px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider min-w-[140px] ${d.isToday ? "bg-primary-50 dark:bg-primary-900/20" : ""}`}
-                          >
-                            <div className="flex flex-col">
-                              <span className={d.isWeekend ? "text-red-500" : ""}>
-                                {d.dayOfWeek}
-                              </span>
-                              <span className={`font-bold ${d.isToday ? "text-primary-600" : ""}`}>
-                                {d.day}/{month}
-                              </span>
-                            </div>
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                      {filteredUsers.length === 0 ? (
-                        <tr>
-                          <td colSpan={visibleDates.length + 3} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
-                            No attendance records found for this month
-                          </td>
-                        </tr>
-                      ) : (
-                        paginatedUsers.map((user) => (
-                          <tr key={user.userId} className="hover:bg-gray-50 dark:hover:bg-gray-700/30">
-                            {/* User Name Column */}
-                            <td className="px-3 py-3 sticky left-0 bg-white dark:bg-gray-800 z-10">
-                              <div className="flex items-center">
-                                <div className="flex-shrink-0 h-8 w-8 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
-                                  <span className="text-primary-600 dark:text-primary-400 text-sm font-medium">
-                                    {user.firstName?.[0]}
-                                    {user.lastName?.[0]}
+            </div>
+            {/* Attendance Table with Date Columns */}
+            {/* ─── TABLE CONTENT ────────────────────────────────────────────── */}
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
+              {activeTab === "attendance" ? (
+                // ═══════════════════════════════════════════════════════════════
+                // ATTENDANCE TABLE
+                // ═══════════════════════════════════════════════════════════════
+                loading ? (
+                  <div className="flex items-center justify-center py-12">
+                    <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
+                  </div>
+                ) : (
+                  <>
+                    {/* Desktop Table View */}
+                    <div className="hidden lg:block overflow-x-auto">
+                      <table className="w-full min-w-[1400px]">
+                        <thead className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700">
+                          <tr>
+                            <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-0 bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[150px]">
+                              User Name
+                            </th>
+                            <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-[150px] bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[100px]">
+                              Role
+                            </th>
+                            <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-[250px] bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[120px]">
+                              Dealer
+                            </th>
+                            {visibleDates.map((d) => (
+                              <th
+                                key={d.dateString}
+                                className={`px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider min-w-[140px] ${d.isToday ? "bg-primary-50 dark:bg-primary-900/20" : ""}`}
+                              >
+                                <div className="flex flex-col">
+                                  <span className={d.isWeekend ? "text-red-500" : ""}>
+                                    {d.dayOfWeek}
+                                  </span>
+                                  <span className={`font-bold ${d.isToday ? "text-primary-600" : ""}`}>
+                                    {d.day}/{month}
                                   </span>
                                 </div>
-                                <div className="ml-3">
-                                  <div className="text-sm font-medium text-gray-900 dark:text-white">
-                                    {user.firstName} {user.lastName}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                          {filteredUsers.length === 0 ? (
+                            <tr>
+                              <td colSpan={visibleDates.length + 3} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                                No attendance records found for this month
+                              </td>
+                            </tr>
+                          ) : (
+                            paginatedUsers.map((user) => (
+                              <tr key={user.userId} className="hover:bg-gray-50 dark:hover:bg-gray-700/30">
+                                {/* User Name Column */}
+                                <td className="px-3 py-3 sticky left-0 bg-white dark:bg-gray-800 z-10">
+                                  <div className="flex items-center">
+                                    <div className="flex-shrink-0 h-8 w-8 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
+                                      <span className="text-primary-600 dark:text-primary-400 text-sm font-medium">
+                                        {user.firstName?.[0]}
+                                        {user.lastName?.[0]}
+                                      </span>
+                                    </div>
+                                    <div className="ml-3">
+                                      <div className="text-sm font-medium text-gray-900 dark:text-white">
+                                        {user.firstName} {user.lastName}
+                                      </div>
+                                      <div className="text-xs text-gray-500 dark:text-gray-400">
+                                        {user.username}
+                                      </div>
+                                    </div>
                                   </div>
-                                  <div className="text-xs text-gray-500 dark:text-gray-400">
-                                    {user.username}
+                                </td>
+
+                                {/* Role Column */}
+                                <td className="px-3 py-3 sticky left-[150px] bg-white dark:bg-gray-800 z-10">
+                                  <span className={`px-2 py-1 text-xs font-medium rounded-full capitalize ${getRoleBadgeColor(user.role)}`}>
+                                    {user.role}
+                                  </span>
+                                </td>
+
+                                {/* Dealer Column */}
+                                <td className="px-3 py-3 sticky left-[250px] bg-white dark:bg-gray-800 z-10">
+                                  <div className="text-sm text-gray-900 dark:text-white">
+                                    {user.tenantId?.companyName || user.tenantId?.name || "-"}
+                                  </div>
+                                </td>
+
+
+                                {/* Attendance Tab - Date Columns */}
+                                {visibleDates.map((d) => {
+                                  const record = user.attendance?.[d.dateString] || null;
+
+                                  return (
+                                    <td
+                                      key={d.dateString}
+                                      className={`px-2 py-2 text-center ${d.isToday ? "bg-primary-50/50 dark:bg-primary-900/10" : ""}`}
+                                    >
+                                      {renderDateCell(record, d.isFuture, user.userId, d.dateString)}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile Card View */}
+                    <div className="lg:hidden divide-y divide-gray-200 dark:divide-gray-700">
+                      {filteredUsers.length === 0 ? (
+                        <div className="p-8 text-center text-gray-500">No records found</div>
+                      ) : (
+                        paginatedUsers.map((user) => {
+                          const monthAttendance = Object.values(user.attendance);
+                          const presentCount = monthAttendance.filter(r => r.isPresent).length;
+                          const todayStr = new Date().toISOString().split('T')[0];
+                          const todayRecord = user.attendance[todayStr];
+
+                          return (
+                            <div
+                              key={user.userId}
+                              className="p-4 space-y-4 hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors cursor-pointer"
+                              onClick={() => {
+                                setSelectedUserAttendance(user);
+                                setShowAttendanceModal(true);
+                              }}
+                            >
+                              <div className="flex items-center justify-between">
+                                <div className="flex items-center">
+                                  <div className="h-10 w-10 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
+                                    <span className="text-primary-600 dark:text-primary-400 font-bold">
+                                      {user.firstName?.[0]}{user.lastName?.[0]}
+                                    </span>
+                                  </div>
+                                  <div className="ml-3">
+                                    <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                                      {user.firstName} {user.lastName}
+                                    </h3>
+                                    <p className="text-xs text-gray-500">@{user.username}</p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className={`px-2 py-1 text-[10px] font-bold rounded-full uppercase ${getRoleBadgeColor(user.role)}`}>
+                                    {user.role}
+                                  </span>
+                                  <ChevronRight size={16} className="text-gray-400" />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-3">
+                                <div className="bg-blue-50/50 dark:bg-blue-900/10 p-3 rounded-xl border border-blue-100 dark:border-blue-800/50">
+                                  <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold uppercase mb-1">Today's Status</p>
+                                  <div className="mt-1">{renderDateCell(todayRecord, false)}</div>
+                                </div>
+                                <div className="bg-green-50/50 dark:bg-green-900/10 p-3 rounded-xl border border-green-100 dark:border-green-800/50">
+                                  <p className="text-[10px] text-green-600 dark:text-green-400 font-bold uppercase mb-1">Month Summary</p>
+                                  <div className="flex flex-col gap-1 mt-1">
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-xs text-gray-500">Present</span>
+                                      <span className="text-xs font-bold text-green-600">{presentCount}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-xs text-gray-500">Working</span>
+                                      <span className="text-xs font-bold text-blue-600">
+                                        {Math.round(monthAttendance.reduce((acc, r) => acc + (r.workingHours || 0), 0) * 60)}m
+                                      </span>
+                                    </div>
                                   </div>
                                 </div>
                               </div>
-                            </td>
 
-                            {/* Role Column */}
-                            <td className="px-3 py-3 sticky left-[150px] bg-white dark:bg-gray-800 z-10">
-                              <span className={`px-2 py-1 text-xs font-medium rounded-full capitalize ${getRoleBadgeColor(user.role)}`}>
-                                {user.role}
-                              </span>
-                            </td>
+                              {user.tenantId && (
+                                <div className="flex items-center justify-between text-xs">
+                                  <div className="flex items-center gap-2 text-gray-500">
+                                    <Building size={14} />
+                                    <span>{user.tenantId.companyName || user.tenantId.name}</span>
+                                  </div>
+                                  <span className="text-primary-600 font-medium text-[10px] uppercase">View Full Log</span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                )
+              ) : activeTab === "calendar-grid" ? (
+                // ═══════════════════════════════════════════════════════════════
+                // CALENDAR GRID TABLE
+                // ═══════════════════════════════════════════════════════════════
+                loading ? (
+                  <div className="flex items-center justify-center py-12">
+                    <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
+                  </div>
+                ) : (
+                  <>
+                    {/* Desktop Table View */}
+                    <div className="hidden lg:block overflow-x-auto">
+                      <table className="w-full min-w-[1400px] border-collapse border border-gray-200 dark:border-gray-700">
+                        <thead className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700">
+                          <tr>
+                            <th rowSpan={2} className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider sticky left-0 bg-gray-50 dark:bg-gray-700/50 z-20 min-w-[180px]">
+                              Employee Name
+                            </th>
+                            <th rowSpan={2} className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider sticky left-[180px] bg-gray-50 dark:bg-gray-700/50 z-20 min-w-[150px]">
+                              Role
+                            </th>
+                            {visibleDates.map((d) => (
+                              <th
+                                key={d.dateString}
+                                className={`px-1 py-1 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 min-w-[40px] ${d.isToday ? "bg-primary-50 dark:bg-primary-900/20" : ""}`}
+                              >
+                                {d.day}
+                              </th>
+                            ))}
+                            <th rowSpan={2} className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-green-50 dark:bg-green-900/20 sticky right-[160px] z-10 min-w-[40px]">
+                              P
+                            </th>
+                            <th rowSpan={2} className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-orange-50 dark:bg-orange-900/20 sticky right-[120px] z-10 min-w-[40px]">
+                              HA
+                            </th>
+                            <th rowSpan={2} className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-red-50 dark:bg-red-900/20 sticky right-[80px] z-10 min-w-[40px]">
+                              A
+                            </th>
+                            <th rowSpan={2} className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider sticky right-0 bg-gray-50 dark:bg-gray-700/50 z-20 min-w-[80px]">
+                              Hours
+                            </th>
+                          </tr>
+                          <tr>
+                            {visibleDates.map((d) => (
+                              <th
+                                key={`wk-${d.dateString}`}
+                                className={`px-1 py-0.5 border border-gray-200 dark:border-gray-700 text-center text-[9px] font-medium text-gray-500 dark:text-gray-400 ${d.isWeekend ? "text-red-500" : ""} ${d.isToday ? "bg-primary-50 dark:bg-primary-900/20" : ""}`}
+                              >
+                                {d.dayOfWeek}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                          {filteredUsers.length === 0 ? (
+                            <tr>
+                              <td colSpan={visibleDates.length + 6} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                                No attendance records found for this month
+                              </td>
+                            </tr>
+                          ) : (
+                            paginatedUsers.map((user, userIdx) => {
+                              let pCount = 0;
+                              let haCount = 0;
+                              let aCount = 0;
+                              let totalHoursDecimal = 0;
+                              const isTopRow = userIdx <= 1;
 
-                            {/* Dealer Column */}
-                            <td className="px-3 py-3 sticky left-[250px] bg-white dark:bg-gray-800 z-10">
-                              <div className="text-sm text-gray-900 dark:text-white">
-                                {user.tenantId?.companyName || user.tenantId?.name || "-"}
-                              </div>
-                            </td>
+                              visibleDates.forEach((d) => {
+                                const record = user.attendance?.[d.dateString];
+                                if (record) {
+                                  if (record.isPresent) {
+                                    if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
+                                      haCount += 1;
+                                    } else {
+                                      pCount += 1;
+                                    }
+                                  } else {
+                                    if (record.presentStatus !== "weekly-off" && record.presentStatus !== "weekly_off") {
+                                      aCount += 1;
+                                    }
+                                  }
+                                }
+                              });
 
+                              Object.values(user.attendance || {}).forEach((rec) => {
+                                totalHoursDecimal += rec.workingHours || 0;
+                              });
 
-                            {/* Attendance Tab - Date Columns */}
-                            {visibleDates.map((d) => {
-                              const record = user.attendance?.[d.dateString] || null;
+                              const wholeHours = Math.floor(totalHoursDecimal);
+                              const minutes = Math.round((totalHoursDecimal - wholeHours) * 60);
+                              const formattedHours = `${wholeHours}h ${minutes}m`;
 
                               return (
-                                <td
-                                  key={d.dateString}
-                                  className={`px-2 py-2 text-center ${d.isToday ? "bg-primary-50/50 dark:bg-primary-900/10" : ""}`}
-                                >
-                                  {renderDateCell(record, d.isFuture, user.userId, d.dateString)}
-                                </td>
+                                <tr key={user.userId} className="hover:bg-gray-50 dark:hover:bg-gray-700/30">
+                                  <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 sticky left-0 bg-white dark:bg-gray-800 z-10 font-bold text-sm text-gray-900 dark:text-white">
+                                    {user.firstName} {user.lastName}
+                                  </td>
+                                  <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 sticky left-[180px] bg-white dark:bg-gray-800 z-10 text-xs text-gray-600 dark:text-gray-400 font-medium">
+                                    {user.role}
+                                  </td>
+                                  {visibleDates.map((d) => {
+                                    const record = user.attendance?.[d.dateString];
+                                    let symbol = "-";
+                                    let cellClass = "text-gray-400 dark:text-gray-600";
+                                    let hoverTitle = "";
+                                    let hoverDetails: { formattedH: string; inTime: string | null; outTime: string | null; hoursDecimal: number } | null = null;
+
+                                    if (record) {
+                                      const hoursDecimal = record.workingHours || calculateWorkingHours(record.loginTime || record.checkInTime, record.logoutTime || record.checkOutTime, record.workingHours || 0) || 0;
+                                      const wholeH = Math.floor(hoursDecimal);
+                                      const mins = Math.round((hoursDecimal - wholeH) * 60);
+                                      const formattedH = `${wholeH}h ${mins}m`;
+                                      const inTime = record.checkInTime || record.loginTime ? formatTime(record.checkInTime || record.loginTime) : null;
+                                      const outTime = record.checkOutTime || record.logoutTime ? formatTime(record.checkOutTime || record.logoutTime) : null;
+
+                                      hoverDetails = {
+                                        formattedH,
+                                        inTime,
+                                        outTime,
+                                        hoursDecimal,
+                                      };
+
+                                      if (record.isPresent) {
+                                        if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
+                                          symbol = "HA";
+                                          cellClass = "text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/20 font-bold hover:bg-orange-100 dark:hover:bg-orange-900/40";
+                                          hoverTitle = `${user.firstName} ${user.lastName} (${d.day} ${monthDetails.monthName})\nStatus: Half Day\nWorking Hours: ${formattedH}${inTime ? `\nCheck-in: ${inTime}` : ""}${outTime ? `\nCheck-out: ${outTime}` : ""}`;
+                                        } else {
+                                          symbol = "P";
+                                          cellClass = "text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/20 font-bold hover:bg-green-100 dark:hover:bg-green-900/40";
+                                          hoverTitle = `${user.firstName} ${user.lastName} (${d.day} ${monthDetails.monthName})\nStatus: Present\nWorking Hours: ${formattedH}${inTime ? `\nCheck-in: ${inTime}` : ""}${outTime ? `\nCheck-out: ${outTime}` : ""}`;
+                                        }
+                                      } else {
+                                        if (record.presentStatus === "weekly-off" || record.presentStatus === "weekly_off") {
+                                          symbol = "W";
+                                          cellClass = "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 font-bold";
+                                          hoverTitle = `${user.firstName} ${user.lastName} (${d.day} ${monthDetails.monthName})\nStatus: Weekly Off`;
+                                        } else {
+                                          symbol = "A";
+                                          cellClass = "text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/20 font-bold";
+                                          hoverTitle = `${user.firstName} ${user.lastName} (${d.day} ${monthDetails.monthName})\nStatus: Absent`;
+                                        }
+                                      }
+                                    } else {
+                                      if (d.date.getDay() === 0) {
+                                        symbol = "S";
+                                        cellClass = "text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/20 font-bold";
+                                        hoverTitle = `${d.day} ${monthDetails.monthName} (Sunday)`;
+                                      }
+                                    }
+
+                                    return (
+                                      <td
+                                        key={d.dateString}
+                                        title={hoverTitle || undefined}
+                                        className={`px-1 py-1 border border-gray-200 dark:border-gray-700 text-center text-xs relative group/day hover:z-50 ${cellClass} transition-colors cursor-default`}
+                                      >
+                                        <span className="inline-block w-full">{symbol}</span>
+                                        {hoverDetails && (symbol === "P" || symbol === "HA") && (
+                                          <div
+                                            className={`absolute left-1/2 -translate-x-1/2 hidden group-hover/day:flex flex-col items-center z-[9999] pointer-events-none drop-shadow-2xl ${isTopRow ? "top-full mt-2" : "bottom-full mb-2"
+                                              }`}
+                                          >
+                                            {isTopRow && (
+                                              <div className="w-2.5 h-2.5 bg-slate-900 dark:bg-slate-950 rotate-45 -mb-1.5 border-l border-t border-slate-700/80 z-10" />
+                                            )}
+                                            <div className="bg-slate-900 dark:bg-slate-950 text-white p-3 rounded-xl shadow-2xl border border-slate-700/90 whitespace-nowrap min-w-[175px] text-center backdrop-blur-md">
+                                              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 flex items-center justify-between gap-3">
+                                                <span>{d.day} {monthDetails.monthName} ({d.dayOfWeek})</span>
+                                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${symbol === "P" ? "bg-emerald-950 text-emerald-400 border border-emerald-700/60" : "bg-amber-950 text-amber-400 border border-amber-700/60"}`}>
+                                                  {symbol === "P" ? "Present" : "Half Day"}
+                                                </span>
+                                              </div>
+                                              <div className="text-base sm:text-lg font-black text-emerald-400 tracking-tight my-0.5 flex items-center justify-center gap-1.5">
+                                                <span>⏱</span>
+                                                <span>{hoverDetails.formattedH}</span>
+                                              </div>
+                                              <div className="text-[10px] font-semibold text-slate-300">
+                                                Total Working Hours
+                                              </div>
+                                              {(hoverDetails.inTime || hoverDetails.outTime) && (
+                                                <div className="mt-2 pt-1.5 border-t border-slate-800 flex items-center justify-between gap-2 text-[11px] font-medium">
+                                                  {hoverDetails.inTime && (
+                                                    <div className="flex items-center gap-1 text-emerald-300">
+                                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                                      <span>In: <strong>{hoverDetails.inTime}</strong></span>
+                                                    </div>
+                                                  )}
+                                                  {hoverDetails.outTime && (
+                                                    <div className="flex items-center gap-1 text-rose-300">
+                                                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                                      <span>Out: <strong>{hoverDetails.outTime}</strong></span>
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              )}
+                                            </div>
+                                            {!isTopRow && (
+                                              <div className="w-2.5 h-2.5 bg-slate-900 dark:bg-slate-950 rotate-45 -mt-1.5 border-r border-b border-slate-700/80 z-10" />
+                                            )}
+                                          </div>
+                                        )}
+                                      </td>
+                                    );
+                                  })}
+                                  <td className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-bold text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/10 sticky right-[160px] z-10">
+                                    {pCount}
+                                  </td>
+                                  <td className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-bold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/10 sticky right-[120px] z-10">
+                                    {haCount}
+                                  </td>
+                                  <td className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/10 sticky right-[80px] z-10">
+                                    {aCount}
+                                  </td>
+                                  <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-bold text-gray-900 dark:text-white sticky right-0 bg-white dark:bg-gray-800 z-10">
+                                    {formattedHours}
+                                  </td>
+                                </tr>
                               );
-                            })}
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Mobile Card View */}
-                <div className="lg:hidden divide-y divide-gray-200 dark:divide-gray-700">
-                  {filteredUsers.length === 0 ? (
-                    <div className="p-8 text-center text-gray-500">No records found</div>
-                  ) : (
-                    paginatedUsers.map((user) => {
-                      const monthAttendance = Object.values(user.attendance);
-                      const presentCount = monthAttendance.filter(r => r.isPresent).length;
-                      const todayStr = new Date().toISOString().split('T')[0];
-                      const todayRecord = user.attendance[todayStr];
-
-                      return (
-                        <div
-                          key={user.userId}
-                          className="p-4 space-y-4 hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors cursor-pointer"
-                          onClick={() => {
-                            setSelectedUserAttendance(user);
-                            setShowAttendanceModal(true);
-                          }}
-                        >
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center">
-                              <div className="h-10 w-10 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
-                                <span className="text-primary-600 dark:text-primary-400 font-bold">
-                                  {user.firstName?.[0]}{user.lastName?.[0]}
-                                </span>
-                              </div>
-                              <div className="ml-3">
-                                <h3 className="text-sm font-bold text-gray-900 dark:text-white">
-                                  {user.firstName} {user.lastName}
-                                </h3>
-                                <p className="text-xs text-gray-500">@{user.username}</p>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className={`px-2 py-1 text-[10px] font-bold rounded-full uppercase ${getRoleBadgeColor(user.role)}`}>
-                                {user.role}
-                              </span>
-                              <ChevronRight size={16} className="text-gray-400" />
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-3">
-                            <div className="bg-blue-50/50 dark:bg-blue-900/10 p-3 rounded-xl border border-blue-100 dark:border-blue-800/50">
-                              <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold uppercase mb-1">Today's Status</p>
-                              <div className="mt-1">{renderDateCell(todayRecord, false)}</div>
-                            </div>
-                            <div className="bg-green-50/50 dark:bg-green-900/10 p-3 rounded-xl border border-green-100 dark:border-green-800/50">
-                              <p className="text-[10px] text-green-600 dark:text-green-400 font-bold uppercase mb-1">Month Summary</p>
-                              <div className="flex flex-col gap-1 mt-1">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-xs text-gray-500">Present</span>
-                                  <span className="text-xs font-bold text-green-600">{presentCount}</span>
-                                </div>
-                                <div className="flex items-center justify-between">
-                                  <span className="text-xs text-gray-500">Working</span>
-                                  <span className="text-xs font-bold text-blue-600">
-                                    {Math.round(monthAttendance.reduce((acc, r) => acc + (r.workingHours || 0), 0) * 60)}m
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-
-                          {user.tenantId && (
-                            <div className="flex items-center justify-between text-xs">
-                              <div className="flex items-center gap-2 text-gray-500">
-                                <Building size={14} />
-                                <span>{user.tenantId.companyName || user.tenantId.name}</span>
-                              </div>
-                              <span className="text-primary-600 font-medium text-[10px] uppercase">View Full Log</span>
-                            </div>
+                            })
                           )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </>
-            )
-          ) : activeTab === "calendar-grid" ? (
-            // ═══════════════════════════════════════════════════════════════
-            // CALENDAR GRID TABLE
-            // ═══════════════════════════════════════════════════════════════
-            loading ? (
-              <div className="flex items-center justify-center py-12">
-                <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
-              </div>
-            ) : (
-              <>
-                {/* Desktop Table View */}
-                <div className="hidden lg:block overflow-x-auto">
-                  <table className="w-full min-w-[1400px] border-collapse border border-gray-200 dark:border-gray-700">
-                    <thead className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700">
-                      <tr>
-                        <th rowSpan={2} className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider sticky left-0 bg-gray-50 dark:bg-gray-700/50 z-20 min-w-[180px]">
-                          Employee Name
-                        </th>
-                        <th rowSpan={2} className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider sticky left-[180px] bg-gray-50 dark:bg-gray-700/50 z-20 min-w-[150px]">
-                          Role
-                        </th>
-                        {visibleDates.map((d) => (
-                          <th
-                            key={d.dateString}
-                            className={`px-1 py-1 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 min-w-[40px] ${d.isToday ? "bg-primary-50 dark:bg-primary-900/20" : ""}`}
-                          >
-                            {d.day}
-                          </th>
-                        ))}
-                        <th rowSpan={2} className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-green-50 dark:bg-green-900/20 sticky right-[160px] z-10 min-w-[40px]">
-                          P
-                        </th>
-                        <th rowSpan={2} className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-orange-50 dark:bg-orange-900/20 sticky right-[120px] z-10 min-w-[40px]">
-                          HA
-                        </th>
-                        <th rowSpan={2} className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-red-50 dark:bg-red-900/20 sticky right-[80px] z-10 min-w-[40px]">
-                          A
-                        </th>
-                        <th rowSpan={2} className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider sticky right-0 bg-gray-50 dark:bg-gray-700/50 z-20 min-w-[80px]">
-                          Hours
-                        </th>
-                      </tr>
-                      <tr>
-                        {visibleDates.map((d) => (
-                          <th
-                            key={`wk-${d.dateString}`}
-                            className={`px-1 py-0.5 border border-gray-200 dark:border-gray-700 text-center text-[9px] font-medium text-gray-500 dark:text-gray-400 ${d.isWeekend ? "text-red-500" : ""} ${d.isToday ? "bg-primary-50 dark:bg-primary-900/20" : ""}`}
-                          >
-                            {d.dayOfWeek}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile Table View */}
+                    <div className="lg:hidden p-4 space-y-4">
                       {filteredUsers.length === 0 ? (
-                        <tr>
-                          <td colSpan={visibleDates.length + 6} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
-                            No attendance records found for this month
-                          </td>
-                        </tr>
+                        <div className="text-center text-gray-500 py-8">No records found</div>
                       ) : (
-                        paginatedUsers.map((user, userIdx) => {
+                        paginatedUsers.map((user) => {
                           let pCount = 0;
                           let haCount = 0;
                           let aCount = 0;
                           let totalHoursDecimal = 0;
-                          const isTopRow = userIdx <= 1;
 
                           visibleDates.forEach((d) => {
                             const record = user.attendance?.[d.dateString];
                             if (record) {
+                              totalHoursDecimal += record.workingHours || 0;
                               if (record.isPresent) {
                                 if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
                                   haCount += 1;
@@ -2514,276 +2752,216 @@ export default function Attendance() {
                             }
                           });
 
-                          Object.values(user.attendance || {}).forEach((rec) => {
-                            totalHoursDecimal += rec.workingHours || 0;
-                          });
-
                           const wholeHours = Math.floor(totalHoursDecimal);
                           const minutes = Math.round((totalHoursDecimal - wholeHours) * 60);
                           const formattedHours = `${wholeHours}h ${minutes}m`;
 
                           return (
-                            <tr key={user.userId} className="hover:bg-gray-50 dark:hover:bg-gray-700/30">
-                              <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 sticky left-0 bg-white dark:bg-gray-800 z-10 font-bold text-sm text-gray-900 dark:text-white">
-                                {user.firstName} {user.lastName}
-                              </td>
-                              <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 sticky left-[180px] bg-white dark:bg-gray-800 z-10 text-xs text-gray-600 dark:text-gray-400 font-medium">
-                                {user.role}
-                              </td>
-                              {visibleDates.map((d) => {
-                                const record = user.attendance?.[d.dateString];
-                                let symbol = "-";
-                                let cellClass = "text-gray-400 dark:text-gray-600";
-                                let hoverTitle = "";
-                                let hoverDetails: { formattedH: string; inTime: string | null; outTime: string | null; hoursDecimal: number } | null = null;
+                            <div key={user.userId} className="bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-200 dark:border-gray-700 space-y-3 shadow-sm">
+                              <div className="flex justify-between items-start">
+                                <div>
+                                  <h4 className="font-bold text-gray-900 dark:text-white">{user.firstName} {user.lastName}</h4>
+                                  <p className="text-xs text-gray-500">@{user.username} | {user.role}</p>
+                                </div>
+                                <span className="text-xs font-bold text-gray-700 dark:text-gray-300">{formattedHours}</span>
+                              </div>
 
-                                if (record) {
-                                  const hoursDecimal = record.workingHours || calculateWorkingHours(record.loginTime || record.checkInTime, record.logoutTime || record.checkOutTime, record.workingHours || 0) || 0;
-                                  const wholeH = Math.floor(hoursDecimal);
-                                  const mins = Math.round((hoursDecimal - wholeH) * 60);
-                                  const formattedH = `${wholeH}h ${mins}m`;
-                                  const inTime = record.checkInTime || record.loginTime ? formatTime(record.checkInTime || record.loginTime) : null;
-                                  const outTime = record.checkOutTime || record.logoutTime ? formatTime(record.checkOutTime || record.logoutTime) : null;
-
-                                  hoverDetails = {
-                                    formattedH,
-                                    inTime,
-                                    outTime,
-                                    hoursDecimal,
-                                  };
-
-                                  if (record.isPresent) {
-                                    if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
-                                      symbol = "HA";
-                                      cellClass = "text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/20 font-bold hover:bg-orange-100 dark:hover:bg-orange-900/40";
-                                      hoverTitle = `${user.firstName} ${user.lastName} (${d.day} ${monthDetails.monthName})\nStatus: Half Day\nWorking Hours: ${formattedH}${inTime ? `\nCheck-in: ${inTime}` : ""}${outTime ? `\nCheck-out: ${outTime}` : ""}`;
-                                    } else {
-                                      symbol = "P";
-                                      cellClass = "text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/20 font-bold hover:bg-green-100 dark:hover:bg-green-900/40";
-                                      hoverTitle = `${user.firstName} ${user.lastName} (${d.day} ${monthDetails.monthName})\nStatus: Present\nWorking Hours: ${formattedH}${inTime ? `\nCheck-in: ${inTime}` : ""}${outTime ? `\nCheck-out: ${outTime}` : ""}`;
-                                    }
-                                  } else {
-                                    if (record.presentStatus === "weekly-off" || record.presentStatus === "weekly_off") {
-                                      symbol = "W";
-                                      cellClass = "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 font-bold";
-                                      hoverTitle = `${user.firstName} ${user.lastName} (${d.day} ${monthDetails.monthName})\nStatus: Weekly Off`;
-                                    } else {
-                                      symbol = "A";
-                                      cellClass = "text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/20 font-bold";
-                                      hoverTitle = `${user.firstName} ${user.lastName} (${d.day} ${monthDetails.monthName})\nStatus: Absent`;
-                                    }
-                                  }
-                                } else {
-                                  if (d.date.getDay() === 0) {
-                                    symbol = "S";
-                                    cellClass = "text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/20 font-bold";
-                                    hoverTitle = `${d.day} ${monthDetails.monthName} (Sunday)`;
-                                  }
-                                }
-
-                                return (
-                                  <td
-                                    key={d.dateString}
-                                    title={hoverTitle || undefined}
-                                    className={`px-1 py-1 border border-gray-200 dark:border-gray-700 text-center text-xs relative group/day hover:z-50 ${cellClass} transition-colors cursor-default`}
-                                  >
-                                    <span className="inline-block w-full">{symbol}</span>
-                                    {hoverDetails && (symbol === "P" || symbol === "HA") && (
-                                      <div
-                                        className={`absolute left-1/2 -translate-x-1/2 hidden group-hover/day:flex flex-col items-center z-[9999] pointer-events-none drop-shadow-2xl ${
-                                          isTopRow ? "top-full mt-2" : "bottom-full mb-2"
-                                        }`}
-                                      >
-                                        {isTopRow && (
-                                          <div className="w-2.5 h-2.5 bg-slate-900 dark:bg-slate-950 rotate-45 -mb-1.5 border-l border-t border-slate-700/80 z-10" />
-                                        )}
-                                        <div className="bg-slate-900 dark:bg-slate-950 text-white p-3 rounded-xl shadow-2xl border border-slate-700/90 whitespace-nowrap min-w-[175px] text-center backdrop-blur-md">
-                                          <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 flex items-center justify-between gap-3">
-                                            <span>{d.day} {monthDetails.monthName} ({d.dayOfWeek})</span>
-                                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${symbol === "P" ? "bg-emerald-950 text-emerald-400 border border-emerald-700/60" : "bg-amber-950 text-amber-400 border border-amber-700/60"}`}>
-                                              {symbol === "P" ? "Present" : "Half Day"}
-                                            </span>
-                                          </div>
-                                          <div className="text-base sm:text-lg font-black text-emerald-400 tracking-tight my-0.5 flex items-center justify-center gap-1.5">
-                                            <span>⏱</span>
-                                            <span>{hoverDetails.formattedH}</span>
-                                          </div>
-                                          <div className="text-[10px] font-semibold text-slate-300">
-                                            Total Working Hours
-                                          </div>
-                                          {(hoverDetails.inTime || hoverDetails.outTime) && (
-                                            <div className="mt-2 pt-1.5 border-t border-slate-800 flex items-center justify-between gap-2 text-[11px] font-medium">
-                                              {hoverDetails.inTime && (
-                                                <div className="flex items-center gap-1 text-emerald-300">
-                                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                                  <span>In: <strong>{hoverDetails.inTime}</strong></span>
-                                                </div>
-                                              )}
-                                              {hoverDetails.outTime && (
-                                                <div className="flex items-center gap-1 text-rose-300">
-                                                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                                                  <span>Out: <strong>{hoverDetails.outTime}</strong></span>
-                                                </div>
-                                              )}
-                                            </div>
-                                          )}
-                                        </div>
-                                        {!isTopRow && (
-                                          <div className="w-2.5 h-2.5 bg-slate-900 dark:bg-slate-950 rotate-45 -mt-1.5 border-r border-b border-slate-700/80 z-10" />
-                                        )}
-                                      </div>
-                                    )}
-                                  </td>
-                                );
-                              })}
-                              <td className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-bold text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/10 sticky right-[160px] z-10">
-                                {pCount}
-                              </td>
-                              <td className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-bold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/10 sticky right-[120px] z-10">
-                                {haCount}
-                              </td>
-                              <td className="px-2 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/10 sticky right-[80px] z-10">
-                                {aCount}
-                              </td>
-                              <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-bold text-gray-900 dark:text-white sticky right-0 bg-white dark:bg-gray-800 z-10">
-                                {formattedHours}
-                              </td>
-                            </tr>
+                              <div className="grid grid-cols-4 gap-2 text-center text-xs">
+                                <div className="bg-green-50 dark:bg-green-950/20 p-2 rounded-lg">
+                                  <span className="text-gray-500 dark:text-gray-400 block text-[10px] uppercase">P</span>
+                                  <span className="font-bold text-green-600 dark:text-green-400">{pCount}</span>
+                                </div>
+                                <div className="bg-orange-50 dark:bg-orange-950/20 p-2 rounded-lg">
+                                  <span className="text-gray-500 dark:text-gray-400 block text-[10px] uppercase">HA</span>
+                                  <span className="font-bold text-orange-600 dark:text-orange-400">{haCount}</span>
+                                </div>
+                                <div className="bg-red-50 dark:bg-red-950/20 p-2 rounded-lg">
+                                  <span className="text-gray-500 dark:text-gray-400 block text-[10px] uppercase">A</span>
+                                  <span className="font-bold text-red-600 dark:text-red-400">{aCount}</span>
+                                </div>
+                                <div className="bg-blue-50 dark:bg-blue-950/20 p-2 rounded-lg">
+                                  <span className="text-gray-500 dark:text-gray-400 block text-[10px] uppercase">Days</span>
+                                  <span className="font-bold text-blue-600 dark:text-blue-400">{visibleDates.length}</span>
+                                </div>
+                              </div>
+                            </div>
                           );
                         })
                       )}
-                    </tbody>
-                  </table>
-                </div>
+                    </div>
+                  </>
+                )
+              ) : activeTab === "attendance-summary" ? (
+                // ═══════════════════════════════════════════════════════════════
+                // ATTENDANCE SUMMARY TABLE
+                // ═══════════════════════════════════════════════════════════════
+                loading ? (
+                  <div className="flex items-center justify-center py-12">
+                    <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
+                  </div>
+                ) : (
+                  <>
+                    {/* Desktop Summary View */}
+                    <div className="hidden lg:block overflow-x-auto">
+                      <table className="w-full border-collapse border border-gray-200 dark:border-gray-700">
+                        <thead className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700">
+                          <tr>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider min-w-[60px]">
+                              S.No
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                              Vendor Name
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                              Name
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                              Shift Allotment
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                              From
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                              To
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                              Actual Org Working Days
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-green-50 dark:bg-green-900/10">
+                              Present
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-orange-50 dark:bg-orange-900/10">
+                              Half Day
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-red-50 dark:bg-red-900/10">
+                              Absent
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                              Hours
+                            </th>
+                            <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-purple-700 dark:text-purple-300 uppercase tracking-wider bg-purple-50 dark:bg-purple-900/10">
+                              OT Hrs
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                          {filteredUsers.length === 0 ? (
+                            <tr>
+                              <td colSpan={12} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                                No records found for this period
+                              </td>
+                            </tr>
+                          ) : (
+                            <>
+                              {paginatedUsers.map((user, idx) => {
+                                let pCount = 0;
+                                let haCount = 0;
+                                let aCount = 0;
+                                let totalHoursDecimal = 0;
+                                let totalOtHoursDecimal = 0;
 
-                {/* Mobile Table View */}
-                <div className="lg:hidden p-4 space-y-4">
-                  {filteredUsers.length === 0 ? (
-                    <div className="text-center text-gray-500 py-8">No records found</div>
-                  ) : (
-                    paginatedUsers.map((user) => {
-                      let pCount = 0;
-                      let haCount = 0;
-                      let aCount = 0;
-                      let totalHoursDecimal = 0;
+                                visibleDates.forEach((d) => {
+                                  if (d.isFuture) return;
+                                  const record = user.attendance?.[d.dateString];
+                                  if (record) {
+                                    totalHoursDecimal += record.workingHours || 0;
+                                    totalOtHoursDecimal += getRecordOvertimeHours(record);
+                                    if (record.isPresent) {
+                                      if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
+                                        haCount += 1;
+                                      } else {
+                                        pCount += 1;
+                                      }
+                                    } else {
+                                      if (record.presentStatus !== "weekly-off" && record.presentStatus !== "weekly_off") {
+                                        aCount += 1;
+                                      }
+                                    }
+                                  } else {
+                                    aCount += 1;
+                                  }
+                                });
 
-                      visibleDates.forEach((d) => {
-                        const record = user.attendance?.[d.dateString];
-                        if (record) {
-                          totalHoursDecimal += record.workingHours || 0;
-                          if (record.isPresent) {
-                            if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
-                              haCount += 1;
-                            } else {
-                              pCount += 1;
-                            }
-                          } else {
-                            if (record.presentStatus !== "weekly-off" && record.presentStatus !== "weekly_off") {
-                              aCount += 1;
-                            }
-                          }
-                        }
-                      });
+                                const formattedHours = formatHoursMinutes(totalHoursDecimal);
+                                const formattedOtHours = formatOtWithDays(totalOtHoursDecimal);
+                                const shiftAllotment = getMostFrequentShift(user.attendance);
 
-                      const wholeHours = Math.floor(totalHoursDecimal);
-                      const minutes = Math.round((totalHoursDecimal - wholeHours) * 60);
-                      const formattedHours = `${wholeHours}h ${minutes}m`;
+                                const formattedFrom = formatDate(startDate);
+                                const formattedTo = formatDate(endDate);
 
-                      return (
-                        <div key={user.userId} className="bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-200 dark:border-gray-700 space-y-3 shadow-sm">
-                          <div className="flex justify-between items-start">
-                            <div>
-                              <h4 className="font-bold text-gray-900 dark:text-white">{user.firstName} {user.lastName}</h4>
-                              <p className="text-xs text-gray-500">@{user.username} | {user.role}</p>
-                            </div>
-                            <span className="text-xs font-bold text-gray-700 dark:text-gray-300">{formattedHours}</span>
-                          </div>
+                                return (
+                                  <tr key={user.userId} className="hover:bg-gray-50 dark:hover:bg-gray-700/30">
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-900 dark:text-white">
+                                      {(currentPage - 1) * ITEMS_PER_PAGE + idx + 1}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-900 dark:text-white font-medium">
+                                      {user.tenantId?.companyName || user.tenantId?.name || "No Vendor"}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-900 dark:text-white font-semibold">
+                                      {user.firstName} {user.lastName}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-500 dark:text-gray-400">
+                                      {shiftAllotment}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-500 dark:text-gray-400">
+                                      {formattedFrom}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-500 dark:text-gray-400">
+                                      {formattedTo}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-gray-500 dark:text-gray-400">
+                                      {visibleDates.length}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-green-600 dark:text-green-400 font-bold bg-green-50/10">
+                                      {pCount}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-orange-600 dark:text-orange-400 font-bold bg-orange-50/10">
+                                      {haCount}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-red-600 dark:text-red-400 font-bold bg-red-50/10">
+                                      {aCount}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-gray-900 dark:text-white font-bold">
+                                      {formattedHours}
+                                    </td>
+                                    <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-purple-600 dark:text-purple-400 font-bold bg-purple-50/10">
+                                      {formattedOtHours}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
 
-                          <div className="grid grid-cols-4 gap-2 text-center text-xs">
-                            <div className="bg-green-50 dark:bg-green-950/20 p-2 rounded-lg">
-                              <span className="text-gray-500 dark:text-gray-400 block text-[10px] uppercase">P</span>
-                              <span className="font-bold text-green-600 dark:text-green-400">{pCount}</span>
-                            </div>
-                            <div className="bg-orange-50 dark:bg-orange-950/20 p-2 rounded-lg">
-                              <span className="text-gray-500 dark:text-gray-400 block text-[10px] uppercase">HA</span>
-                              <span className="font-bold text-orange-600 dark:text-orange-400">{haCount}</span>
-                            </div>
-                            <div className="bg-red-50 dark:bg-red-950/20 p-2 rounded-lg">
-                              <span className="text-gray-500 dark:text-gray-400 block text-[10px] uppercase">A</span>
-                              <span className="font-bold text-red-600 dark:text-red-400">{aCount}</span>
-                            </div>
-                            <div className="bg-blue-50 dark:bg-blue-950/20 p-2 rounded-lg">
-                              <span className="text-gray-500 dark:text-gray-400 block text-[10px] uppercase">Days</span>
-                              <span className="font-bold text-blue-600 dark:text-blue-400">{visibleDates.length}</span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </>
-            )
-          ) : activeTab === "attendance-summary" ? (
-            // ═══════════════════════════════════════════════════════════════
-            // ATTENDANCE SUMMARY TABLE
-            // ═══════════════════════════════════════════════════════════════
-            loading ? (
-              <div className="flex items-center justify-center py-12">
-                <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
-              </div>
-            ) : (
-              <>
-                {/* Desktop Summary View */}
-                <div className="hidden lg:block overflow-x-auto">
-                  <table className="w-full border-collapse border border-gray-200 dark:border-gray-700">
-                    <thead className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700">
-                      <tr>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider min-w-[60px]">
-                          S.No
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
-                          Vendor Name
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
-                          Name
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
-                          Shift Allotment
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
-                          From
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
-                          To
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
-                          Actual Org Working Days
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-green-50 dark:bg-green-900/10">
-                          Present
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-orange-50 dark:bg-orange-900/10">
-                          Half Day
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider bg-red-50 dark:bg-red-900/10">
-                          Absent
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
-                          Hours
-                        </th>
-                        <th className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-xs font-semibold text-purple-700 dark:text-purple-300 uppercase tracking-wider bg-purple-50 dark:bg-purple-900/10">
-                          OT Hrs
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                              {/* GRAND TOTAL ROW */}
+                              <tr className="bg-blue-50 dark:bg-blue-900/20 font-bold border-t-2 border-blue-300 dark:border-blue-700">
+                                <td colSpan={7} className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-right text-sm text-blue-700 dark:text-blue-300 uppercase tracking-wider font-extrabold">
+                                  TOTAL:
+                                </td>
+                                <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-green-600 dark:text-green-400 font-extrabold bg-green-50/10">
+                                  {grandTotals.present}
+                                </td>
+                                <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-orange-600 dark:text-orange-400 font-extrabold bg-orange-50/10">
+                                  {grandTotals.halfDay}
+                                </td>
+                                <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-red-600 dark:text-red-400 font-extrabold bg-red-50/10">
+                                  {grandTotals.absent}
+                                </td>
+                                <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-gray-900 dark:text-white font-extrabold">
+                                  {grandTotals.hours}
+                                </td>
+                                <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-purple-700 dark:text-purple-300 font-extrabold bg-purple-50/10">
+                                  {grandTotals.otHours}
+                                </td>
+                              </tr>
+                            </>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile Summary View */}
+                    <div className="lg:hidden p-4 space-y-4">
                       {filteredUsers.length === 0 ? (
-                        <tr>
-                          <td colSpan={12} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
-                            No records found for this period
-                          </td>
-                        </tr>
+                        <div className="text-center text-gray-500 py-8">No records found</div>
                       ) : (
                         <>
                           {paginatedUsers.map((user, idx) => {
@@ -2819,588 +2997,477 @@ export default function Attendance() {
                             const formattedOtHours = formatOtWithDays(totalOtHoursDecimal);
                             const shiftAllotment = getMostFrequentShift(user.attendance);
 
-                            const formattedFrom = formatDate(startDate);
-                            const formattedTo = formatDate(endDate);
-
                             return (
-                              <tr key={user.userId} className="hover:bg-gray-50 dark:hover:bg-gray-700/30">
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-900 dark:text-white">
-                                  {(currentPage - 1) * ITEMS_PER_PAGE + idx + 1}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-900 dark:text-white font-medium">
-                                  {user.tenantId?.companyName || user.tenantId?.name || "No Vendor"}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-900 dark:text-white font-semibold">
-                                  {user.firstName} {user.lastName}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-500 dark:text-gray-400">
-                                  {shiftAllotment}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-500 dark:text-gray-400">
-                                  {formattedFrom}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-sm text-gray-500 dark:text-gray-400">
-                                  {formattedTo}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-gray-500 dark:text-gray-400">
-                                  {visibleDates.length}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-green-600 dark:text-green-400 font-bold bg-green-50/10">
-                                  {pCount}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-orange-600 dark:text-orange-400 font-bold bg-orange-50/10">
-                                  {haCount}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-red-600 dark:text-red-400 font-bold bg-red-50/10">
-                                  {aCount}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-gray-900 dark:text-white font-bold">
-                                  {formattedHours}
-                                </td>
-                                <td className="px-3 py-3 border border-gray-200 dark:border-gray-700 text-center text-sm text-purple-600 dark:text-purple-400 font-bold bg-purple-50/10">
-                                  {formattedOtHours}
-                                </td>
-                              </tr>
+                              <div key={user.userId} className="bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-200 dark:border-gray-700 space-y-2 shadow-sm">
+                                <div className="flex justify-between items-start">
+                                  <div>
+                                    <span className="text-[10px] font-bold text-gray-400 block">#{(currentPage - 1) * ITEMS_PER_PAGE + idx + 1}</span>
+                                    <h4 className="font-bold text-gray-900 dark:text-white">{user.firstName} {user.lastName}</h4>
+                                    <p className="text-xs text-gray-500">{user.tenantId?.companyName || user.tenantId?.name || "No Vendor"}</p>
+                                  </div>
+                                  <div className="text-right">
+                                    <span className="text-xs font-bold text-gray-700 dark:text-gray-300 block">{formattedHours}</span>
+                                    <span className="text-[11px] font-bold text-purple-600 dark:text-purple-400">OT: {formattedOtHours}</span>
+                                  </div>
+                                </div>
+
+                                <div className="border-t border-gray-100 dark:border-gray-700 pt-2 mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                                  <div>
+                                    <span className="text-gray-400 block text-[10px]">Shift</span>
+                                    <span className="font-semibold text-gray-700 dark:text-gray-300">{shiftAllotment}</span>
+                                  </div>
+                                  <div>
+                                    <span className="text-gray-400 block text-[10px]">Period</span>
+                                    <span className="font-semibold text-gray-700 dark:text-gray-300">{formatDate(startDate)} - {formatDate(endDate)}</span>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-2 text-center text-xs mt-2">
+                                  <div className="bg-green-50 dark:bg-green-950/20 p-1.5 rounded-lg">
+                                    <span className="text-gray-400 block text-[9px] uppercase">P</span>
+                                    <span className="font-bold text-green-600 dark:text-green-400">{pCount}</span>
+                                  </div>
+                                  <div className="bg-orange-50 dark:bg-orange-950/20 p-1.5 rounded-lg">
+                                    <span className="text-gray-400 block text-[9px] uppercase">HA</span>
+                                    <span className="font-bold text-orange-600 dark:text-orange-400">{haCount}</span>
+                                  </div>
+                                  <div className="bg-red-50 dark:bg-red-950/20 p-1.5 rounded-lg">
+                                    <span className="text-gray-400 block text-[9px] uppercase">A</span>
+                                    <span className="font-bold text-red-600 dark:text-red-400">{aCount}</span>
+                                  </div>
+                                </div>
+                              </div>
                             );
                           })}
 
-                          {/* GRAND TOTAL ROW */}
-                          <tr className="bg-blue-50 dark:bg-blue-900/20 font-bold border-t-2 border-blue-300 dark:border-blue-700">
-                            <td colSpan={7} className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-right text-sm text-blue-700 dark:text-blue-300 uppercase tracking-wider font-extrabold">
-                              TOTAL:
-                            </td>
-                            <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-green-600 dark:text-green-400 font-extrabold bg-green-50/10">
-                              {grandTotals.present}
-                            </td>
-                            <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-orange-600 dark:text-orange-400 font-extrabold bg-orange-50/10">
-                              {grandTotals.halfDay}
-                            </td>
-                            <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-red-600 dark:text-red-400 font-extrabold bg-red-50/10">
-                              {grandTotals.absent}
-                            </td>
-                            <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-gray-900 dark:text-white font-extrabold">
-                              {grandTotals.hours}
-                            </td>
-                            <td className="px-3 py-4 border border-gray-200 dark:border-gray-700 text-center text-sm text-purple-700 dark:text-purple-300 font-extrabold bg-purple-50/10">
-                              {grandTotals.otHours}
-                            </td>
-                          </tr>
+                          <div className="bg-blue-50 dark:bg-blue-950/20 p-4 rounded-xl border-2 border-blue-200 dark:border-blue-800 space-y-2 shadow-sm">
+                            <h4 className="font-bold text-blue-800 dark:text-blue-300 text-sm">GRAND TOTALS</h4>
+                            <div className="grid grid-cols-5 gap-2 text-center text-xs">
+                              <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
+                                <span className="text-gray-400 block text-[10px] uppercase font-semibold">P</span>
+                                <span className="font-bold text-green-600 dark:text-green-400 text-sm">{grandTotals.present}</span>
+                              </div>
+                              <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
+                                <span className="text-gray-400 block text-[10px] uppercase font-semibold">HA</span>
+                                <span className="font-bold text-orange-600 dark:text-orange-400 text-sm">{grandTotals.halfDay}</span>
+                              </div>
+                              <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
+                                <span className="text-gray-400 block text-[10px] uppercase font-semibold">A</span>
+                                <span className="font-bold text-red-600 dark:text-red-400 text-sm">{grandTotals.absent}</span>
+                              </div>
+                              <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
+                                <span className="text-gray-400 block text-[10px] uppercase font-semibold">Hours</span>
+                                <span className="font-bold text-gray-900 dark:text-white text-xs">{grandTotals.hours}</span>
+                              </div>
+                              <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
+                                <span className="text-gray-400 block text-[10px] uppercase font-semibold">OT</span>
+                                <span className="font-bold text-purple-600 dark:text-purple-400 text-xs">{grandTotals.otHours}</span>
+                              </div>
+                            </div>
+                          </div>
                         </>
                       )}
-                    </tbody>
-                  </table>
-                </div>
+                    </div>
+                  </>
+                )
+              ) : (
+                // ═══════════════════════════════════════════════════════════════
+                // REPORT RESPONSE TABLE
+                // ═══════════════════════════════════════════════════════════════
+                loadingReportResponse ? (
+                  <div className="flex items-center justify-center py-12">
+                    <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
+                  </div>
+                ) : (
+                  <>
+                    {/* Desktop Table View */}
+                    {/* Report Response Table */}
+                    <div className="hidden lg:block overflow-x-auto">
+                      <table className="w-full min-w-[1400px]">
+                        <thead className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700">
+                          <tr>
+                            <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-0 bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[150px]">
+                              User Name
+                            </th>
+                            <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-[150px] bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[150px]">
+                              Status
+                            </th>
+                            {visibleDates.map((d) => (
+                              <th
+                                key={d.dateString}
+                                className={`px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider min-w-[80px] ${d.isToday ? "bg-primary-50 dark:bg-primary-900/20" : ""}`}
+                              >
+                                <div className="flex flex-col">
+                                  <span className={d.isWeekend ? "text-red-500" : ""}>
+                                    {d.dayOfWeek}
+                                  </span>
+                                  <span className={`font-bold ${d.isToday ? "text-primary-600" : ""}`}>
+                                    {d.day}
+                                  </span>
+                                </div>
+                              </th>
+                            ))}
+                            <th className="px-3 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky right-0 bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[80px]">
+                              SWAP
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                          {groupedReportResponses.length === 0 ? (
+                            <tr>
+                              <td colSpan={visibleDates.length + 3} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                                No response records found for this month
+                              </td>
+                            </tr>
+                          ) : (
+                            <>
+                              {groupedReportResponses.map((user, userIdx) => (
+                                <tr key={userIdx} className="hover:bg-gray-50 dark:hover:bg-gray-700/30">
+                                  {/* User Name */}
+                                  <td className="px-3 py-3 sticky left-0 bg-white dark:bg-gray-800 z-10">
+                                    <div className="flex items-center">
+                                      <div className="flex-shrink-0 h-8 w-8 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
+                                        <span className="text-primary-600 dark:text-primary-400 text-sm font-medium">
+                                          {user.name?.split(" ").map((n: string) => n[0]).join("") || "U"}
+                                        </span>
+                                      </div>
+                                      <div className="ml-3">
+                                        <div className="text-sm font-medium text-gray-900 dark:text-white">
+                                          {user.name}
+                                        </div>
+                                        <div className="text-xs text-gray-500 dark:text-gray-400">
+                                          {user.username}
+                                        </div>
+                                        <div>
+                                          <span className={`px-2 py-1 text-xs font-medium rounded-full capitalize ${getRoleBadgeColor(user.role)}`}>
+                                            {user.role}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </td>
 
-                {/* Mobile Summary View */}
-                <div className="lg:hidden p-4 space-y-4">
-                  {filteredUsers.length === 0 ? (
-                    <div className="text-center text-gray-500 py-8">No records found</div>
-                  ) : (
-                    <>
-                      {paginatedUsers.map((user, idx) => {
-                        let pCount = 0;
-                        let haCount = 0;
-                        let aCount = 0;
-                        let totalHoursDecimal = 0;
-                        let totalOtHoursDecimal = 0;
+                                  {/* Status Summary Column */}
+                                  <td className="px-2 py-1 sticky left-[150px] bg-white dark:bg-gray-800 z-10">
+                                    <div className="text-[10px] font-medium space-y-0">
+                                      {STATUS_CONFIG.map(({ key, label, color }) => (
+                                        <div key={key} className={`${color}`}>
+                                          {label}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </td>
 
-                        visibleDates.forEach((d) => {
-                          if (d.isFuture) return;
-                          const record = user.attendance?.[d.dateString];
-                          if (record) {
-                            totalHoursDecimal += record.workingHours || 0;
-                            totalOtHoursDecimal += getRecordOvertimeHours(record);
-                            if (record.isPresent) {
-                              if (record.presentStatus === "half-day" || record.presentStatus === "halfday") {
-                                haCount += 1;
-                              } else {
-                                pCount += 1;
-                              }
-                            } else {
-                              if (record.presentStatus !== "weekly-off" && record.presentStatus !== "weekly_off") {
-                                aCount += 1;
-                              }
-                            }
-                          } else {
-                            aCount += 1;
-                          }
-                        });
+                                  {/* Date Columns */}
+                                  {visibleDates.map((d) => {
+                                    const dayData = user.dates?.[d.dateString] || [];
 
-                        const formattedHours = formatHoursMinutes(totalHoursDecimal);
-                        const formattedOtHours = formatOtWithDays(totalOtHoursDecimal);
-                        const shiftAllotment = getMostFrequentShift(user.attendance);
+                                    const counts: Record<string, number> = {};
+                                    let total = 0;
 
-                        return (
-                          <div key={user.userId} className="bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-200 dark:border-gray-700 space-y-2 shadow-sm">
-                            <div className="flex justify-between items-start">
-                              <div>
-                                <span className="text-[10px] font-bold text-gray-400 block">#{(currentPage - 1) * ITEMS_PER_PAGE + idx + 1}</span>
-                                <h4 className="font-bold text-gray-900 dark:text-white">{user.firstName} {user.lastName}</h4>
-                                <p className="text-xs text-gray-500">{user.tenantId?.companyName || user.tenantId?.name || "No Vendor"}</p>
-                              </div>
-                              <div className="text-right">
-                                <span className="text-xs font-bold text-gray-700 dark:text-gray-300 block">{formattedHours}</span>
-                                <span className="text-[11px] font-bold text-purple-600 dark:text-purple-400">OT: {formattedOtHours}</span>
-                              </div>
-                            </div>
+                                    dayData.forEach((item: any) => {
+                                      if (item.statusCounts) {
+                                        STATUS_CONFIG.forEach(({ key }) => {
+                                          const count = item.statusCounts[key] || 0;
+                                          counts[key] = (counts[key] || 0) + count;
+                                          total += count;
+                                        });
+                                      }
+                                    });
 
-                            <div className="border-t border-gray-100 dark:border-gray-700 pt-2 mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                              <div>
-                                <span className="text-gray-400 block text-[10px]">Shift</span>
-                                <span className="font-semibold text-gray-700 dark:text-gray-300">{shiftAllotment}</span>
-                              </div>
-                              <div>
-                                <span className="text-gray-400 block text-[10px]">Period</span>
-                                <span className="font-semibold text-gray-700 dark:text-gray-300">{formatDate(startDate)} - {formatDate(endDate)}</span>
-                              </div>
-                            </div>
+                                    const hasData = total > 0;
 
-                            <div className="grid grid-cols-3 gap-2 text-center text-xs mt-2">
-                              <div className="bg-green-50 dark:bg-green-950/20 p-1.5 rounded-lg">
-                                <span className="text-gray-400 block text-[9px] uppercase">P</span>
-                                <span className="font-bold text-green-600 dark:text-green-400">{pCount}</span>
-                              </div>
-                              <div className="bg-orange-50 dark:bg-orange-950/20 p-1.5 rounded-lg">
-                                <span className="text-gray-400 block text-[9px] uppercase">HA</span>
-                                <span className="font-bold text-orange-600 dark:text-orange-400">{haCount}</span>
-                              </div>
-                              <div className="bg-red-50 dark:bg-red-950/20 p-1.5 rounded-lg">
-                                <span className="text-gray-400 block text-[9px] uppercase">A</span>
-                                <span className="font-bold text-red-600 dark:text-red-400">{aCount}</span>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
+                                    return (
+                                      <td
+                                        key={d.dateString}
+                                        className={`px-2 py-2 text-center text-xs ${d.isToday ? "bg-primary-50/50 dark:bg-primary-900/10" : ""}`}
+                                      >
+                                        {d.isFuture ? (
+                                          <span className="text-gray-400">-</span>
+                                        ) : hasData ? (
+                                          <div className="space-y-0.5">
+                                            {STATUS_CONFIG.map(({ key, color }) => (
+                                              <div key={key} className={`font-bold ${color}`}>
+                                                {counts[key] || 0}
+                                              </div>
+                                            ))}
+                                            <div className="border-t border-gray-200 pt-0.5 mt-0.5 font-bold text-gray-900 dark:text-white">
+                                              {total}
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <span className="text-gray-300">-</span>
+                                        )}
+                                      </td>
+                                    );
+                                  })}
 
-                      <div className="bg-blue-50 dark:bg-blue-950/20 p-4 rounded-xl border-2 border-blue-200 dark:border-blue-800 space-y-2 shadow-sm">
-                        <h4 className="font-bold text-blue-800 dark:text-blue-300 text-sm">GRAND TOTALS</h4>
-                        <div className="grid grid-cols-5 gap-2 text-center text-xs">
-                          <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
-                            <span className="text-gray-400 block text-[10px] uppercase font-semibold">P</span>
-                            <span className="font-bold text-green-600 dark:text-green-400 text-sm">{grandTotals.present}</span>
-                          </div>
-                          <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
-                            <span className="text-gray-400 block text-[10px] uppercase font-semibold">HA</span>
-                            <span className="font-bold text-orange-600 dark:text-orange-400 text-sm">{grandTotals.halfDay}</span>
-                          </div>
-                          <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
-                            <span className="text-gray-400 block text-[10px] uppercase font-semibold">A</span>
-                            <span className="font-bold text-red-600 dark:text-red-400 text-sm">{grandTotals.absent}</span>
-                          </div>
-                          <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
-                            <span className="text-gray-400 block text-[10px] uppercase font-semibold">Hours</span>
-                            <span className="font-bold text-gray-900 dark:text-white text-xs">{grandTotals.hours}</span>
-                          </div>
-                          <div className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm">
-                            <span className="text-gray-400 block text-[10px] uppercase font-semibold">OT</span>
-                            <span className="font-bold text-purple-600 dark:text-purple-400 text-xs">{grandTotals.otHours}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </>
-            )
-          ) : (
-            // ═══════════════════════════════════════════════════════════════
-            // REPORT RESPONSE TABLE
-            // ═══════════════════════════════════════════════════════════════
-            loadingReportResponse ? (
-              <div className="flex items-center justify-center py-12">
-                <Loader2 className="w-8 h-8 text-primary-600 animate-spin" />
-              </div>
-            ) : (
-              <>
-                {/* Desktop Table View */}
-                {/* Report Response Table */}
-                <div className="hidden lg:block overflow-x-auto">
-                  <table className="w-full min-w-[1400px]">
-                    <thead className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700">
-                      <tr>
-                        <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-0 bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[150px]">
-                          User Name
-                        </th>
-                        <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky left-[150px] bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[150px]">
-                          Status
-                        </th>
-                        {visibleDates.map((d) => (
-                          <th
-                            key={d.dateString}
-                            className={`px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider min-w-[80px] ${d.isToday ? "bg-primary-50 dark:bg-primary-900/20" : ""}`}
-                          >
-                            <div className="flex flex-col">
-                              <span className={d.isWeekend ? "text-red-500" : ""}>
-                                {d.dayOfWeek}
-                              </span>
-                              <span className={`font-bold ${d.isToday ? "text-primary-600" : ""}`}>
-                                {d.day}
-                              </span>
-                            </div>
-                          </th>
-                        ))}
-                        <th className="px-3 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider sticky right-0 bg-gray-50 dark:bg-gray-700/50 z-10 min-w-[80px]">
-                          SWAP
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                                  {/* SWAP Button */}
+                                  <td className="px-3 py-3 text-center sticky right-0 bg-white dark:bg-gray-800 z-10">
+                                    {canEditAttendanceTime ? (
+                                      <button
+                                        onClick={() => handleOpenSwapModal(user)}
+                                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 rounded-lg hover:bg-primary-200 dark:hover:bg-primary-900/50 transition-colors text-xs font-medium"
+                                      >
+                                        <ArrowLeftRight className="w-4 h-4" />
+                                        Swap
+                                      </button>
+                                    ) : (
+                                      <span className="text-gray-300 text-xs">-</span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+
+                              {/* ✅ TOTAL ROW */}
+                              <tr className="bg-blue-50 dark:bg-blue-900/30 font-bold border-t-2 border-blue-300 dark:border-blue-600">
+                                <td className="px-3 py-3 sticky left-0 bg-blue-50 dark:bg-blue-900/30 z-10 text-blue-700 dark:text-blue-300">
+                                  <span className="text-sm">TOTAL</span>
+                                </td>
+                                <td className="px-2 py-2 sticky left-[150px] bg-blue-50 dark:bg-blue-900/30 z-10">
+                                  {/* Empty or show "All Users" */}
+                                  <span className="text-[10px] text-blue-600 dark:text-blue-400">All Users</span>
+                                </td>
+                                {visibleDates.map((d) => {
+                                  // Calculate totals for this date across all users
+                                  const totalCounts: Record<string, number> = {};
+                                  let grandTotal = 0;
+
+                                  groupedReportResponses.forEach((user) => {
+                                    const dayData = user.dates?.[d.dateString] || [];
+                                    dayData.forEach((item: any) => {
+                                      if (item.statusCounts) {
+                                        STATUS_CONFIG.forEach(({ key }) => {
+                                          const count = item.statusCounts[key] || 0;
+                                          totalCounts[key] = (totalCounts[key] || 0) + count;
+                                          grandTotal += count;
+                                        });
+                                      }
+                                    });
+                                  });
+
+                                  const hasData = grandTotal > 0;
+
+                                  return (
+                                    <td
+                                      key={d.dateString}
+                                      className={`px-2 py-2 text-center text-xs ${d.isToday ? "bg-blue-100 dark:bg-blue-800/30" : ""}`}
+                                    >
+                                      {d.isFuture ? (
+                                        <span className="text-gray-400">-</span>
+                                      ) : hasData ? (
+                                        <div className="space-y-0.5">
+                                          {STATUS_CONFIG.map(({ key, color }) => (
+                                            <div key={key} className={`font-bold ${color}`}>
+                                              {totalCounts[key] || 0}
+                                            </div>
+                                          ))}
+                                          <div className="border-t border-blue-300 dark:border-blue-700 pt-0.5 mt-0.5 font-bold text-blue-700 dark:text-blue-300">
+                                            {grandTotal}
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <span className="text-gray-300">-</span>
+                                      )}
+                                    </td>
+                                  );
+                                })}
+                                <td className="px-3 py-3 text-center sticky right-0 bg-blue-50 dark:bg-blue-900/30 z-10">
+                                  <span className="text-blue-600 dark:text-blue-400 text-xs font-bold">—</span>
+                                </td>
+                              </tr>
+                            </>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile Report Response View */}
+                    <div className="lg:hidden divide-y divide-gray-200 dark:divide-gray-700">
+                      {/* Report Response Mobile View */}
                       {groupedReportResponses.length === 0 ? (
-                        <tr>
-                          <td colSpan={visibleDates.length + 3} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
-                            No response records found for this month
-                          </td>
-                        </tr>
+                        <div className="p-8 text-center text-gray-500">No records found</div>
                       ) : (
-                        <>
-                          {groupedReportResponses.map((user, userIdx) => (
-                            <tr key={userIdx} className="hover:bg-gray-50 dark:hover:bg-gray-700/30">
-                              {/* User Name */}
-                              <td className="px-3 py-3 sticky left-0 bg-white dark:bg-gray-800 z-10">
+                        groupedReportResponses.map((user, idx) => {
+                          // Calculate totals for this user
+                          const totalCounts: Record<string, number> = {};
+                          let grandTotal = 0;
+
+                          Object.values(user.dates || {}).forEach((dateData: any) => {
+                            dateData.forEach((item: any) => {
+                              if (item.statusCounts) {
+                                STATUS_CONFIG.forEach(({ key }) => {
+                                  const count = item.statusCounts[key] || 0;
+                                  totalCounts[key] = (totalCounts[key] || 0) + count;
+                                  grandTotal += count;
+                                });
+                              }
+                            });
+                          });
+
+                          return (
+                            <div key={idx} className="p-4 space-y-4">
+                              {/* User Info */}
+                              <div className="flex items-center justify-between">
                                 <div className="flex items-center">
-                                  <div className="flex-shrink-0 h-8 w-8 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
-                                    <span className="text-primary-600 dark:text-primary-400 text-sm font-medium">
+                                  <div className="h-10 w-10 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
+                                    <span className="text-primary-600 dark:text-primary-400 font-bold">
                                       {user.name?.split(" ").map((n: string) => n[0]).join("") || "U"}
                                     </span>
                                   </div>
                                   <div className="ml-3">
-                                    <div className="text-sm font-medium text-gray-900 dark:text-white">
-                                      {user.name}
-                                    </div>
-                                    <div className="text-xs text-gray-500 dark:text-gray-400">
-                                      {user.username}
-                                    </div>
-                                    <div>
-                                      <span className={`px-2 py-1 text-xs font-medium rounded-full capitalize ${getRoleBadgeColor(user.role)}`}>
-                                        {user.role}
-                                      </span>
-                                    </div>
+                                    <h3 className="text-sm font-bold text-gray-900 dark:text-white">{user.name}</h3>
+                                    <p className="text-xs text-gray-500">@{user.username}</p>
                                   </div>
                                 </div>
-                              </td>
-
-                              {/* Status Summary Column */}
-                              <td className="px-2 py-1 sticky left-[150px] bg-white dark:bg-gray-800 z-10">
-                                <div className="text-[10px] font-medium space-y-0">
-                                  {STATUS_CONFIG.map(({ key, label, color }) => (
-                                    <div key={key} className={`${color}`}>
-                                      {label}
-                                    </div>
-                                  ))}
-                                </div>
-                              </td>
-
-                              {/* Date Columns */}
-                              {visibleDates.map((d) => {
-                                const dayData = user.dates?.[d.dateString] || [];
-
-                                const counts: Record<string, number> = {};
-                                let total = 0;
-
-                                dayData.forEach((item: any) => {
-                                  if (item.statusCounts) {
-                                    STATUS_CONFIG.forEach(({ key }) => {
-                                      const count = item.statusCounts[key] || 0;
-                                      counts[key] = (counts[key] || 0) + count;
-                                      total += count;
-                                    });
-                                  }
-                                });
-
-                                const hasData = total > 0;
-
-                                return (
-                                  <td
-                                    key={d.dateString}
-                                    className={`px-2 py-2 text-center text-xs ${d.isToday ? "bg-primary-50/50 dark:bg-primary-900/10" : ""}`}
-                                  >
-                                    {d.isFuture ? (
-                                      <span className="text-gray-400">-</span>
-                                    ) : hasData ? (
-                                      <div className="space-y-0.5">
-                                        {STATUS_CONFIG.map(({ key, color }) => (
-                                          <div key={key} className={`font-bold ${color}`}>
-                                            {counts[key] || 0}
-                                          </div>
-                                        ))}
-                                        <div className="border-t border-gray-200 pt-0.5 mt-0.5 font-bold text-gray-900 dark:text-white">
-                                          {total}
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <span className="text-gray-300">-</span>
-                                    )}
-                                  </td>
-                                );
-                              })}
-
-                              {/* SWAP Button */}
-                              <td className="px-3 py-3 text-center sticky right-0 bg-white dark:bg-gray-800 z-10">
-                                {canEditAttendanceTime ? (
+                                {canEditAttendanceTime && (
                                   <button
                                     onClick={() => handleOpenSwapModal(user)}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 rounded-lg hover:bg-primary-200 dark:hover:bg-primary-900/50 transition-colors text-xs font-medium"
+                                    className="px-3 py-1.5 bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 rounded-lg text-xs font-medium flex items-center gap-1"
                                   >
-                                    <ArrowLeftRight className="w-4 h-4" />
+                                    <ArrowLeftRight className="w-3 h-3" />
                                     Swap
                                   </button>
-                                ) : (
-                                  <span className="text-gray-300 text-xs">-</span>
                                 )}
-                              </td>
-                            </tr>
-                          ))}
-
-                          {/* ✅ TOTAL ROW */}
-                          <tr className="bg-blue-50 dark:bg-blue-900/30 font-bold border-t-2 border-blue-300 dark:border-blue-600">
-                            <td className="px-3 py-3 sticky left-0 bg-blue-50 dark:bg-blue-900/30 z-10 text-blue-700 dark:text-blue-300">
-                              <span className="text-sm">TOTAL</span>
-                            </td>
-                            <td className="px-2 py-2 sticky left-[150px] bg-blue-50 dark:bg-blue-900/30 z-10">
-                              {/* Empty or show "All Users" */}
-                              <span className="text-[10px] text-blue-600 dark:text-blue-400">All Users</span>
-                            </td>
-                            {visibleDates.map((d) => {
-                              // Calculate totals for this date across all users
-                              const totalCounts: Record<string, number> = {};
-                              let grandTotal = 0;
-
-                              groupedReportResponses.forEach((user) => {
-                                const dayData = user.dates?.[d.dateString] || [];
-                                dayData.forEach((item: any) => {
-                                  if (item.statusCounts) {
-                                    STATUS_CONFIG.forEach(({ key }) => {
-                                      const count = item.statusCounts[key] || 0;
-                                      totalCounts[key] = (totalCounts[key] || 0) + count;
-                                      grandTotal += count;
-                                    });
-                                  }
-                                });
-                              });
-
-                              const hasData = grandTotal > 0;
-
-                              return (
-                                <td
-                                  key={d.dateString}
-                                  className={`px-2 py-2 text-center text-xs ${d.isToday ? "bg-blue-100 dark:bg-blue-800/30" : ""}`}
-                                >
-                                  {d.isFuture ? (
-                                    <span className="text-gray-400">-</span>
-                                  ) : hasData ? (
-                                    <div className="space-y-0.5">
-                                      {STATUS_CONFIG.map(({ key, color }) => (
-                                        <div key={key} className={`font-bold ${color}`}>
-                                          {totalCounts[key] || 0}
-                                        </div>
-                                      ))}
-                                      <div className="border-t border-blue-300 dark:border-blue-700 pt-0.5 mt-0.5 font-bold text-blue-700 dark:text-blue-300">
-                                        {grandTotal}
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <span className="text-gray-300">-</span>
-                                  )}
-                                </td>
-                              );
-                            })}
-                            <td className="px-3 py-3 text-center sticky right-0 bg-blue-50 dark:bg-blue-900/30 z-10">
-                              <span className="text-blue-600 dark:text-blue-400 text-xs font-bold">—</span>
-                            </td>
-                          </tr>
-                        </>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Mobile Report Response View */}
-                <div className="lg:hidden divide-y divide-gray-200 dark:divide-gray-700">
-                  {/* Report Response Mobile View */}
-                  {groupedReportResponses.length === 0 ? (
-                    <div className="p-8 text-center text-gray-500">No records found</div>
-                  ) : (
-                    groupedReportResponses.map((user, idx) => {
-                      // Calculate totals for this user
-                      const totalCounts: Record<string, number> = {};
-                      let grandTotal = 0;
-
-                      Object.values(user.dates || {}).forEach((dateData: any) => {
-                        dateData.forEach((item: any) => {
-                          if (item.statusCounts) {
-                            STATUS_CONFIG.forEach(({ key }) => {
-                              const count = item.statusCounts[key] || 0;
-                              totalCounts[key] = (totalCounts[key] || 0) + count;
-                              grandTotal += count;
-                            });
-                          }
-                        });
-                      });
-
-                      return (
-                        <div key={idx} className="p-4 space-y-4">
-                          {/* User Info */}
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center">
-                              <div className="h-10 w-10 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
-                                <span className="text-primary-600 dark:text-primary-400 font-bold">
-                                  {user.name?.split(" ").map((n: string) => n[0]).join("") || "U"}
-                                </span>
                               </div>
-                              <div className="ml-3">
-                                <h3 className="text-sm font-bold text-gray-900 dark:text-white">{user.name}</h3>
-                                <p className="text-xs text-gray-500">@{user.username}</p>
-                              </div>
-                            </div>
-                            {canEditAttendanceTime && (
-                              <button
-                                onClick={() => handleOpenSwapModal(user)}
-                                className="px-3 py-1.5 bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 rounded-lg text-xs font-medium flex items-center gap-1"
-                              >
-                                <ArrowLeftRight className="w-3 h-3" />
-                                Swap
-                              </button>
-                            )}
-                          </div>
 
-                          {/* Status Summary for Mobile */}
-                          <div className="flex flex-wrap gap-2 text-xs">
-                            {STATUS_CONFIG.map(({ key, label, color }) => (
-                              <div key={key} className={`flex items-center gap-1 ${color}`}>
-                                <span className="text-gray-500">{label}:</span>
-                                <span className="font-bold">{totalCounts[key] || 0}</span>
-                              </div>
-                            ))}
-                            <div className="flex items-center gap-1 font-bold text-gray-900 dark:text-white">
-                              <span className="text-gray-500">Total:</span>
-                              <span>{grandTotal}</span>
-                            </div>
-                          </div>
-
-                          {/* Date Grid */}
-                          <div className="grid grid-cols-3 gap-2">
-                            {visibleDates.filter(d => !d.isFuture).slice(0, 6).map((d) => {
-                              const dayData = user.dates?.[d.dateString] || [];
-                              const counts: Record<string, number> = {};
-                              let total = 0;
-
-                              dayData.forEach((item: any) => {
-                                if (item.statusCounts) {
-                                  STATUS_CONFIG.forEach(({ key }) => {
-                                    const count = item.statusCounts[key] || 0;
-                                    counts[key] = (counts[key] || 0) + count;
-                                    total += count;
-                                  });
-                                }
-                              });
-
-                              const hasData = total > 0;
-
-                              return (
-                                <div key={d.dateString} className={`text-center p-2 rounded-lg border ${d.isToday ? 'bg-primary-50/50 dark:bg-primary-900/10 border-primary-200' : 'border-gray-100 dark:border-gray-800'}`}>
-                                  <div className="text-[10px] text-gray-400">{d.dayOfWeek}</div>
-                                  <div className="text-[10px] font-bold">{d.day}</div>
-                                  {hasData ? (
-                                    <div className="text-[10px] mt-1 space-y-0.5">
-                                      {STATUS_CONFIG.map(({ key, color }) => (
-                                        <div key={key} className={`font-bold ${color}`}>
-                                          {counts[key] || 0}
-                                        </div>
-                                      ))}
-                                      <div className="border-t border-gray-200 pt-0.5 mt-0.5 font-bold text-gray-900 dark:text-white">
-                                        {total}
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <span className="text-gray-300 text-xs">-</span>
-                                  )}
+                              {/* Status Summary for Mobile */}
+                              <div className="flex flex-wrap gap-2 text-xs">
+                                {STATUS_CONFIG.map(({ key, label, color }) => (
+                                  <div key={key} className={`flex items-center gap-1 ${color}`}>
+                                    <span className="text-gray-500">{label}:</span>
+                                    <span className="font-bold">{totalCounts[key] || 0}</span>
+                                  </div>
+                                ))}
+                                <div className="flex items-center gap-1 font-bold text-gray-900 dark:text-white">
+                                  <span className="text-gray-500">Total:</span>
+                                  <span>{grandTotal}</span>
                                 </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
+                              </div>
+
+                              {/* Date Grid */}
+                              <div className="grid grid-cols-3 gap-2">
+                                {visibleDates.filter(d => !d.isFuture).slice(0, 6).map((d) => {
+                                  const dayData = user.dates?.[d.dateString] || [];
+                                  const counts: Record<string, number> = {};
+                                  let total = 0;
+
+                                  dayData.forEach((item: any) => {
+                                    if (item.statusCounts) {
+                                      STATUS_CONFIG.forEach(({ key }) => {
+                                        const count = item.statusCounts[key] || 0;
+                                        counts[key] = (counts[key] || 0) + count;
+                                        total += count;
+                                      });
+                                    }
+                                  });
+
+                                  const hasData = total > 0;
+
+                                  return (
+                                    <div key={d.dateString} className={`text-center p-2 rounded-lg border ${d.isToday ? 'bg-primary-50/50 dark:bg-primary-900/10 border-primary-200' : 'border-gray-100 dark:border-gray-800'}`}>
+                                      <div className="text-[10px] text-gray-400">{d.dayOfWeek}</div>
+                                      <div className="text-[10px] font-bold">{d.day}</div>
+                                      {hasData ? (
+                                        <div className="text-[10px] mt-1 space-y-0.5">
+                                          {STATUS_CONFIG.map(({ key, color }) => (
+                                            <div key={key} className={`font-bold ${color}`}>
+                                              {counts[key] || 0}
+                                            </div>
+                                          ))}
+                                          <div className="border-t border-gray-200 pt-0.5 mt-0.5 font-bold text-gray-900 dark:text-white">
+                                            {total}
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <span className="text-gray-300 text-xs">-</span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                )
+              )}
+            </div>
+
+            {/* Pagination */}
+            {filteredUsers.length > ITEMS_PER_PAGE && (
+              <div className="flex items-center justify-between px-4 py-3 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+                <div className="text-sm text-gray-500">
+                  Showing {(currentPage - 1) * ITEMS_PER_PAGE + 1} -{" "}
+                  {Math.min(currentPage * ITEMS_PER_PAGE, filteredUsers.length)} of{" "}
+                  {filteredUsers.length}
                 </div>
-              </>
-            )
-          )}
-        </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setCurrentPage(1)}
+                    disabled={currentPage === 1}
+                    className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    <ChevronFirst size={18} />
+                  </button>
+                  <button
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    disabled={currentPage === 1}
+                    className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft size={18} />
+                  </button>
+                  <span className="text-sm font-medium px-3">
+                    Page {currentPage} of {totalPages}
+                  </span>
+                  <button
+                    onClick={() => setCurrentPage((p) => p + 1)}
+                    disabled={currentPage >= totalPages}
+                    className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    <ChevronRight size={18} />
+                  </button>
+                  <button
+                    onClick={() => setCurrentPage(totalPages)}
+                    disabled={currentPage >= totalPages}
+                    className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    <ChevronLast size={18} />
+                  </button>
+                </div>
+              </div>
+            )}
 
-        {/* Pagination */}
-        {filteredUsers.length > ITEMS_PER_PAGE && (
-          <div className="flex items-center justify-between px-4 py-3 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
-            <div className="text-sm text-gray-500">
-              Showing {(currentPage - 1) * ITEMS_PER_PAGE + 1} -{" "}
-              {Math.min(currentPage * ITEMS_PER_PAGE, filteredUsers.length)} of{" "}
-              {filteredUsers.length}
+            {/* Legend */}
+            <div className="mt-4 flex flex-wrap items-center gap-4 text-sm text-gray-600 dark:text-gray-400">
+              <div className="flex items-center gap-2">
+                <span className="font-medium">Legend:</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-xs text-blue-600 font-medium">Check In</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-xs text-orange-600">Check Out</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <Clock className="w-3 h-3" />
+                <span className="text-xs">Working Minutes</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-green-600 font-bold text-xs">P</span>
+                <span className="text-xs">Present</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <Wifi className="w-3 h-3 text-green-500" />
+                <span className="text-xs">Active Now</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-gray-400 text-xs">-</span>
+                <span className="text-xs">Future Date / No Data</span>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setCurrentPage(1)}
-                disabled={currentPage === 1}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed"
-              >
-                <ChevronFirst size={18} />
-              </button>
-              <button
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                disabled={currentPage === 1}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed"
-              >
-                <ChevronLeft size={18} />
-              </button>
-              <span className="text-sm font-medium px-3">
-                Page {currentPage} of {totalPages}
-              </span>
-              <button
-                onClick={() => setCurrentPage((p) => p + 1)}
-                disabled={currentPage >= totalPages}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed"
-              >
-                <ChevronRight size={18} />
-              </button>
-              <button
-                onClick={() => setCurrentPage(totalPages)}
-                disabled={currentPage >= totalPages}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed"
-              >
-                <ChevronLast size={18} />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Legend */}
-        <div className="mt-4 flex flex-wrap items-center gap-4 text-sm text-gray-600 dark:text-gray-400">
-          <div className="flex items-center gap-2">
-            <span className="font-medium">Legend:</span>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-xs text-blue-600 font-medium">Check In</span>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-xs text-orange-600">Check Out</span>
-          </div>
-          <div className="flex items-center gap-1">
-            <Clock className="w-3 h-3" />
-            <span className="text-xs">Working Minutes</span>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-green-600 font-bold text-xs">P</span>
-            <span className="text-xs">Present</span>
-          </div>
-          <div className="flex items-center gap-1">
-            <Wifi className="w-3 h-3 text-green-500" />
-            <span className="text-xs">Active Now</span>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-gray-400 text-xs">-</span>
-            <span className="text-xs">Future Date / No Data</span>
-          </div>
-        </div>
           </>
         )}
 
@@ -3698,13 +3765,37 @@ export default function Attendance() {
                     <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
                       Shift (optional)
                     </label>
-                    <input
-                      type="text"
+                    <select
                       value={createShiftName}
-                      onChange={(e) => setCreateShiftName(e.target.value)}
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500"
-                      placeholder="e.g., General Shift"
-                    />
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCreateShiftName(val);
+                        if (!createAttendanceDate) return;
+                        if (val === 'General Shift') {
+                          setCreateCheckIn(`${createAttendanceDate}T09:00`);
+                          setCreateCheckOut(`${createAttendanceDate}T18:00`);
+                        } else if (val === 'Morning' || val === 'Shift A') {
+                          setCreateCheckIn(`${createAttendanceDate}T06:00`);
+                          setCreateCheckOut(`${createAttendanceDate}T14:00`);
+                        } else if (val === 'Afternoon' || val === 'Shift B') {
+                          setCreateCheckIn(`${createAttendanceDate}T14:00`);
+                          setCreateCheckOut(`${createAttendanceDate}T22:00`);
+                        } else if (val === 'Night' || val === 'Shift C') {
+                          const d = new Date(`${createAttendanceDate}T00:00:00`);
+                          d.setDate(d.getDate() + 1);
+                          const nextDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                          setCreateCheckIn(`${createAttendanceDate}T22:00`);
+                          setCreateCheckOut(`${nextDay}T06:00`);
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-800 focus:ring-2 focus:ring-primary-500"
+                    >
+                      <option value="">Select Shift (optional)</option>
+                      <option value="General Shift">General Shift (09:00 AM - 06:00 PM)</option>
+                      <option value="Morning">Morning / Shift A (06:00 AM - 02:00 PM)</option>
+                      <option value="Afternoon">Afternoon / Shift B (02:00 PM - 10:00 PM)</option>
+                      <option value="Night">Night / Shift C (10:00 PM - 06:00 AM)</option>
+                    </select>
                   </div>
                 </div>
 

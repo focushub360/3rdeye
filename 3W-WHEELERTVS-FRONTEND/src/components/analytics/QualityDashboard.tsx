@@ -1906,24 +1906,24 @@ export const QualityDashboard: React.FC = () => {
         opts?.previewOnly
           ? Promise.resolve(null)
           : apiClient.getPerformanceTable({
-              startDate,
-              endDate,
-              formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
-              limit: 500
-            }).catch(() => null)
+            startDate,
+            endDate,
+            formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+            limit: 500
+          }).catch(() => null)
       ]);
       const rawTracker = res?.data?.forms ? res.data : (res?.forms ? res : null);
       const trackerFormsList = (rawTracker?.forms && rawTracker.forms.length > 0)
         ? rawTracker.forms
         : (data?.formsSummary || []).map((f: any) => ({
-            id: f.id || f._id,
-            _id: f._id || f.id,
-            title: f.title,
-            ownerTenantName: f.ownerTenantName || f.tenantName,
-            dailyTotals: {},
-            topDefects: [],
-            dailyEfficiency: []
-          }));
+          id: f.id || f._id,
+          _id: f._id || f.id,
+          title: f.title,
+          ownerTenantName: f.ownerTenantName || f.tenantName,
+          dailyTotals: {},
+          topDefects: [],
+          dailyEfficiency: []
+        }));
       const trackerData = {
         forms: trackerFormsList,
         monthLabel: rawTracker?.monthLabel || ''
@@ -1958,9 +1958,10 @@ export const QualityDashboard: React.FC = () => {
       const filteredFormsSummary = selectedSet.size > 0
         ? (data?.formsSummary || []).filter(f => selectedSet.has(String(f.id)) || selectedSet.has(String(f._id)))
         : (data?.formsSummary || []);
+      const periodLabel = startDate && endDate ? `${startDate} to ${endDate}` : (trackerData.monthLabel || rangeTag);
       const wb = buildDefectTrackerWorkbook({
         forms: enrichedForms,
-        monthLabel: trackerData.monthLabel,
+        monthLabel: periodLabel,
         dashboardSummary: data?.summary,
         formsSummary: filteredFormsSummary
       });
@@ -1971,7 +1972,7 @@ export const QualityDashboard: React.FC = () => {
       try {
         base64 = await buildDefectTrackerBase64WithCharts({
           forms: enrichedForms,
-          monthLabel: trackerData.monthLabel,
+          monthLabel: periodLabel,
           dashboardSummary: data?.summary,
           formsSummary: filteredFormsSummary
         });
@@ -1984,6 +1985,159 @@ export const QualityDashboard: React.FC = () => {
       return { base64, fileName, wb };
     } catch (err) {
       console.error('Failed to generate defect tracker Excel:', err);
+      return { base64: '', fileName };
+    }
+  };
+
+  const generatePerformanceCycleExcelBase64 = async (opts?: { previewOnly?: boolean }) => {
+    const now = new Date();
+    const prevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 24);
+    const currMonth24 = new Date(now.getFullYear(), now.getMonth(), 24);
+    const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const cycleStart = fmt(prevMonth);
+    const cycleEnd = fmt(currMonth24);
+    const fileName = `Performance_Table_DayWise_${cycleStart}_to_${cycleEnd}.xlsx`;
+
+    try {
+      const [ptRes, qsRes]: any[] = await Promise.all([
+        apiClient.getPerformanceTable({
+          startDate: cycleStart,
+          endDate: cycleEnd,
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          limit: 500
+        }),
+        apiClient.getQualitySummary({
+          startDate: cycleStart,
+          endDate: cycleEnd,
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined
+        }).catch(() => null)
+      ]);
+
+      const users: any[] = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
+      const dayEntries: any[] = qsRes?.data?.dailyReviewEntries || qsRes?.dailyReviewEntries || data?.dailyReviewEntries || [];
+
+      const wb = XLSX.utils.book_new();
+
+      // Sheet 1: Performance Table (24th prev month to 24th current month)
+      let sumChecked = 0, sumDir = 0, sumRewAcc = 0, sumRewPend = 0, sumRej = 0, sumDisp = 0;
+      let sumBiwRev = 0, sumBiwAcc = 0, sumBiwRej = 0, sumBiwRew = 0;
+      let sumTvsRev = 0, sumTvsAcc = 0, sumTvsRej = 0, sumTvsRew = 0;
+      const ptDataRows: any[][] = [];
+      users.forEach((u: any) => {
+        const chk = u.totalChecked ?? u.totalSubmitted ?? 0;
+        const dir = u.directOk ?? u.accepted ?? 0;
+        const ra = u.reworkAccepted ?? 0;
+        const rp = u.reworkPending ?? 0;
+        const rej = u.rejected ?? 0;
+        const disp = u.dispatched ?? 0;
+        const bRev = u.biwTotalReviewed ?? ((u.biwAccepted || 0) + (u.biwRejected || 0) + (u.biwReworked || 0));
+        const bAcc = u.biwAccepted ?? 0;
+        const bRej = u.biwRejected ?? 0;
+        const bRew = u.biwReworked ?? 0;
+        const tRev = u.tvsTotalReviewed ?? ((u.tvsAccepted || 0) + (u.tvsRejected || 0) + (u.tvsReworked || 0));
+        const tAcc = u.tvsAccepted ?? 0;
+        const tRej = u.tvsRejected ?? 0;
+        const tRew = u.tvsReworked ?? 0;
+        sumChecked += chk; sumDir += dir; sumRewAcc += ra; sumRewPend += rp; sumRej += rej; sumDisp += disp;
+        sumBiwRev += bRev; sumBiwAcc += bAcc; sumBiwRej += bRej; sumBiwRew += bRew;
+        sumTvsRev += tRev; sumTvsAcc += tAcc; sumTvsRej += tRej; sumTvsRew += tRew;
+        ptDataRows.push([
+          u.name || u.username || 'Unknown',
+          u.tenantName || u.plantName || '',
+          chk, dir, ra, rp, rej, disp,
+          bRev, bAcc, bRej, bRew,
+          tRev, tAcc, tRej, tRew,
+          u.performanceScore != null ? `${u.performanceScore}%` : '-'
+        ]);
+      });
+
+      const ptRows: any[][] = [
+        [`Performance Table & Dashboard (${cycleStart} to ${cycleEnd})`],
+        ['Total Staff', users.length, 'Total Checked', sumChecked, 'Direct Ok', sumDir, 'Dispatched', sumDisp, 'BIW Reviewed', sumBiwRev, 'TVS Reviewed', sumTvsRev],
+        [],
+        [
+          'Inspector / User', 'Plant / Tenant', 'Total Checked', 'Direct Ok', 'Rework Accepted', 'Rework Pending',
+          'Rejected', 'Dispatched', 'BIW Reviewed', 'BIW Accepted', 'BIW Rejected', 'BIW Reworked',
+          'TVS Reviewed', 'TVS Accepted', 'TVS Rejected', 'TVS Reworked', 'Score %'
+        ],
+        ...ptDataRows,
+        [
+          'TOTAL', `${users.length} Staff`, sumChecked, sumDir, sumRewAcc, sumRewPend, sumRej, sumDisp,
+          sumBiwRev, sumBiwAcc, sumBiwRej, sumBiwRew, sumTvsRev, sumTvsAcc, sumTvsRej, sumTvsRew,
+          sumChecked > 0 ? `${Math.round((sumDir / sumChecked) * 100)}%` : '-'
+        ]
+      ];
+      const wsPt = XLSX.utils.aoa_to_sheet(ptRows);
+      wsPt['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 16 } }];
+      wsPt['!cols'] = [{ wch: 24 }, { wch: 16 }, ...Array(15).fill({ wch: 15 })];
+      const styleBanner = { font: { bold: true, sz: 12, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '1E3A8A' } }, alignment: { horizontal: 'left', vertical: 'center' } };
+      const styleSubBold = { font: { bold: true, sz: 10, color: { rgb: '1E293B' } }, fill: { fgColor: { rgb: 'E0E7FF' } }, alignment: { horizontal: 'center', vertical: 'center' } };
+      const styleHdr = { font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '334155' } }, alignment: { horizontal: 'center', vertical: 'center', wrapText: true } };
+      const styleTot = { font: { bold: true, sz: 10, color: { rgb: '0F172A' } }, fill: { fgColor: { rgb: 'FEF08A' } }, alignment: { horizontal: 'center', vertical: 'center' } };
+      for (let c = 0; c <= 16; c++) {
+        const c0 = XLSX.utils.encode_cell({ r: 0, c }); if (wsPt[c0]) wsPt[c0].s = styleBanner;
+        const c1 = XLSX.utils.encode_cell({ r: 1, c }); if (wsPt[c1]) wsPt[c1].s = styleSubBold;
+        const c3 = XLSX.utils.encode_cell({ r: 3, c }); if (wsPt[c3]) wsPt[c3].s = styleHdr;
+        const cLast = XLSX.utils.encode_cell({ r: ptRows.length - 1, c }); if (wsPt[cLast]) wsPt[cLast].s = styleTot;
+      }
+      XLSX.utils.book_append_sheet(wb, wsPt, 'Performance Table');
+
+      // Sheet 2: Day-Wise Contribution
+      const dwRows: any[][] = [
+        [`Day-Wise BIW & TVS Contribution (${cycleStart} to ${cycleEnd})`],
+        [],
+        ['Date', 'Form / Tenant', 'BIW Entered', 'BIW Acc', 'BIW Rej', 'BIW Rew', 'TVS Entered', 'TVS Acc', 'TVS Rej', 'TVS Rew', 'Total']
+      ];
+      let dwBiwEnt = 0, dwBiwAcc = 0, dwBiwRej = 0, dwBiwRew = 0, dwTvsEnt = 0, dwTvsAcc = 0, dwTvsRej = 0, dwTvsRew = 0;
+      dayEntries.forEach((d: any) => {
+        const dateLabel = d.date || d._id || '';
+        const biwEnt = d.biwEntered ?? d.biwCount ?? 0;
+        const biwAcc = d.biwAccepted ?? 0;
+        const biwRej = d.biwRejected ?? 0;
+        const biwRew = d.biwReworked ?? 0;
+        const tvsEnt = d.tvsEntered ?? d.tvsCount ?? 0;
+        const tvsAcc = d.tvsAccepted ?? 0;
+        const tvsRej = d.tvsRejected ?? 0;
+        const tvsRew = d.tvsReworked ?? 0;
+        dwBiwEnt += biwEnt; dwBiwAcc += biwAcc; dwBiwRej += biwRej; dwBiwRew += biwRew;
+        dwTvsEnt += tvsEnt; dwTvsAcc += tvsAcc; dwTvsRej += tvsRej; dwTvsRew += tvsRew;
+        dwRows.push([
+          dateLabel,
+          d.formTitle || d.tenantName || 'All',
+          biwEnt,
+          biwAcc,
+          biwRej,
+          biwRew,
+          tvsEnt,
+          tvsAcc,
+          tvsRej,
+          tvsRew,
+          biwEnt + tvsEnt
+        ]);
+      });
+      dwRows.push([
+        'TOTAL', `${dayEntries.length} Days`,
+        dwBiwEnt, dwBiwAcc, dwBiwRej, dwBiwRew,
+        dwTvsEnt, dwTvsAcc, dwTvsRej, dwTvsRew,
+        dwBiwEnt + dwTvsEnt
+      ]);
+      const wsDw = XLSX.utils.aoa_to_sheet(dwRows);
+      wsDw['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 10 } }];
+      wsDw['!cols'] = [{ wch: 16 }, { wch: 26 }, ...Array(9).fill({ wch: 13 })];
+      for (let c = 0; c <= 10; c++) {
+        const c0 = XLSX.utils.encode_cell({ r: 0, c }); if (wsDw[c0]) wsDw[c0].s = styleBanner;
+        const c2 = XLSX.utils.encode_cell({ r: 2, c }); if (wsDw[c2]) wsDw[c2].s = styleHdr;
+        const cLast = XLSX.utils.encode_cell({ r: dwRows.length - 1, c }); if (wsDw[cLast]) wsDw[cLast].s = styleTot;
+      }
+      XLSX.utils.book_append_sheet(wb, wsDw, 'Day-Wise Contribution');
+
+      if (opts?.previewOnly) {
+        return { base64: '', fileName, wb };
+      }
+      const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+      return { base64, fileName, wb };
+    } catch (err) {
+      console.error('Failed to generate Performance & Day-Wise Excel:', err);
       return { base64: '', fileName };
     }
   };
@@ -2014,16 +2168,50 @@ export const QualityDashboard: React.FC = () => {
       ]);
 
       const rawTracker = trackerRes?.data?.forms ? trackerRes.data : (trackerRes?.forms ? trackerRes : null);
+      const fallbackTopDefects = [
+        ...(Array.isArray(data?.defectBreakdown) ? data.defectBreakdown : []),
+        ...(Array.isArray(data?.biwDefectBreakdown) ? data.biwDefectBreakdown : [])
+      ]
+        .map((d: any) => ({
+          name: String(d.defectName || d.name || d.title || d._id || 'Defect'),
+          qty: Number(d.count ?? d.qty ?? d.total ?? ((d.rejectedCount || 0) + (d.reworkCount || 0)))
+        }))
+        .filter((d) => d.qty > 0)
+        .sort((a, b) => b.qty - a.qty)
+        .slice(0, 10);
+
+      const fallbackDailyTotals: Record<number, number> = {};
+      const trendSource = Array.isArray(data?.reworkTrend) && data.reworkTrend.length > 0
+        ? data.reworkTrend
+        : (Array.isArray(data?.dailyTrend) && data.dailyTrend.length > 0
+            ? data.dailyTrend
+            : (Array.isArray(data?.performanceTrend) ? data.performanceTrend : []));
+      trendSource.forEach((d: any) => {
+        const dt = d.date ? new Date(d.date) : null;
+        if (dt && !Number.isNaN(dt.getTime())) {
+          const day = dt.getDate();
+          const cnt = Number(d.reworkCount ?? d.rejectedCount ?? d.defects ?? d.biwDefects ?? d.count ?? 0);
+          if (cnt > 0) fallbackDailyTotals[day] = (fallbackDailyTotals[day] || 0) + cnt;
+        }
+      });
+
       const trackerFormsList = (rawTracker?.forms && rawTracker.forms.length > 0)
-        ? rawTracker.forms
+        ? rawTracker.forms.map((f: any) => {
+          const hasDaily = Object.values(f.dailyTotals || {}).some((v: any) => Number(v) > 0);
+          return {
+            ...f,
+            dailyTotals: hasDaily ? f.dailyTotals : fallbackDailyTotals,
+            topDefects: Array.isArray(f.topDefects) && f.topDefects.length > 0 ? f.topDefects : fallbackTopDefects
+          };
+        })
         : (data?.formsSummary || []).map((f: any) => ({
-            id: f.id || f._id,
-            _id: f._id || f.id,
-            title: f.title,
-            dailyTotals: {},
-            topDefects: [],
-            dailyEfficiency: []
-          }));
+          id: f.id || f._id,
+          _id: f._id || f.id,
+          title: f.title,
+          dailyTotals: fallbackDailyTotals,
+          topDefects: fallbackTopDefects,
+          dailyEfficiency: []
+        }));
       const trackerData = {
         forms: trackerFormsList,
         monthLabel: rawTracker?.monthLabel || ''
@@ -2246,22 +2434,20 @@ export const QualityDashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setReviewBreakdownTab('forms')}
-                className={`px-2.5 py-1 rounded-md transition-all ${
-                  reviewBreakdownTab === 'forms'
+                className={`px-2.5 py-1 rounded-md transition-all ${reviewBreakdownTab === 'forms'
                     ? 'bg-white text-purple-700 shadow-xs font-bold'
                     : 'text-gray-600 hover:text-gray-900'
-                }`}
+                  }`}
               >
                 Form-Wise
               </button>
               <button
                 type="button"
                 onClick={() => setReviewBreakdownTab('tenants')}
-                className={`px-2.5 py-1 rounded-md transition-all ${
-                  reviewBreakdownTab === 'tenants'
+                className={`px-2.5 py-1 rounded-md transition-all ${reviewBreakdownTab === 'tenants'
                     ? 'bg-white text-purple-700 shadow-xs font-bold'
                     : 'text-gray-600 hover:text-gray-900'
-                }`}
+                  }`}
               >
                 Tenant-Wise
               </button>
@@ -2316,30 +2502,30 @@ export const QualityDashboard: React.FC = () => {
                   const tenantRows = day.tenants && day.tenants.length > 0
                     ? day.tenants
                     : Object.values(
-                        (day.forms || []).reduce((acc: Record<string, {
-                          tenantName: string;
-                          biwCount: number; biwAccepted: number; biwRejected: number; biwReworked: number;
-                          tvsCount: number; tvsAccepted: number; tvsRejected: number; tvsReworked: number;
-                        }>, f) => {
-                          const tn = f.tenantName || 'Unknown Plant';
-                          if (!acc[tn]) {
-                            acc[tn] = {
-                              tenantName: tn,
-                              biwCount: 0, biwAccepted: 0, biwRejected: 0, biwReworked: 0,
-                              tvsCount: 0, tvsAccepted: 0, tvsRejected: 0, tvsReworked: 0
-                            };
-                          }
-                          acc[tn].biwCount += f.biwCount || 0;
-                          acc[tn].biwAccepted += f.biwAccepted || 0;
-                          acc[tn].biwRejected += f.biwRejected || 0;
-                          acc[tn].biwReworked += f.biwReworked || 0;
-                          acc[tn].tvsCount += f.tvsCount || 0;
-                          acc[tn].tvsAccepted += f.tvsAccepted || 0;
-                          acc[tn].tvsRejected += f.tvsRejected || 0;
-                          acc[tn].tvsReworked += f.tvsReworked || 0;
-                          return acc;
-                        }, {})
-                      ).sort((a, b) => (b.biwCount + b.tvsCount) - (a.biwCount + a.tvsCount));
+                      (day.forms || []).reduce((acc: Record<string, {
+                        tenantName: string;
+                        biwCount: number; biwAccepted: number; biwRejected: number; biwReworked: number;
+                        tvsCount: number; tvsAccepted: number; tvsRejected: number; tvsReworked: number;
+                      }>, f) => {
+                        const tn = f.tenantName || 'Unknown Plant';
+                        if (!acc[tn]) {
+                          acc[tn] = {
+                            tenantName: tn,
+                            biwCount: 0, biwAccepted: 0, biwRejected: 0, biwReworked: 0,
+                            tvsCount: 0, tvsAccepted: 0, tvsRejected: 0, tvsReworked: 0
+                          };
+                        }
+                        acc[tn].biwCount += f.biwCount || 0;
+                        acc[tn].biwAccepted += f.biwAccepted || 0;
+                        acc[tn].biwRejected += f.biwRejected || 0;
+                        acc[tn].biwReworked += f.biwReworked || 0;
+                        acc[tn].tvsCount += f.tvsCount || 0;
+                        acc[tn].tvsAccepted += f.tvsAccepted || 0;
+                        acc[tn].tvsRejected += f.tvsRejected || 0;
+                        acc[tn].tvsReworked += f.tvsReworked || 0;
+                        return acc;
+                      }, {})
+                    ).sort((a, b) => (b.biwCount + b.tvsCount) - (a.biwCount + a.tvsCount));
 
                   const childCount = reviewBreakdownTab === 'forms' ? (day.forms || []).length : tenantRows.length;
 
@@ -5762,12 +5948,13 @@ export const QualityDashboard: React.FC = () => {
         formIds={selectedFormIds}
         formTitle={combinedReportTitle}
         analyticsData={data?.summary}
-        onFilterChange={(fid, timeRange, startD, endD) => {
-          setSelectedFormIds(fid === 'all' ? [] : [fid]);
+        onFilterChange={(fids, timeRange, startD, endD) => {
+          setSelectedFormIds(fids);
           if (timeRange === 'today') setDateRange('1d');
           else if (timeRange === 'yesterday') setDateRange('yesterday');
           else if (timeRange === 'last7') setDateRange('7d');
-          else if (timeRange === 'last30' || timeRange === 'all') setDateRange('30d');
+          else if (timeRange === 'last30') setDateRange('30d');
+          else if (timeRange === 'all') setDateRange('all');
           else if (timeRange === 'custom') {
             if (startD) setCustomStartDate(startD);
             if (endD) setCustomEndDate(endD);
@@ -5799,6 +5986,12 @@ export const QualityDashboard: React.FC = () => {
             label: 'Attendance (.xlsx)',
             description: 'Attendance summary with Vendor Name, Shift Allotment, Present/Absent, Hours, OT Hrs (8h=1d), and Performance Score.',
             generate: generateAttendanceReportBase64
+          },
+          {
+            id: 'performance_cycle',
+            label: 'Performance & Day-Wise (.xlsx)',
+            description: '24th prev month to 24th this month: Performance Table + Day-Wise BIW & TVS Contribution.',
+            generate: generatePerformanceCycleExcelBase64
           }
         ]}
       />

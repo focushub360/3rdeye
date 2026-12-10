@@ -565,7 +565,7 @@ export const removeAdminFromTenant = async (req, res) => {
       isActive: true
     });
 
-    if (adminCount <= 1) {
+    if (requestingUser.role !== 'superadmin' && adminCount <= 1) {
       return res.status(400).json({ 
         success: false, 
         message: "Cannot remove the last administrator from a tenant" 

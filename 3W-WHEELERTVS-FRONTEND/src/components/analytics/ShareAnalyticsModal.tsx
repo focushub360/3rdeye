@@ -44,7 +44,7 @@ interface ShareAnalyticsModalProps {
   customExcelGenerator?: () => Promise<{ base64: string; fileName: string; wb?: any }> | { base64: string; fileName: string; wb?: any };
   reportTemplates?: ReportTemplateOption[];
   formIds?: string[];
-  onFilterChange?: (formId: string, timeRange: string, startDate?: string, endDate?: string) => void;
+  onFilterChange?: (formIds: string[], timeRange: string, startDate?: string, endDate?: string) => void;
 }
 
 export interface InviteItem {
@@ -179,14 +179,14 @@ export function generateResponsesTabExcelBase64(
     responsesList.forEach((resp: any) => {
       const answers = resp.answers || {};
       const chassisNo = getChassisVal(answers, resp);
-      
+
       const reviewStatus = resp.review?.status || resp.biwReview?.status || (resp.isApproved ? "Approved" : "Pending");
       const reviewer = resp.review?.reviewer || resp.review?.name || resp.biwReview?.reviewer || resp.reviewedBy || "-";
       const remarks = resp.review?.remark || resp.review?.reason || resp.reworkReason || resp.biwReview?.remark || "-";
-      
+
       const rawDate = resp.createdAt || resp.timestamp || resp.fallbackTimestamp;
       const dateStr = rawDate ? new Date(rawDate).toLocaleString() : "-";
-      
+
       const row: any[] = [
         dateStr,
         resp.submittedBy || resp.createdBy || resp.inspectorName || "Anonymous",
@@ -440,7 +440,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           cc: Array.isArray(parsed?.cc) ? parsed.cc : []
         };
       }
-    } catch {}
+    } catch { }
     return { to: [], cc: [] };
   });
 
@@ -462,10 +462,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         };
         try {
           localStorage.setItem(SUGGESTIONS_KEY, JSON.stringify(updated));
-        } catch {}
+        } catch { }
         return updated;
       });
-    } catch {}
+    } catch { }
   };
 
   useEffect(() => {
@@ -480,7 +480,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
             .filter((f) => f.id && f.title)
         );
       }
-    }).catch(() => {});
+    }).catch(() => { });
     if (!formId) return;
     apiClient.getAutoSendConfig(formId).then((res: any) => {
       const cfg = res?.data || res;
@@ -515,7 +515,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           ]);
         }
       }
-    }).catch(() => {});
+    }).catch(() => { });
   }, [isOpen, formId]);
 
   const handleSaveAutoSchedule = async (enableFlag: boolean = true) => {
@@ -563,7 +563,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
   // Local responses and schema fallback
   const [localResponses, setLocalResponses] = useState<any[]>(responses);
-  const [filterFormId, setFilterFormId] = useState<string>('all');
+  const [filterFormIds, setFilterFormIds] = useState<string[]>([]);
+  const [showFormMultiDropdown, setShowFormMultiDropdown] = useState(false);
   const [filterTimeRange, setFilterTimeRange] = useState<'all' | 'today' | 'yesterday' | 'last7' | 'last30' | 'custom'>('all');
   const [filterStartDate, setFilterStartDate] = useState<string>('');
   const [filterEndDate, setFilterEndDate] = useState<string>('');
@@ -592,9 +593,9 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
   const filteredLocalResponses = React.useMemo(() => {
     return (localResponses || []).filter((r: any) => {
-      if (filterFormId !== 'all') {
+      if (filterFormIds.length > 0) {
         const fid = String(r.formId || r.questionId || '');
-        if (fid !== filterFormId) return false;
+        if (!filterFormIds.includes(fid)) return false;
       }
       if (filterTimeRange !== 'all') {
         const rawDate = r.createdAt || r.submittedAt || r.timestamp;
@@ -622,7 +623,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       }
       return true;
     });
-  }, [localResponses, filterFormId, filterTimeRange, filterStartDate, filterEndDate]);
+  }, [localResponses, filterFormIds, filterTimeRange, filterStartDate, filterEndDate]);
   const [localForm, setLocalForm] = useState<any>(formSchema);
 
   // Sync props or fetch if missing
@@ -1146,7 +1147,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col border border-gray-100 dark:border-gray-700 overflow-hidden">
+      <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-[95vw] max-w-6xl max-h-[92vh] flex flex-col border border-gray-100 dark:border-gray-700 overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4.5 border-b border-gray-200 dark:border-gray-700 bg-slate-50/80 dark:bg-gray-800/80">
           <div className="flex items-center gap-3.5">
@@ -1195,7 +1196,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {/* Forms & Time Filter inside Modal for easy monitoring & sending */}
-          <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-gray-700 bg-slate-50/80 dark:bg-gray-800/50 space-y-2.5">
+          <div className="p-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-800/60 bg-gradient-to-br from-indigo-50/80 via-white to-emerald-50/60 dark:from-indigo-950/30 dark:via-gray-900 dark:to-emerald-950/20 shadow-xs space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
                 Filter Reports (Forms &amp; Time)
@@ -1207,26 +1208,70 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
+              <div className="relative">
                 <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
-                  Form
+                  Forms (Multi-Select)
                 </label>
-                <select
-                  value={filterFormId}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setFilterFormId(val);
-                    onFilterChange?.(val, filterTimeRange, filterStartDate, filterEndDate);
-                  }}
-                  className="w-full px-3 py-1.5 text-xs font-semibold border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                <button
+                  type="button"
+                  onClick={() => setShowFormMultiDropdown(v => !v)}
+                  className="w-full px-3 py-1.5 text-xs font-semibold border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 flex items-center justify-between gap-2"
                 >
-                  <option value="all">All Forms ({availableFormsList.length})</option>
-                  {availableFormsList.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.title}
-                    </option>
-                  ))}
-                </select>
+                  <span className="truncate">
+                    {filterFormIds.length === 0
+                      ? `All Forms (${availableFormsList.length})`
+                      : filterFormIds.length === 1
+                        ? (availableFormsList.find(f => f.id === filterFormIds[0])?.title || '1 Form Selected')
+                        : `${filterFormIds.length} Forms Selected`}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0 text-gray-500" />
+                </button>
+                {showFormMultiDropdown && (
+                  <div className="absolute left-0 right-0 mt-1 z-50 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg p-2 max-h-56 overflow-y-auto space-y-1">
+                    <div className="flex items-center justify-between px-2 py-1 border-b border-gray-100 dark:border-gray-800 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFilterFormIds([]);
+                          onFilterChange?.([], filterTimeRange, filterStartDate, filterEndDate);
+                        }}
+                        className="text-indigo-600 dark:text-indigo-400 hover:underline"
+                      >
+                        All Forms
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowFormMultiDropdown(false)}
+                        className="text-gray-500 hover:text-gray-800 dark:hover:text-gray-200"
+                      >
+                        Done
+                      </button>
+                    </div>
+                    {availableFormsList.map((f) => {
+                      const checked = filterFormIds.includes(f.id);
+                      return (
+                        <label
+                          key={f.id}
+                          className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer text-xs text-gray-800 dark:text-gray-200"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              const next = checked
+                                ? filterFormIds.filter(id => id !== f.id)
+                                : [...filterFormIds, f.id];
+                              setFilterFormIds(next);
+                              onFilterChange?.(next, filterTimeRange, filterStartDate, filterEndDate);
+                            }}
+                            className="w-3.5 h-3.5 rounded text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span className="truncate">{f.title}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
@@ -1237,11 +1282,11 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   onChange={(e) => {
                     const val = e.target.value as any;
                     setFilterTimeRange(val);
-                    onFilterChange?.(filterFormId, val, filterStartDate, filterEndDate);
+                    onFilterChange?.(filterFormIds, val, filterStartDate, filterEndDate);
                   }}
                   className="w-full px-3 py-1.5 text-xs font-semibold border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
                 >
-                  <option value="all">All Loaded Period</option>
+                  <option value="all">All Time</option>
                   <option value="today">Today</option>
                   <option value="yesterday">Yesterday</option>
                   <option value="last7">Last 7 Days</option>
@@ -1258,7 +1303,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   onChange={(e) => {
                     const val = e.target.value;
                     setFilterStartDate(val);
-                    onFilterChange?.(filterFormId, filterTimeRange, val, filterEndDate);
+                    onFilterChange?.(filterFormIds, filterTimeRange, val, filterEndDate);
                   }}
                   className="px-3 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
                 />
@@ -1268,14 +1313,14 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   onChange={(e) => {
                     const val = e.target.value;
                     setFilterEndDate(val);
-                    onFilterChange?.(filterFormId, filterTimeRange, filterStartDate, val);
+                    onFilterChange?.(filterFormIds, filterTimeRange, filterStartDate, val);
                   }}
                   className="px-3 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
                 />
               </div>
             )}
           </div>
-          
+
           {/* SHARE CONTENT FORMAT */}
           {reportTemplates && reportTemplates.length > 0 ? (
             <div className="space-y-3">
@@ -1292,11 +1337,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setMergeExcelsIntoOne(v => !v)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                      mergeExcelsIntoOne
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${mergeExcelsIntoOne
                         ? 'bg-emerald-600 text-white border-emerald-600'
                         : 'border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800'
-                    }`}
+                      }`}
                     title="Combine all selected .xlsx reports into 1 single Excel workbook"
                   >
                     {mergeExcelsIntoOne ? '✓ Combined into 1 Excel' : 'Merge Excels (1 File)'}
@@ -1333,7 +1377,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 {reportTemplates.map((tpl) => {
                   const isChecked = selectedTemplateIds.includes(tpl.id);
                   const isPpt = tpl.id.includes('ppt');
@@ -1379,13 +1423,12 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                           return [...prev, tpl.id];
                         });
                       }}
-                      className={`p-3.5 rounded-xl border cursor-pointer transition-all flex flex-col justify-between gap-2.5 ${
-                        isDragTarget
+                      className={`p-3.5 rounded-xl border cursor-pointer transition-all flex flex-col justify-between gap-2.5 ${isDragTarget
                           ? 'border-blue-500 ring-2 ring-blue-500/40 bg-blue-50/70 dark:bg-blue-950/40'
                           : isChecked
                             ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/35 dark:border-emerald-600 ring-2 ring-emerald-500/15 shadow-2xs'
                             : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/60'
-                      }`}
+                        }`}
                     >
                       <div className="flex items-start gap-2.5">
                         <input
@@ -1446,144 +1489,142 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               </div>
             </div>
           ) : (
-          <div>
-            <label className="block text-sm font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200 mb-2.5">
-              Share Content Format
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {[
-                {
-                  id: 'excel',
-                  label: 'Excel Responses Sheet (.xlsx)',
-                  sublabel: 'Live responses table & questions attached as Excel',
-                  icon: FileSpreadsheet,
-                  color: 'text-emerald-600 dark:text-emerald-400',
-                  badge: 'Recommended'
-                },
-                {
-                  id: 'all',
-                  label: 'All Formats (Excel + PDF + Link)',
-                  sublabel: 'Includes Excel workbook, PDF report, & login link',
-                  icon: Layers,
-                  color: 'text-indigo-600 dark:text-indigo-400'
-                },
-                {
-                  id: 'pdf',
-                  label: 'PDF Report Only',
-                  sublabel: 'A4 formatted PDF quality metrics report',
-                  icon: FileText,
-                  color: 'text-blue-600 dark:text-blue-400'
-                },
-                {
-                  id: 'link',
-                  label: 'Dashboard Link Only',
-                  sublabel: 'Secure access link with one-time verification',
-                  icon: Send,
-                  color: 'text-purple-600 dark:text-purple-400'
-                }
-              ].map((mode) => {
-                const Icon = mode.icon;
-                const isSelected = shareMode === mode.id;
-                return (
-                  <label
-                    key={mode.id}
-                    onClick={() => setShareMode(mode.id as any)}
-                    className={`flex items-start gap-3.5 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                      isSelected
-                        ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 dark:border-emerald-600 ring-2 ring-emerald-500/20 shadow-xs'
-                        : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/60'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="shareMode"
-                      checked={isSelected}
-                      onChange={() => setShareMode(mode.id as any)}
-                      className="mt-1 w-4 h-4 text-emerald-600 focus:ring-emerald-500"
-                    />
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2">
-                        <Icon className={`w-5 h-5 ${mode.color}`} />
-                        <span className="text-sm font-bold text-gray-900 dark:text-white">
-                          {mode.label}
-                        </span>
-                        {mode.badge && (
-                          <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200">
-                            {mode.badge}
+            <div>
+              <label className="block text-sm font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200 mb-2.5">
+                Share Content Format
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[
+                  {
+                    id: 'excel',
+                    label: 'Excel Responses Sheet (.xlsx)',
+                    sublabel: 'Live responses table & questions attached as Excel',
+                    icon: FileSpreadsheet,
+                    color: 'text-emerald-600 dark:text-emerald-400',
+                    badge: 'Recommended'
+                  },
+                  {
+                    id: 'all',
+                    label: 'All Formats (Excel + PDF + Link)',
+                    sublabel: 'Includes Excel workbook, PDF report, & login link',
+                    icon: Layers,
+                    color: 'text-indigo-600 dark:text-indigo-400'
+                  },
+                  {
+                    id: 'pdf',
+                    label: 'PDF Report Only',
+                    sublabel: 'A4 formatted PDF quality metrics report',
+                    icon: FileText,
+                    color: 'text-blue-600 dark:text-blue-400'
+                  },
+                  {
+                    id: 'link',
+                    label: 'Dashboard Link Only',
+                    sublabel: 'Secure access link with one-time verification',
+                    icon: Send,
+                    color: 'text-purple-600 dark:text-purple-400'
+                  }
+                ].map((mode) => {
+                  const Icon = mode.icon;
+                  const isSelected = shareMode === mode.id;
+                  return (
+                    <label
+                      key={mode.id}
+                      onClick={() => setShareMode(mode.id as any)}
+                      className={`flex items-start gap-3.5 p-3.5 rounded-xl border cursor-pointer transition-all ${isSelected
+                          ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 dark:border-emerald-600 ring-2 ring-emerald-500/20 shadow-xs'
+                          : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/60'
+                        }`}
+                    >
+                      <input
+                        type="radio"
+                        name="shareMode"
+                        checked={isSelected}
+                        onChange={() => setShareMode(mode.id as any)}
+                        className="mt-1 w-4 h-4 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2">
+                          <Icon className={`w-5 h-5 ${mode.color}`} />
+                          <span className="text-sm font-bold text-gray-900 dark:text-white">
+                            {mode.label}
                           </span>
-                        )}
+                          {mode.badge && (
+                            <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200">
+                              {mode.badge}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-gray-600 dark:text-gray-300 font-medium mt-1 leading-normal">
+                          {mode.sublabel}
+                        </p>
                       </div>
-                      <p className="text-xs text-gray-600 dark:text-gray-300 font-medium mt-1 leading-normal">
-                        {mode.sublabel}
-                      </p>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-
-            {/* Auto-attached confirmation banner */}
-            {(shareMode === 'excel' || shareMode === 'all') && (
-              <div className="mt-3.5 p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-2.5 text-sm text-emerald-900 dark:text-emerald-100">
-                {reportTemplates && reportTemplates.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-emerald-200/80 dark:border-emerald-800/60">
-                    <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 mr-1">
-                      Excel Format:
-                    </span>
-                    {reportTemplates.map(tpl => {
-                      const active = (activeTemplate?.id || '') === tpl.id;
-                      return (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedTemplateId(tpl.id);
-                            setPreviewWorkbook(null);
-                          }}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-emerald-600 text-white shadow-2xs'
-                              : 'bg-white dark:bg-gray-800 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
-                          }`}
-                        >
-                          {tpl.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 flex-1">
-                    <FileSpreadsheet className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                    <div className="flex-1">
-                      <strong>{activeTemplate ? activeTemplate.label : (customExcelGenerator ? 'Auto-Generated Daily Report Excel:' : 'Auto-Generated Responses Sheet:')}</strong>{' '}
-                      Live data (
-                      <span className="font-bold underline">
-                        {customExcelGenerator ? (analyticsData?.totalChecked ?? responsesCount) : responsesCount} inspection record{(customExcelGenerator ? (analyticsData?.totalChecked ?? responsesCount) : responsesCount) === 1 ? '' : 's'}
-                      </span>
-                      ) will be attached to the email.
-                      <span className="block text-xs font-medium text-emerald-700 dark:text-emerald-300 mt-1 leading-normal">
-                        {activeTemplate
-                          ? activeTemplate.description
-                          : customExcelGenerator
-                            ? 'Includes Summary sheet + per-form shift & defect breakdown tabs.'
-                            : 'No file selection needed — the system compiles all inspection answers, chassis numbers, and defects straight away!'}
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handlePreviewExcel}
-                    disabled={previewLoading}
-                    className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-gray-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {previewLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
-                    Preview Excel
-                  </button>
-                </div>
+                    </label>
+                  );
+                })}
               </div>
-            )}
-          </div>
+
+              {/* Auto-attached confirmation banner */}
+              {(shareMode === 'excel' || shareMode === 'all') && (
+                <div className="mt-3.5 p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-2.5 text-sm text-emerald-900 dark:text-emerald-100">
+                  {reportTemplates && reportTemplates.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-emerald-200/80 dark:border-emerald-800/60">
+                      <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 mr-1">
+                        Excel Format:
+                      </span>
+                      {reportTemplates.map(tpl => {
+                        const active = (activeTemplate?.id || '') === tpl.id;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedTemplateId(tpl.id);
+                              setPreviewWorkbook(null);
+                            }}
+                            className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${active
+                                ? 'bg-emerald-600 text-white shadow-2xs'
+                                : 'bg-white dark:bg-gray-800 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
+                              }`}
+                          >
+                            {tpl.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 flex-1">
+                      <FileSpreadsheet className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                      <div className="flex-1">
+                        <strong>{activeTemplate ? activeTemplate.label : (customExcelGenerator ? 'Auto-Generated Daily Report Excel:' : 'Auto-Generated Responses Sheet:')}</strong>{' '}
+                        Live data (
+                        <span className="font-bold underline">
+                          {customExcelGenerator ? (analyticsData?.totalChecked ?? responsesCount) : responsesCount} inspection record{(customExcelGenerator ? (analyticsData?.totalChecked ?? responsesCount) : responsesCount) === 1 ? '' : 's'}
+                        </span>
+                        ) will be attached to the email.
+                        <span className="block text-xs font-medium text-emerald-700 dark:text-emerald-300 mt-1 leading-normal">
+                          {activeTemplate
+                            ? activeTemplate.description
+                            : customExcelGenerator
+                              ? 'Includes Summary sheet + per-form shift & defect breakdown tabs.'
+                              : 'No file selection needed — the system compiles all inspection answers, chassis numbers, and defects straight away!'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handlePreviewExcel}
+                      disabled={previewLoading}
+                      className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-gray-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {previewLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
+                      Preview Excel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {/* RECIPIENTS SECTION */}
@@ -1900,11 +1941,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                 return (
                   <label
                     key={channel.id}
-                    className={`flex items-center gap-2.5 px-4 py-2.5 rounded-xl border cursor-pointer transition-all ${
-                      isChecked
+                    className={`flex items-center gap-2.5 px-4 py-2.5 rounded-xl border cursor-pointer transition-all ${isChecked
                         ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40 dark:border-indigo-700 shadow-xs'
                         : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
-                    }`}
+                      }`}
                   >
                     <input
                       type="checkbox"
@@ -1949,11 +1989,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     Schedule Auto-Mail (IST)
                   </span>
                   {autoMailHasSaved && (
-                    <span className={`px-2 py-0.5 text-[10px] font-bold rounded-full uppercase ${
-                      autoMailEnabled
+                    <span className={`px-2 py-0.5 text-[10px] font-bold rounded-full uppercase ${autoMailEnabled
                         ? 'bg-emerald-600 text-white'
                         : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300'
-                    }`}>
+                      }`}>
                       {autoMailEnabled ? 'Active' : 'Paused'}
                     </span>
                   )}
@@ -1961,11 +2000,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     type="button"
                     onClick={() => setShowScheduleInfo(v => !v)}
                     title="View schedule details, next send countdown, and recipients"
-                    className={`p-1 rounded-full transition-colors cursor-pointer ${
-                      showScheduleInfo
+                    className={`p-1 rounded-full transition-colors cursor-pointer ${showScheduleInfo
                         ? 'bg-indigo-600 text-white'
                         : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
-                    }`}
+                      }`}
                   >
                     <Info className="w-4 h-4" />
                   </button>
@@ -2138,28 +2176,26 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           )}
 
           {/* Automation Queue & Sent Mail Log */}
-          <div className="p-4 rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/70 space-y-3">
+          <div className="p-4 rounded-2xl border border-indigo-200/70 dark:border-gray-700 bg-gradient-to-br from-slate-50/90 via-white to-indigo-50/50 dark:from-gray-900 dark:via-gray-900 dark:to-indigo-950/20 shadow-xs space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setAutoSendActivityTab('queue')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                    autoSendActivityTab === 'queue'
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${autoSendActivityTab === 'queue'
                       ? 'bg-white dark:bg-gray-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                       : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
-                  }`}
+                    }`}
                 >
                   Mail in Queue ({autoSendQueue.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setAutoSendActivityTab('sent')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                    autoSendActivityTab === 'sent'
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${autoSendActivityTab === 'sent'
                       ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-xs'
                       : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
-                  }`}
+                    }`}
                 >
                   Sent Mails ({autoSendSentHistory.length})
                 </button>
@@ -2230,11 +2266,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                       </div>
                     </div>
                     <span
-                      className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                        h.status === 'failed'
+                      className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${h.status === 'failed'
                           ? 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
                           : 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
-                      }`}
+                        }`}
                     >
                       {h.status || 'sent'}
                     </span>
@@ -2326,13 +2361,12 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                           const nextWb = unifiedPreview[tpl.id]?.wb;
                           if (nextWb?.SheetNames?.length) setActivePreviewSheet(nextWb.SheetNames[0]);
                         }}
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
-                          isTabActive
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${isTabActive
                             ? tabIsPpt
                               ? 'bg-rose-600 text-white shadow-sm'
                               : 'bg-emerald-600 text-white shadow-sm'
                             : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700'
-                        }`}
+                          }`}
                       >
                         {tabIsPpt ? <FileText className="w-3.5 h-3.5" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
                         {tpl.label}
@@ -2349,9 +2383,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     type="button"
                     onClick={() => handleDownloadUnifiedItem(activeUnifiedTab)}
                     disabled={downloadingPreview}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                      isPpt ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
-                    }`}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer ${isPpt ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                      }`}
                   >
                     {downloadingPreview ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                     {downloadingPreview ? 'Building...' : `Download ${isPpt ? '.pptx' : '.xlsx'}`}
@@ -2428,9 +2461,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                           key={idx}
                           type="button"
                           onClick={() => setActivePptSlideIdx(idx)}
-                          className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${
-                            idx === activePptSlideIdx ? 'bg-rose-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${idx === activePptSlideIdx ? 'bg-rose-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'
+                            }`}
                         >
                           {idx + 1}
                         </button>
@@ -2561,11 +2593,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                           key={sName}
                           type="button"
                           onClick={() => setActivePreviewSheet(sName)}
-                          className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                            sName === activeSheetName
+                          className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer ${sName === activeSheetName
                               ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-400 border border-emerald-500 shadow-2xs'
                               : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-gray-700'
-                          }`}
+                            }`}
                         >
                           {sName}
                         </button>
@@ -2757,9 +2788,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                                     backgroundColor: bg,
                                     textAlign: align as any,
                                   }}
-                                  className={`px-2.5 py-1.5 whitespace-nowrap ${
-                                    hasBorder ? 'border border-gray-800' : 'border border-gray-200'
-                                  } ${isBold ? 'font-bold text-gray-900' : 'text-gray-800'}`}
+                                  className={`px-2.5 py-1.5 whitespace-nowrap ${hasBorder ? 'border border-gray-800' : 'border border-gray-200'
+                                    } ${isBold ? 'font-bold text-gray-900' : 'text-gray-800'}`}
                                 >
                                   {val || '\u00A0'}
                                 </td>
@@ -2782,11 +2812,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                       key={sName}
                       type="button"
                       onClick={() => setActivePreviewSheet(sName)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                        isActive
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${isActive
                           ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-400 border border-emerald-500 shadow-2xs'
                           : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-gray-700'
-                      }`}
+                        }`}
                     >
                       {sName}
                     </button>
@@ -2899,11 +2928,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                       key={idx}
                       type="button"
                       onClick={() => setActivePptSlideIdx(idx)}
-                      className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${
-                        idx === activePptSlideIdx
+                      className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${idx === activePptSlideIdx
                           ? 'bg-rose-600 text-white'
                           : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200'
-                      }`}
+                        }`}
                     >
                       {idx + 1}
                     </button>
@@ -2926,13 +2954,12 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 px-5 py-3 rounded-xl shadow-2xl text-white text-sm font-bold z-[99999] flex items-center gap-2.5 animate-in slide-in-from-bottom-2 duration-200 ${
-            toast.type === 'success'
+          className={`fixed bottom-5 right-5 px-5 py-3 rounded-xl shadow-2xl text-white text-sm font-bold z-[99999] flex items-center gap-2.5 animate-in slide-in-from-bottom-2 duration-200 ${toast.type === 'success'
               ? 'bg-emerald-600'
               : toast.type === 'error'
                 ? 'bg-rose-600'
                 : 'bg-indigo-600'
-          }`}
+            }`}
         >
           {toast.type === 'success' && <CheckCircle className="w-5 h-5 text-white shrink-0" />}
           {toast.type === 'error' && <AlertCircle className="w-5 h-5 text-white shrink-0" />}

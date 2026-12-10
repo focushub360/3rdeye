@@ -224,8 +224,9 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
   summaryMerges.push({ s: { r: titleRowIdx, c: 7 }, e: { r: titleRowIdx, c: 8 } });
   summaryStylesToApply.push({ r: titleRowIdx, cStart: 0, cEnd: 8, style: STYLE_YELLOW_BANNER });
 
-  const unpaintedForms = forms.filter(f => !isPaintedForm(f.title));
-  const paintedForms = forms.filter(f => isPaintedForm(f.title));
+  const isBeforePaint = (title: string) => /\bbef\b|before\s*paint/i.test(String(title || ''));
+  const unpaintedForms = forms.filter(f => !isPaintedForm(f.title) || isBeforePaint(f.title));
+  const paintedForms = forms.filter(f => isPaintedForm(f.title) && !isBeforePaint(f.title));
 
   // Block A: Unpainted / BIW Locations
   if (unpaintedForms.length > 0) {
@@ -298,17 +299,19 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
         'Shifts',
         'QC Inspector',
         'Total Inspection',
-        'Biw Direct ok to ed',
-        'Biw Rework',
-        'Biw Reject',
-        'After ed ok',
-        'After ed Rework',
-        'After ed Reject',
-        'Powder painting Direct ok',
-        'Powder painting Rework',
-        'Powder painting Reject'
+        'Direct Ok',
+        'Rework QC Completed',
+        'Rework QC Pending',
+        'Rejected',
+        'Dispatched',
+        'BIW Accepted',
+        'BIW Reworked',
+        'BIW Rejected',
+        'TVS Accepted',
+        'TVS Reworked',
+        'TVS Rejected'
       ]);
-      summaryStylesToApply.push({ r: hdrRow, cStart: 0, cEnd: 12, style: STYLE_PEACH_HEADER });
+      summaryStylesToApply.push({ r: hdrRow, cStart: 0, cEnd: 14, style: STYLE_PEACH_HEADER });
 
       const rows = formRowsMap.get(f.title) || [];
       const startRow = summaryRows.length;
@@ -319,17 +322,19 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
           r.shift,
           r.inspector,
           r.total,
+          r.directOk,
+          r.reworkCompleted,
+          r.reworkPending,
+          r.rejected,
+          r.dispatched,
           r.biwAccepted,
           r.biwReworked,
           r.biwRejected,
-          r.directOk,
-          r.reworkCompleted + r.reworkPending,
-          r.rejected,
           r.tvsAccepted,
           r.tvsReworked,
           r.tvsRejected
         ]);
-        summaryStylesToApply.push({ r: rowIdx, cStart: 0, cEnd: 12, style: STYLE_CELL_CENTER });
+        summaryStylesToApply.push({ r: rowIdx, cStart: 0, cEnd: 14, style: STYLE_CELL_CENTER });
       }
       if (rows.length > 1) {
         summaryMerges.push({ s: { r: startRow, c: 0 }, e: { r: summaryRows.length - 1, c: 0 } });
