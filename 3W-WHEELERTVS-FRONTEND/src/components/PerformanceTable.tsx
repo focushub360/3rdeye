@@ -10,7 +10,8 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { apiClient } from "../api/client";
 import { io } from "socket.io-client";
-import { Users, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Loader2, Info, Search, X, ArrowUp, ArrowDown, ArrowUpDown, Calendar, Building2, FileText, CheckCircle2, AlertTriangle, Layers, ExternalLink, Eye, EyeOff, RefreshCw } from "lucide-react";
+import { Users, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Loader2, Info, Search, X, ArrowUp, ArrowDown, ArrowUpDown, Calendar, Building2, FileText, CheckCircle2, AlertTriangle, Layers, ExternalLink, Eye, EyeOff, RefreshCw, Download } from "lucide-react";
+import * as XLSX from "xlsx-js-style";
 import PerformanceGuideModal from "./analytics/PerformanceGuideModal";
 
 const PerformanceTable = ({
@@ -1794,7 +1795,7 @@ const PerformanceTable = ({
     const reviewedRows = filteredData.filter(
       (row) => (row.totalReviewed || row.biwTotalReviewed || 0) > 0,
     );
-    const totalTvsRevAll = filteredData.reduce((sum, row) => sum + (row.tvsTotalReviewed || 0), 0);
+    const totalTvsRevAll = filteredData.reduce((sum, row) => sum + (row.tvsTotalReviewed || ((row.tvsAccepted || 0) + (row.tvsRejected || 0) + (row.tvsReworked || 0))), 0);
     const totalTvsAccAll = filteredData.reduce((sum, row) => sum + (row.tvsAccepted || 0), 0);
     const avgPerformance =
       totalTvsRevAll > 0
@@ -2424,6 +2425,93 @@ const PerformanceTable = ({
           >
             <RefreshCw className={`w-3.5 h-3.5 ${performanceTableLoading ? "animate-spin" : ""}`} />
             <span>Refresh</span>
+          </button>
+
+          {/* Export Excel Button */}
+          <button
+            type="button"
+            onClick={() => {
+              try {
+              const rowsToExport = (filteredData || []);
+              if (rowsToExport.length === 0) return;
+              const headers = [
+                "User / Inspector", "Plant / Tenant", "Accepted", "Rework QC Pending", "Rejected",
+                "Disp. Pending", "Dispatched", "Total Sub.",
+                "BIW Rev.", "BIW Pend.", "BIW Acc.", "BIW Rej.", "BIW Rew.",
+                "TVS Rev.", "TVS Pend.", "TVS Acc.", "TVS Rej.", "TVS Rew.", "Score %"
+              ];
+              const sheetRows: any[][] = [
+                [`Performance Table (${startDate || "All"} to ${endDate || "All"})`],
+                headers
+              ];
+              let tAcc = 0, tRewP = 0, tRej = 0, tDispP = 0, tDisp = 0, tSub = 0;
+              let tBRev = 0, tBPend = 0, tBAcc = 0, tBRej = 0, tBRew = 0;
+              let tTRev = 0, tTPend = 0, tTAcc = 0, tTRej = 0, tTRew = 0;
+              rowsToExport.forEach((r: any) => {
+                const acc = r.accepted ?? ((r.directOk || 0) + (r.reworkQcCompleted || 0));
+                const rp = r.reworkQcPending ?? r.reworkPending ?? 0;
+                const rej = r.rejected ?? 0;
+                const dp = r.dispatchPending ?? 0;
+                const disp = r.dispatched ?? 0;
+                const sub = r.totalSubmitted ?? r.totalChecked ?? 0;
+                const bRev = r.biwTotalReviewed ?? r.totalReviewed ?? 0;
+                const bPend = r.biwReviewPending ?? r.reviewPending ?? Math.max(0, disp - bRev);
+                const bAcc = r.biwAccepted ?? 0;
+                const bRej = r.biwRejected ?? 0;
+                const bRew = r.biwReworked ?? 0;
+                const tRev = r.tvsTotalReviewed ?? ((r.tvsAccepted || 0) + (r.tvsRejected || 0) + (r.tvsReworked || 0));
+                const tPend = r.tvsReviewPending ?? Math.max(0, disp - tRev);
+                const tAcc2 = r.tvsAccepted ?? 0;
+                const tRej2 = r.tvsRejected ?? 0;
+                const tRew2 = r.tvsReworked ?? 0;
+                const score = tRev > 0 ? `${Math.round((tAcc2 / tRev) * 100)}%` : (r.performanceScore != null ? `${r.performanceScore}%` : "-");
+                tAcc += acc; tRewP += rp; tRej += rej; tDispP += dp; tDisp += disp; tSub += sub;
+                tBRev += bRev; tBPend += bPend; tBAcc += bAcc; tBRej += bRej; tBRew += bRew;
+                tTRev += tRev; tTPend += tPend; tTAcc += tAcc2; tTRej += tRej2; tTRew += tRew2;
+                sheetRows.push([
+                  r.name || r.username || "Unknown",
+                  r.tenantName || r.plantName || "",
+                  acc, rp, rej, dp, disp, sub,
+                  bRev, bPend, bAcc, bRej, bRew,
+                  tRev, tPend, tAcc2, tRej2, tRew2, score
+                ]);
+              });
+              sheetRows.push([
+                "TOTAL", `${rowsToExport.length} Staff`,
+                tAcc, tRewP, tRej, tDispP, tDisp, tSub,
+                tBRev, tBPend, tBAcc, tBRej, tBRew,
+                tTRev, tTPend, tTAcc, tTRej, tTRew,
+                tTRev > 0 ? `${Math.round((tTAcc / tTRev) * 100)}%` : "-"
+              ]);
+                const wb = XLSX.utils.book_new();
+                const ws = XLSX.utils.aoa_to_sheet(sheetRows);
+                ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }];
+                ws["!cols"] = [{ wch: 24 }, { wch: 16 }, ...Array(headers.length - 2).fill({ wch: 13 })];
+                XLSX.utils.book_append_sheet(wb, ws, "Performance Table");
+                const b64 = XLSX.write(wb, { bookType: "xlsx", type: "base64" });
+                const byteChars = atob(b64);
+                const byteArr = new Uint8Array(byteChars.length);
+                for (let i = 0; i < byteChars.length; i++) byteArr[i] = byteChars.charCodeAt(i);
+                const blob = new Blob([byteArr], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `Performance_Table_${startDate || "all"}_to_${endDate || "all"}.xlsx`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              } catch (err: any) {
+                console.error("Performance Table Excel export failed:", err);
+                alert(err?.message || "Failed to export Excel");
+              }
+            }}
+            disabled={performanceTableLoading || !filteredData?.length}
+            className="px-3 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 rounded-2xl border border-emerald-200 dark:border-emerald-700 transition-colors shadow-sm cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 disabled:opacity-60"
+            title="Download Performance Table as Excel (.xlsx)"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Excel</span>
           </button>
 
           {/* Inspector / User Search */}
@@ -3396,7 +3484,10 @@ const PerformanceTable = ({
                                         : "bg-red-100 text-red-700"
                                       }`}
                                   >
-                                    {row.performanceScore}%
+                                    {(() => {
+                                      const rTvsRev = row.tvsTotalReviewed || ((row.tvsAccepted || 0) + (row.tvsRejected || 0) + (row.tvsReworked || 0));
+                                      return rTvsRev > 0 ? Math.round(((row.tvsAccepted || 0) / rTvsRev) * 100) : row.performanceScore;
+                                    })()}%
                                   </span>
                                 )}
                               </td>
