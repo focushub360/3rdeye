@@ -82,6 +82,9 @@ interface RosterRow {
   location: string | null;
   punches: DetailedPunch[];
   logId?: string;
+  isOwnTenant?: boolean;
+  tenantName?: string;
+  assignedForms?: string[];
 }
 
 export const DailyAttendanceRegister: React.FC = () => {
@@ -99,6 +102,8 @@ export const DailyAttendanceRegister: React.FC = () => {
   const [roleFilter, setRoleFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [shiftFilter, setShiftFilter] = useState<string>("all");
+  const [tenantSectionFilter, setTenantSectionFilter] = useState<"all" | "own" | "assigned">("own");
+  const [inspectorsMetaMap, setInspectorsMetaMap] = useState<Record<string, { isOwnTenant: boolean; tenantName: string; assignedForms: string[] }>>({});
 
   const [detailedLogs, setDetailedLogs] = useState<DailyAttendanceLog[]>([]);
   const [inspectorStats, setInspectorStats] = useState<InspectorStat[]>([]);
@@ -119,13 +124,27 @@ export const DailyAttendanceRegister: React.FC = () => {
     else setLoading(true);
 
     try {
-      const [reportRes, shiftsRes] = await Promise.all([
+      const [reportRes, shiftsRes, inspRes] = await Promise.all([
         apiClient.getHRAttendanceReport({
           startDate: selectedDate,
           endDate: selectedDate,
         }),
         apiClient.getHRShifts().catch(() => ({ data: [] })),
+        apiClient.getInspectors().catch(() => ({ data: [] })),
       ]);
+
+      const metaMap: Record<string, { isOwnTenant: boolean; tenantName: string; assignedForms: string[] }> = {};
+      const inspList = Array.isArray(inspRes?.data) ? inspRes.data : (Array.isArray(inspRes) ? inspRes : []);
+      inspList.forEach((u: any) => {
+        if (u?._id) {
+          metaMap[String(u._id)] = {
+            isOwnTenant: u.isOwnTenant !== false,
+            tenantName: u.tenantName || u.tenantId?.name || u.tenantId?.companyName || '',
+            assignedForms: Array.isArray(u.assignedForms) ? u.assignedForms : []
+          };
+        }
+      });
+      setInspectorsMetaMap(metaMap);
 
       const reportData = reportRes?.data || reportRes;
       setDetailedLogs(reportData?.detailedLogs || []);
@@ -150,10 +169,14 @@ export const DailyAttendanceRegister: React.FC = () => {
     // 1. Initialize with all users in roster (from inspectorStats)
     inspectorStats.forEach((stat) => {
       const key = stat.inspectorId ? String(stat.inspectorId) : stat.name.toLowerCase().trim();
+      const meta = inspectorsMetaMap[key];
       map.set(key, {
         userId: stat.inspectorId || key,
         name: stat.name,
         role: stat.role || "user",
+        isOwnTenant: meta ? meta.isOwnTenant : true,
+        tenantName: meta?.tenantName || "",
+        assignedForms: meta?.assignedForms || [],
         shift: "Standard Shift",
         shiftHours: "09:00 - 18:00",
         checkIn: null,
@@ -184,10 +207,14 @@ export const DailyAttendanceRegister: React.FC = () => {
           ? `${log.shiftStartTime} - ${log.shiftEndTime}`
           : "09:00 - 18:00";
 
+      const meta = inspectorsMetaMap[key] || map.get(key);
       map.set(key, {
         userId: log.inspectorId || key,
         name: log.inspector,
         role: log.role || map.get(key)?.role || "user",
+        isOwnTenant: meta ? meta.isOwnTenant !== false : true,
+        tenantName: meta?.tenantName || "",
+        assignedForms: meta?.assignedForms || [],
         shift: log.shift || "General Shift",
         shiftHours,
         checkIn: log.checkIn || null,
@@ -204,11 +231,13 @@ export const DailyAttendanceRegister: React.FC = () => {
     });
 
     return Array.from(map.values());
-  }, [detailedLogs, inspectorStats]);
+  }, [detailedLogs, inspectorStats, inspectorsMetaMap]);
 
   // Filtered roster
   const filteredRoster = useMemo(() => {
     return rosterData.filter((row) => {
+      if (tenantSectionFilter === "own" && row.isOwnTenant === false) return false;
+      if (tenantSectionFilter === "assigned" && row.isOwnTenant !== false) return false;
       // Search term
       if (searchTerm) {
         const term = searchTerm.toLowerCase();
@@ -239,7 +268,7 @@ export const DailyAttendanceRegister: React.FC = () => {
 
       return true;
     });
-  }, [rosterData, searchTerm, roleFilter, statusFilter, shiftFilter]);
+  }, [rosterData, tenantSectionFilter, searchTerm, roleFilter, statusFilter, shiftFilter]);
 
   // Aggregate KPI summary stats
   const kpis = useMemo(() => {
@@ -364,22 +393,20 @@ export const DailyAttendanceRegister: React.FC = () => {
               <button
                 type="button"
                 onClick={handleSetToday}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  selectedDate === getTodayISO()
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedDate === getTodayISO()
                     ? "bg-white dark:bg-slate-800 text-primary-600 dark:text-primary-400 shadow-sm"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900"
-                }`}
+                  }`}
               >
                 Today
               </button>
               <button
                 type="button"
                 onClick={handleSetYesterday}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  selectedDate !== getTodayISO()
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedDate !== getTodayISO()
                     ? "bg-white dark:bg-slate-800 text-primary-600 dark:text-primary-400 shadow-sm"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900"
-                }`}
+                  }`}
               >
                 Yesterday
               </button>
@@ -584,6 +611,26 @@ export const DailyAttendanceRegister: React.FC = () => {
         </div>
       </div>
 
+      {/* Own vs Assigned Tenant Section Tabs */}
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          { id: "own" as const, label: `Own Tenant (${rosterData.filter(r => r.isOwnTenant !== false).length})` },
+          { id: "assigned" as const, label: `Assigned Tenants (${rosterData.filter(r => r.isOwnTenant === false).length})` },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setTenantSectionFilter(tab.id)}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${tenantSectionFilter === tab.id
+                ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700"
+              }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       {/* Roster Table Card */}
       <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
         {loading ? (
@@ -636,8 +683,13 @@ export const DailyAttendanceRegister: React.FC = () => {
                             .toUpperCase()}
                         </div>
                         <div>
-                          <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                            {row.name}
+                          <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                            <span>{row.name}</span>
+                            {row.isOwnTenant === false && (row.tenantName || (row.assignedForms && row.assignedForms.length > 0)) && (
+                              <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                ({[row.tenantName, ...(row.assignedForms || []).slice(0, 2)].filter(Boolean).join(" • ")}{row.assignedForms && row.assignedForms.length > 2 ? ` +${row.assignedForms.length - 2}` : ""})
+                              </span>
+                            )}
                             {row.isLive && (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-100 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
                                 LIVE
@@ -808,11 +860,10 @@ export const DailyAttendanceRegister: React.FC = () => {
                   >
                     <div className="flex items-start gap-2.5">
                       <div
-                        className={`p-2 rounded-lg font-bold text-xs uppercase ${
-                          p.type === "in"
+                        className={`p-2 rounded-lg font-bold text-xs uppercase ${p.type === "in"
                             ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
                             : "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
-                        }`}
+                          }`}
                       >
                         {p.type === "in" ? "IN" : "OUT"}
                       </div>

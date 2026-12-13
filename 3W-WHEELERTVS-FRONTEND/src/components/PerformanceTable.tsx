@@ -2435,7 +2435,7 @@ const PerformanceTable = ({
               const rowsToExport = (filteredData || []);
               if (rowsToExport.length === 0) return;
               const headers = [
-                "User / Inspector", "Plant / Tenant", "Accepted", "Rework QC Pending", "Rejected",
+                "User / Inspector", "Plant / Tenant", "Accepted", "Direct Ok", "Rework Accepted", "Rework QC Pending", "Rejected",
                 "Disp. Pending", "Dispatched", "Total Sub.",
                 "BIW Rev.", "BIW Pend.", "BIW Acc.", "BIW Rej.", "BIW Rew.",
                 "TVS Rev.", "TVS Pend.", "TVS Acc.", "TVS Rej.", "TVS Rew.", "Score %"
@@ -2444,11 +2444,13 @@ const PerformanceTable = ({
                 [`Performance Table (${startDate || "All"} to ${endDate || "All"})`],
                 headers
               ];
-              let tAcc = 0, tRewP = 0, tRej = 0, tDispP = 0, tDisp = 0, tSub = 0;
+              let tAcc = 0, tDir = 0, tRewAcc = 0, tRewP = 0, tRej = 0, tDispP = 0, tDisp = 0, tSub = 0;
               let tBRev = 0, tBPend = 0, tBAcc = 0, tBRej = 0, tBRew = 0;
               let tTRev = 0, tTPend = 0, tTAcc = 0, tTRej = 0, tTRew = 0;
               rowsToExport.forEach((r: any) => {
-                const acc = r.accepted ?? ((r.directOk || 0) + (r.reworkQcCompleted || 0));
+                const dir = r.directOk ?? 0;
+                const rewAcc = r.reworkQcCompleted ?? r.reworkAccepted ?? 0;
+                const acc = r.accepted ?? (dir + rewAcc);
                 const rp = r.reworkQcPending ?? r.reworkPending ?? 0;
                 const rej = r.rejected ?? 0;
                 const dp = r.dispatchPending ?? 0;
@@ -2465,20 +2467,20 @@ const PerformanceTable = ({
                 const tRej2 = r.tvsRejected ?? 0;
                 const tRew2 = r.tvsReworked ?? 0;
                 const score = tRev > 0 ? `${Math.round((tAcc2 / tRev) * 100)}%` : (r.performanceScore != null ? `${r.performanceScore}%` : "-");
-                tAcc += acc; tRewP += rp; tRej += rej; tDispP += dp; tDisp += disp; tSub += sub;
+                tAcc += acc; tDir += dir; tRewAcc += rewAcc; tRewP += rp; tRej += rej; tDispP += dp; tDisp += disp; tSub += sub;
                 tBRev += bRev; tBPend += bPend; tBAcc += bAcc; tBRej += bRej; tBRew += bRew;
                 tTRev += tRev; tTPend += tPend; tTAcc += tAcc2; tTRej += tRej2; tTRew += tRew2;
                 sheetRows.push([
                   r.name || r.username || "Unknown",
                   r.tenantName || r.plantName || "",
-                  acc, rp, rej, dp, disp, sub,
+                  acc, dir, rewAcc, rp, rej, dp, disp, sub,
                   bRev, bPend, bAcc, bRej, bRew,
                   tRev, tPend, tAcc2, tRej2, tRew2, score
                 ]);
               });
               sheetRows.push([
                 "TOTAL", `${rowsToExport.length} Staff`,
-                tAcc, tRewP, tRej, tDispP, tDisp, tSub,
+                tAcc, tDir, tRewAcc, tRewP, tRej, tDispP, tDisp, tSub,
                 tBRev, tBPend, tBAcc, tBRej, tBRew,
                 tTRev, tTPend, tTAcc, tTRej, tTRew,
                 tTRev > 0 ? `${Math.round((tTAcc / tTRev) * 100)}%` : "-"

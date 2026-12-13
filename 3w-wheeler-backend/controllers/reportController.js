@@ -1,7 +1,43 @@
 import Attendance from '../models/Attendance.js';
 import User from '../models/User.js';
 import Tenant from '../models/Tenant.js';
+import Form from '../models/Form.js';
+import mongoose from 'mongoose';
 import { processAttendanceForReport, generateAttendanceExcel } from '../services/reportService.js';
+
+const getAssignedTenantIdsForAttendance = async (tenantId) => {
+  const idSet = new Set([String(tenantId)]);
+  try {
+    const relatedForms = await Form.find({
+      $or: [
+        { tenantId },
+        { sharedWithTenants: tenantId },
+        { 'chassisTenantAssignments.assignedTenants': tenantId },
+        { 'chassisTenantAssignments.assignedTenants': String(tenantId) }
+      ]
+    })
+      .select('tenantId sharedWithTenants chassisTenantAssignments.assignedTenants')
+      .lean();
+    for (const f of relatedForms) {
+      if (f.tenantId) idSet.add(String(f.tenantId));
+      if (Array.isArray(f.sharedWithTenants)) {
+        f.sharedWithTenants.forEach((t) => { if (t) idSet.add(String(t)); });
+      }
+      if (Array.isArray(f.chassisTenantAssignments)) {
+        f.chassisTenantAssignments.forEach((a) => {
+          if (Array.isArray(a?.assignedTenants)) {
+            a.assignedTenants.forEach((t) => { if (t) idSet.add(String(t)); });
+          }
+        });
+      }
+    }
+  } catch (e) {
+    console.warn('getAssignedTenantIdsForAttendance fallback:', e.message);
+  }
+  return Array.from(idSet)
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+};
 
 /**
  * Generate attendance report with filters
@@ -20,11 +56,13 @@ export const getAttendanceReport = async (req, res) => {
 
     // 1. Build Query
     let query = {};
+    let accessibleTenantIds = null;
 
     if (userRole === 'superadmin') {
       // Superadmin sees all tenants, no tenant filter
     } else if (tenantId) {
-      query.tenantId = tenantId;
+      accessibleTenantIds = await getAssignedTenantIdsForAttendance(tenantId);
+      query.tenantId = accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : tenantId;
     }
 
     // Parse dates in LOCAL timezone to match stored Attendance.date
@@ -63,8 +101,11 @@ export const getAttendanceReport = async (req, res) => {
         .sort({ date: -1 })
         .lean(),
       userRole === 'superadmin'
-        ? User.find(userFilter).select('firstName lastName username email role').lean()
-        : User.find({ tenantId, ...userFilter }).select('firstName lastName username email role').lean()
+        ? User.find(userFilter).select('firstName lastName username email role tenantId').lean()
+        : User.find({
+            tenantId: accessibleTenantIds && accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : tenantId,
+            ...userFilter
+          }).select('firstName lastName username email role tenantId').lean()
     ]);
 
     // If a specific role was requested, filter logs to only include users with that role

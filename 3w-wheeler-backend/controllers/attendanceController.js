@@ -864,10 +864,42 @@ export const exportAttendance = async (req, res) => {
 /**
  * Legacy Compatibility: getAttendance (requested by attendanceRoutes.js)
  */
+const getAccessibleAttendanceTenantIds = async (reqUser) => {
+  if (!reqUser) return [];
+  if (reqUser.role === 'superadmin') return null; // null = all tenants
+  const tenantId = reqUser.tenantId;
+  if (!tenantId) return [];
+  const idSet = new Set([String(tenantId)]);
+  try {
+    const relatedForms = await mongoose.model('Form').find({
+      $or: [
+        { tenantId },
+        { sharedWithTenants: tenantId },
+        { 'chassisTenantAssignments.assignedTenants': tenantId },
+        { 'chassisTenantAssignments.assignedTenants': String(tenantId) }
+      ]
+    }).select('tenantId sharedWithTenants chassisTenantAssignments.assignedTenants').lean();
+    for (const f of relatedForms) {
+      if (f.tenantId) idSet.add(String(f.tenantId));
+      if (Array.isArray(f.sharedWithTenants)) f.sharedWithTenants.forEach((t) => { if (t) idSet.add(String(t)); });
+      if (Array.isArray(f.chassisTenantAssignments)) {
+        f.chassisTenantAssignments.forEach((a) => {
+          if (Array.isArray(a?.assignedTenants)) a.assignedTenants.forEach((t) => { if (t) idSet.add(String(t)); });
+        });
+      }
+    }
+  } catch (e) {
+    console.warn('getAccessibleAttendanceTenantIds error:', e.message);
+  }
+  return Array.from(idSet)
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+};
+
 export const getAttendance = async (req, res) => {
   try {
     const { startDate, endDate, inspectorId, status } = req.query;
-    const tenantId = req.user.tenantId;
+    const tenantIds = await getAccessibleAttendanceTenantIds(req.user);
 
     console.log('getAttendance - startDate:', startDate, 'endDate:', endDate, 'tenantId:', tenantId);
 
@@ -883,7 +915,10 @@ export const getAttendance = async (req, res) => {
     start.setHours(0, 0, 0, 0);
     end.setHours(23, 59, 59, 999);
 
-    const query = { tenantId, date: { $gte: start, $lte: end } };
+    const query = {
+      ...(tenantIds === null ? {} : { tenantId: tenantIds.length > 1 ? { $in: tenantIds } : (tenantIds[0] || req.user.tenantId) }),
+      date: { $gte: start, $lte: end }
+    };
     if (inspectorId) query.inspector = inspectorId;
     if (status) query.status = status;
 
@@ -1168,16 +1203,61 @@ export const createAttendance = async (req, res) => {
  */
 export const getInspectors = async (req, res) => {
   try {
-    const tenantId = req.user.tenantId;
+    const reqTenantId = req.user.tenantId ? String(req.user.tenantId) : '';
+    const tenantIds = await getAccessibleAttendanceTenantIds(req.user);
+    const tenantFilter = tenantIds === null
+      ? {}
+      : { tenantId: tenantIds.length > 1 ? { $in: tenantIds } : (tenantIds[0] || req.user.tenantId) };
+
+    const tenantFormsMap = new Map();
+    if (reqTenantId && req.user.role !== 'superadmin') {
+      const relatedForms = await mongoose.model('Form').find({
+        $or: [
+          { tenantId: req.user.tenantId },
+          { sharedWithTenants: req.user.tenantId },
+          { 'chassisTenantAssignments.assignedTenants': req.user.tenantId },
+          { 'chassisTenantAssignments.assignedTenants': reqTenantId }
+        ]
+      }).select('title tenantId sharedWithTenants chassisTenantAssignments.assignedTenants').lean();
+      for (const f of relatedForms) {
+        const tIds = new Set();
+        if (f.tenantId) tIds.add(String(f.tenantId));
+        if (Array.isArray(f.sharedWithTenants)) f.sharedWithTenants.forEach((t) => { if (t) tIds.add(String(t)); });
+        if (Array.isArray(f.chassisTenantAssignments)) {
+          f.chassisTenantAssignments.forEach((a) => {
+            if (Array.isArray(a?.assignedTenants)) a.assignedTenants.forEach((t) => { if (t) tIds.add(String(t)); });
+          });
+        }
+        tIds.forEach((tid) => {
+          if (!tenantFormsMap.has(tid)) tenantFormsMap.set(tid, new Set());
+          if (f.title) tenantFormsMap.get(tid).add(f.title);
+        });
+      }
+    }
+
     const users = await User.find({
-      tenantId,
+      ...tenantFilter,
       isActive: true,
       role: { $in: ['inspector', 'admin', 'subadmin', 'superadmin'] }
     })
       .select('firstName lastName username email role tenantId')
       .populate('tenantId', 'name companyName')
       .lean();
-    res.json({ success: true, data: users });
+
+    const enriched = users.map((u) => {
+      const uTid = String(u.tenantId?._id || u.tenantId || '');
+      const isOwnTenant = !reqTenantId || uTid === reqTenantId;
+      const tName = u.tenantId?.name || u.tenantId?.companyName || '';
+      const forms = tenantFormsMap.get(uTid) ? Array.from(tenantFormsMap.get(uTid)) : [];
+      return {
+        ...u,
+        isOwnTenant,
+        tenantName: tName,
+        assignedForms: forms
+      };
+    });
+
+    res.json({ success: true, data: enriched });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
