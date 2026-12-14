@@ -44,6 +44,10 @@ interface ShareAnalyticsModalProps {
   customExcelGenerator?: () => Promise<{ base64: string; fileName: string; wb?: any }> | { base64: string; fileName: string; wb?: any };
   reportTemplates?: ReportTemplateOption[];
   formIds?: string[];
+  availableForms?: Array<{ id?: string; _id?: string; title?: string; name?: string }>;
+  initialTimeRange?: 'all' | 'today' | 'yesterday' | 'last7' | 'last30' | 'single_day' | 'custom';
+  initialStartDate?: string;
+  initialEndDate?: string;
   onFilterChange?: (formIds: string[], timeRange: string, startDate?: string, endDate?: string) => void;
 }
 
@@ -294,6 +298,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   customExcelGenerator,
   reportTemplates,
   formIds,
+  availableForms,
+  initialTimeRange,
+  initialStartDate,
+  initialEndDate,
   onFilterChange
 }) => {
   // State declarations
@@ -565,14 +573,56 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   const [localResponses, setLocalResponses] = useState<any[]>(responses);
   const [filterFormIds, setFilterFormIds] = useState<string[]>([]);
   const [showFormMultiDropdown, setShowFormMultiDropdown] = useState(false);
-  const [filterTimeRange, setFilterTimeRange] = useState<'all' | 'today' | 'yesterday' | 'last7' | 'last30' | 'custom'>('all');
+  const [filterTimeRange, setFilterTimeRange] = useState<'all' | 'today' | 'yesterday' | 'last7' | 'last30' | 'single_day' | 'custom'>('all');
   const [filterStartDate, setFilterStartDate] = useState<string>('');
   const [filterEndDate, setFilterEndDate] = useState<string>('');
 
   const [modalFormsList, setModalFormsList] = useState<Array<{ id: string; title: string }>>([]);
+  const [heatmapCounts, setHeatmapCounts] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!isOpen || filterTimeRange !== 'single_day') return;
+    const activeDay = filterStartDate || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const [yr, mo] = activeDay.split('-').map(Number);
+    if (!yr || !mo) return;
+    const daysInMonth = new Date(yr, mo, 0).getDate();
+    const monthStart = `${yr}-${String(mo).padStart(2, '0')}-01`;
+    const monthEnd = `${yr}-${String(mo).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+
+    let cancelled = false;
+    apiClient.getDefectTracker({
+      startDate: monthStart,
+      endDate: monthEnd,
+      formIds: filterFormIds.length > 0 ? filterFormIds : undefined
+    }).then((res: any) => {
+      if (cancelled) return;
+      const formsList = res?.data?.forms || res?.forms || [];
+      const counts: Record<string, number> = {};
+      formsList.forEach((f: any) => {
+        (f.dailyEfficiency || []).forEach((de: any) => {
+          const raw = String(de.date || '');
+          const parts = raw.split('-');
+          // dd-mm-yyyy -> yyyy-mm-dd
+          const iso = parts.length === 3 && parts[2].length === 4
+            ? `${parts[2]}-${parts[1]}-${parts[0]}`
+            : raw.slice(0, 10);
+          if (iso) counts[iso] = (counts[iso] || 0) + Number(de.total || 0);
+        });
+      });
+      setHeatmapCounts(counts);
+    }).catch(() => {
+      if (!cancelled) setHeatmapCounts({});
+    });
+    return () => { cancelled = true; };
+  }, [isOpen, filterTimeRange, filterStartDate?.slice(0, 7), filterFormIds.join(',')]);
 
   const availableFormsList = React.useMemo(() => {
     const map = new Map<string, string>();
+    (availableForms || []).forEach((f) => {
+      const fid = String(f.id || f._id || '');
+      const ftitle = String(f.title || f.name || '');
+      if (fid && ftitle) map.set(fid, ftitle);
+    });
     modalFormsList.forEach((f) => {
       if (f.id && f.title) map.set(f.id, f.title);
     });
@@ -589,7 +639,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       });
     }
     return Array.from(map.entries()).map(([id, title]) => ({ id, title }));
-  }, [modalFormsList, localResponses, analyticsData]);
+  }, [availableForms, modalFormsList, localResponses, analyticsData]);
 
   const filteredLocalResponses = React.useMemo(() => {
     return (localResponses || []).filter((r: any) => {
@@ -616,6 +666,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         } else if (filterTimeRange === 'last30') {
           const cut = new Date(now.getTime() - 30 * 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
           if (istDay < cut) return false;
+        } else if (filterTimeRange === 'single_day') {
+          if (filterStartDate && istDay !== filterStartDate) return false;
         } else if (filterTimeRange === 'custom') {
           if (filterStartDate && istDay < filterStartDate) return false;
           if (filterEndDate && istDay > filterEndDate) return false;
@@ -637,6 +689,15 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
     } else if (reportTemplates && reportTemplates.length > 0) {
       setSelectedTemplateIds(prev => (prev.length > 0 ? prev : reportTemplates.map(t => t.id)));
       setActiveUnifiedTab(prev => prev || reportTemplates[0].id);
+      setFilterFormIds(formIds || []);
+      if (initialTimeRange) setFilterTimeRange(initialTimeRange);
+      if (initialStartDate !== undefined) setFilterStartDate(initialStartDate);
+      if (initialEndDate !== undefined) setFilterEndDate(initialEndDate);
+    } else if (isOpen) {
+      setFilterFormIds(formIds || []);
+      if (initialTimeRange) setFilterTimeRange(initialTimeRange);
+      if (initialStartDate !== undefined) setFilterStartDate(initialStartDate);
+      if (initialEndDate !== undefined) setFilterEndDate(initialEndDate);
     }
   }, [isOpen, formId, formTitle]);
 
@@ -1204,7 +1265,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300">
                 {localResponses.length > 0
                   ? `${filteredLocalResponses.length} / ${localResponses.length} records`
-                  : `${analyticsData?.totalSubmissions ?? 0} records`}
+                  : `${analyticsData?.totalChecked ?? analyticsData?.totalSubmissions ?? 0} records`}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1282,7 +1343,15 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   onChange={(e) => {
                     const val = e.target.value as any;
                     setFilterTimeRange(val);
-                    onFilterChange?.(filterFormIds, val, filterStartDate, filterEndDate);
+                    setUnifiedPreview(null);
+                    if (val === 'single_day') {
+                      const targetDay = filterStartDate || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+                      setFilterStartDate(targetDay);
+                      setFilterEndDate(targetDay);
+                      onFilterChange?.(filterFormIds, 'custom', targetDay, targetDay);
+                    } else {
+                      onFilterChange?.(filterFormIds, val, filterStartDate, filterEndDate);
+                    }
                   }}
                   className="w-full px-3 py-1.5 text-xs font-semibold border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
                 >
@@ -1291,10 +1360,90 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   <option value="yesterday">Yesterday</option>
                   <option value="last7">Last 7 Days</option>
                   <option value="last30">Last 30 Days</option>
+                  <option value="single_day">Particular Date (Single Day)</option>
                   <option value="custom">Custom Date Range</option>
                 </select>
               </div>
             </div>
+            {filterTimeRange === 'single_day' && (() => {
+              const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+              const activeDay = filterStartDate || todayIst;
+              const [yr, mo] = activeDay.split('-').map(Number);
+              const daysInMonth = yr && mo ? new Date(yr, mo, 0).getDate() : 31;
+              const monthName = yr && mo ? new Date(yr, mo - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }) : '';
+              const monthPrefix = yr && mo ? `${yr}-${String(mo).padStart(2, '0')}-` : '';
+              const monthMax = Math.max(
+                1,
+                ...Object.entries(heatmapCounts)
+                  .filter(([k]) => !monthPrefix || k.startsWith(monthPrefix))
+                  .map(([, v]) => v)
+              );
+              return (
+                <div className="pt-2 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-semibold text-gray-600 dark:text-gray-400">Select Date:</span>
+                      <input
+                        type="date"
+                        value={activeDay}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (!val) return;
+                          setFilterStartDate(val);
+                          setFilterEndDate(val);
+                          setUnifiedPreview(null);
+                          onFilterChange?.(filterFormIds, 'custom', val, val);
+                        }}
+                        className="px-3 py-1 text-xs font-semibold border border-indigo-300 dark:border-indigo-700 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                      />
+                      <span className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300">{monthName}</span>
+                    </div>
+                    <div className="flex items-center gap-3 text-[10px] font-semibold text-gray-600 dark:text-gray-400">
+                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-red-200 border border-red-400 inline-block" /> No Data (0)</span>
+                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-200 border border-emerald-400 inline-block" /> Mid</span>
+                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-700 border border-emerald-800 inline-block" /> Large</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-11 sm:grid-cols-16 gap-1">
+                    {Array.from({ length: daysInMonth }, (_, i) => {
+                      const dNum = i + 1;
+                      const iso = `${yr}-${String(mo).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+                      const isSelected = iso === activeDay;
+                      const isFuture = iso > todayIst;
+                      const cnt = heatmapCounts[iso] || 0;
+                      let heatClass = 'bg-gray-50 dark:bg-gray-900 text-gray-400 border-gray-200 dark:border-gray-800';
+                      if (!isFuture) {
+                        if (cnt <= 0) {
+                          heatClass = 'bg-red-100 text-red-800 border-red-300 hover:bg-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800';
+                        } else if (cnt >= monthMax * 0.5) {
+                          heatClass = 'bg-emerald-700 text-white border-emerald-800 hover:bg-emerald-800';
+                        } else {
+                          heatClass = 'bg-emerald-100 text-emerald-900 border-emerald-300 hover:bg-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-700';
+                        }
+                      }
+                      return (
+                        <button
+                          key={iso}
+                          type="button"
+                          title={`${iso}: ${cnt} inspections`}
+                          onClick={() => {
+                            setFilterStartDate(iso);
+                            setFilterEndDate(iso);
+                            setUnifiedPreview(null);
+                            onFilterChange?.(filterFormIds, 'custom', iso, iso);
+                          }}
+                          className={`py-1 rounded-md text-[11px] font-bold border transition-all cursor-pointer ${heatClass} ${
+                            isSelected ? 'ring-2 ring-indigo-600 ring-offset-1 shadow-xs' : ''
+                          }`}
+                        >
+                          {dNum}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
             {filterTimeRange === 'custom' && (
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <input
@@ -2319,7 +2468,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       {/* Unified 3-in-1 Report Preview Modal */}
       {unifiedPreview && reportTemplates && (() => {
         const activeItem = unifiedPreview[activeUnifiedTab];
-        const isPpt = Boolean(activeItem?.pptSlides && activeItem.pptSlides.length > 0);
+        const isPpt = activeUnifiedTab.includes('ppt') || Boolean(activeItem?.pptSlides && activeItem.pptSlides.length > 0);
         const wb = activeItem?.wb;
         const activeSheetName = wb?.SheetNames?.includes(activePreviewSheet)
           ? activePreviewSheet
@@ -2340,7 +2489,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         });
         const maxRows = Math.min(range.e.r, 150);
         const maxCols = Math.min(range.e.c, 38);
-        const slide = isPpt ? (activeItem!.pptSlides![activePptSlideIdx] || activeItem!.pptSlides![0]) : null;
+        const slide = isPpt && activeItem?.pptSlides?.length ? (activeItem.pptSlides[activePptSlideIdx] || activeItem.pptSlides[0]) : null;
 
         return (
           <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/70 backdrop-blur-xs p-3 sm:p-5">
@@ -2456,7 +2605,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                       ◀ Prev Slide
                     </button>
                     <div className="flex items-center gap-1.5 overflow-x-auto">
-                      {activeItem!.pptSlides!.map((_, idx) => (
+                      {(activeItem?.pptSlides || []).map((_, idx) => (
                         <button
                           key={idx}
                           type="button"
@@ -2470,8 +2619,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => setActivePptSlideIdx(i => Math.min(activeItem!.pptSlides!.length - 1, i + 1))}
-                      disabled={activePptSlideIdx >= activeItem!.pptSlides!.length - 1}
+                      onClick={() => setActivePptSlideIdx(i => Math.min((activeItem?.pptSlides?.length || 1) - 1, i + 1))}
+                      disabled={activePptSlideIdx >= (activeItem?.pptSlides?.length || 1) - 1}
                       className="px-3 py-1 rounded-md text-xs font-bold bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 disabled:opacity-40 cursor-pointer"
                     >
                       Next Slide ▶

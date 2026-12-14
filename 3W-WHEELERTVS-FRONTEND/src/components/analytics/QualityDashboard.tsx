@@ -1846,7 +1846,7 @@ export const QualityDashboard: React.FC = () => {
     return { base64, fileName, wb };
   };
 
-  const generateAttendanceReportBase64 = async () => {
+  const generateAttendanceReportBase64 = async (opts?: { previewOnly?: boolean }) => {
     const todayStr = new Date().toISOString().split('T')[0];
     const effEnd = endDate || todayStr;
     const effStart = startDate || (() => {
@@ -1878,6 +1878,9 @@ export const QualityDashboard: React.FC = () => {
         logs,
         perfUsers
       });
+      if (opts?.previewOnly) {
+        return { base64: '', fileName, wb };
+      }
       const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
       return { base64, fileName, wb };
     } catch (err) {
@@ -1913,9 +1916,12 @@ export const QualityDashboard: React.FC = () => {
           }).catch(() => null)
       ]);
       const rawTracker = res?.data?.forms ? res.data : (res?.forms ? res : null);
+      const fallbackFormsList = (data?.formsSummary || []).filter((f: any) =>
+        selectedFormIds.length === 0 || selectedFormIds.includes(f.id) || (f._id && selectedFormIds.includes(f._id))
+      );
       const trackerFormsList = (rawTracker?.forms && rawTracker.forms.length > 0)
         ? rawTracker.forms
-        : (data?.formsSummary || []).map((f: any) => ({
+        : fallbackFormsList.map((f: any) => ({
           id: f.id || f._id,
           _id: f._id || f.id,
           title: f.title,
@@ -2158,7 +2164,7 @@ export const QualityDashboard: React.FC = () => {
           startDate,
           endDate,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined
-        }),
+        }).catch(() => null),
         apiClient.getPerformanceTable({
           startDate,
           endDate,
@@ -2190,21 +2196,41 @@ export const QualityDashboard: React.FC = () => {
         const dt = d.date ? new Date(d.date) : null;
         if (dt && !Number.isNaN(dt.getTime())) {
           const day = dt.getDate();
-          const cnt = Number(d.reworkCount ?? d.rejectedCount ?? d.defects ?? d.biwDefects ?? d.count ?? 0);
+          const cnt = Number(
+            d.rework ?? d.reworkCount ?? d.rejected ?? d.rejectedCount ?? d.defects ?? d.biwDefects ?? d.tvsDefects ?? d.count ?? 0
+          );
           if (cnt > 0) fallbackDailyTotals[day] = (fallbackDailyTotals[day] || 0) + cnt;
         }
       });
 
+      const fallbackPptFormsList = (data?.formsSummary || []).filter((f: any) =>
+        selectedFormIds.length === 0 || selectedFormIds.includes(f.id) || (f._id && selectedFormIds.includes(f._id))
+      );
       const trackerFormsList = (rawTracker?.forms && rawTracker.forms.length > 0)
         ? rawTracker.forms.map((f: any) => {
-          const hasDaily = Object.values(f.dailyTotals || {}).some((v: any) => Number(v) > 0);
+          let dailyMap = f.dailyTotals || {};
+          const hasDaily = Object.values(dailyMap).some((v: any) => Number(v) > 0);
+          if (!hasDaily && Array.isArray(f.dailyEfficiency) && f.dailyEfficiency.length > 0) {
+            const effMap: Record<number, number> = {};
+            f.dailyEfficiency.forEach((de: any) => {
+              const dt = de.date ? new Date(de.date) : null;
+              if (dt && !Number.isNaN(dt.getTime())) {
+                const cnt = Number(de.rejected || Math.max(0, (de.total || 0) - (de.directOk || 0)));
+                if (cnt > 0) effMap[dt.getDate()] = (effMap[dt.getDate()] || 0) + cnt;
+              }
+            });
+            if (Object.keys(effMap).length > 0) dailyMap = effMap;
+          }
+          const finalHasDaily = Object.values(dailyMap).some((v: any) => Number(v) > 0);
           return {
             ...f,
-            dailyTotals: hasDaily ? f.dailyTotals : fallbackDailyTotals,
-            topDefects: Array.isArray(f.topDefects) && f.topDefects.length > 0 ? f.topDefects : fallbackTopDefects
+            dailyTotals: (finalHasDaily || selectedFormIds.length !== 1) ? dailyMap : fallbackDailyTotals,
+            topDefects: (Array.isArray(f.topDefects) && f.topDefects.length > 0) || selectedFormIds.length !== 1
+              ? (f.topDefects || [])
+              : fallbackTopDefects
           };
         })
-        : (data?.formsSummary || []).map((f: any) => ({
+        : fallbackPptFormsList.map((f: any) => ({
           id: f.id || f._id,
           _id: f._id || f.id,
           title: f.title,
@@ -2258,7 +2284,17 @@ export const QualityDashboard: React.FC = () => {
       return { base64, fileName, pptSlides: slides };
     } catch (err) {
       console.error('Failed to generate Defect Track PPT:', err);
-      return { base64: '', fileName, pptSlides: [] };
+      const fallbackForms = (data?.formsSummary || [])
+        .filter((f: any) => selectedFormIds.length === 0 || selectedFormIds.includes(f.id) || (f._id && selectedFormIds.includes(f._id)))
+        .map((f: any) => f.title)
+        .filter(Boolean);
+      return {
+        base64: '',
+        fileName,
+        pptSlides: opts?.previewOnly
+          ? [{ kind: 'cover' as const, title: 'Location :', locations: fallbackForms }]
+          : []
+      };
     }
   };
 
@@ -5946,8 +5982,19 @@ export const QualityDashboard: React.FC = () => {
         onClose={() => setShowMailModal(false)}
         formId={selectedFormIds[0] || data?.formsSummary?.[0]?.id || allAvailableForms?.[0]?.id || ''}
         formIds={selectedFormIds}
+        availableForms={allAvailableForms.length > 0 ? allAvailableForms : (data?.formsSummary || [])}
+        initialTimeRange={
+          dateRange === '1d' ? 'today' :
+          dateRange === 'yesterday' ? 'yesterday' :
+          dateRange === '7d' ? 'last7' :
+          dateRange === '30d' ? 'last30' :
+          dateRange === 'custom' && customStartDate && customStartDate === customEndDate ? 'single_day' :
+          dateRange === 'custom' ? 'custom' : 'all'
+        }
+        initialStartDate={customStartDate}
+        initialEndDate={customEndDate}
         formTitle={combinedReportTitle}
-        analyticsData={data?.summary}
+        analyticsData={activeSummary || data?.summary}
         onFilterChange={(fids, timeRange, startD, endD) => {
           setSelectedFormIds(fids);
           if (timeRange === 'today') setDateRange('1d');
@@ -5955,6 +6002,11 @@ export const QualityDashboard: React.FC = () => {
           else if (timeRange === 'last7') setDateRange('7d');
           else if (timeRange === 'last30') setDateRange('30d');
           else if (timeRange === 'all') setDateRange('all');
+          else if (timeRange === 'single_day') {
+            const d = startD || endD;
+            if (d) { setCustomStartDate(d); setCustomEndDate(d); }
+            setDateRange('custom');
+          }
           else if (timeRange === 'custom') {
             if (startD) setCustomStartDate(startD);
             if (endD) setCustomEndDate(endD);

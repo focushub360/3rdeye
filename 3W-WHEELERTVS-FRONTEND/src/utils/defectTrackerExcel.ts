@@ -3,8 +3,6 @@ import * as ExcelJSNS from 'exceljs';
 import type * as ExcelJSTypes from 'exceljs';
 import {
   renderDonutChartPng,
-  renderDayTrendChartPng,
-  renderParetoChartPng,
   renderUnitEfficiencyChartPng,
   renderInspectorEfficiencyChartPng
 } from './excelChartRenderer';
@@ -233,151 +231,30 @@ export function buildDefectTrackerWorkbook(input: DefectTrackerInput) {
   }
 
   for (const f of forms) {
-    const sheetName = sanitizeSheetName(f.title, usedNames);
-    const days = Array.from({ length: 31 }, (_, i) => i + 1);
+    const summaryTabName = sanitizeSheetName(
+      f.title.slice(0, 22) + ' Summary',
+      usedNames
+    ).replace(/\s+Defects(\s*\d*)?$/i, '');
     const rows: any[][] = [];
-    const merges: any[] = [];
-    const styles: Array<{ r1: number; c1: number; r2: number; c2: number; s: any }> = [];
-
-    // Row 0: Yellow Form Banner + Month label
-    // Columns: 0=Sl.No, 1=Defect, 2=Date, 3..33=Days 1..31, 34=Total, 35=spacer, 36=Top Defect, 37=Qty
-    const row0 = new Array(38).fill('');
-    row0[0] = f.title;
-    row0[30] = `Month: ${monthLabel}`;
-    rows.push(row0);
-    merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 4 } });
-    merges.push({ s: { r: 0, c: 30 }, e: { r: 0, c: 34 } });
-    styles.push({ r1: 0, c1: 0, r2: 0, c2: 4, s: STYLE_YELLOW_BOLD });
-    styles.push({ r1: 0, c1: 30, r2: 0, c2: 34, s: STYLE_HEADER_BOLD });
-
-    // Row 1: Top Trend & Pareto section header
-    const row1 = new Array(38).fill('');
-    row1[0] = 'Day wise Trend (UOM: No of defects)';
-    row1[18] = `Top Defect Pareto (${f.title}) - ${monthLabel}`;
-    rows.push(row1);
-    merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: 15 } });
-    merges.push({ s: { r: 1, c: 18 }, e: { r: 1, c: 34 } });
-    styles.push({ r1: 1, c1: 0, r2: 1, c2: 15, s: STYLE_HEADER_BOLD });
-    styles.push({ r1: 1, c1: 18, r2: 1, c2: 34, s: STYLE_PARETO_HEADER });
-
-    // Row 2: Top Defect Pareto labels + Qty (compact summary at top)
-    const top10 = (f.topDefects || []).slice(0, 10);
-    const row2 = new Array(38).fill('');
-    row2[0] = 'Day';
-    days.slice(0, 15).forEach((d, idx) => { row2[idx + 1] = d; });
-    top10.forEach((t, idx) => { row2[18 + idx] = t.name; });
-    rows.push(row2);
-    styles.push({ r1: 2, c1: 0, r2: 2, c2: 15, s: STYLE_CELL_CENTER });
-    styles.push({ r1: 2, c1: 18, r2: 2, c2: 27, s: STYLE_CELL_CENTER });
-
-    const row3 = new Array(38).fill('');
-    row3[0] = 'Defects';
-    days.slice(0, 15).forEach((d, idx) => { row3[idx + 1] = f.dailyTotals?.[d] || 0; });
-    top10.forEach((t, idx) => { row3[18 + idx] = t.qty; });
-    rows.push(row3);
-    styles.push({ r1: 3, c1: 0, r2: 3, c2: 15, s: STYLE_TOTAL_RED });
-    styles.push({ r1: 3, c1: 18, r2: 3, c2: 27, s: STYLE_TOTAL_RED });
-
-    rows.push(new Array(38).fill('')); // Row 4 spacer
-
-    // Row 5: Main Matrix Header ("Defects" + "Date" + Days 1..31 + Total + Side Top Defects)
-    const hdrRow = rows.length;
-    const row5 = new Array(38).fill('');
-    row5[0] = 'Defects';
-    row5[2] = 'Date';
-    days.forEach((d, idx) => { row5[3 + idx] = d; });
-    row5[34] = 'Total';
-    row5[36] = 'Defect';
-    row5[37] = 'Qty';
-    rows.push(row5);
-    merges.push({ s: { r: hdrRow, c: 0 }, e: { r: hdrRow, c: 1 } });
-    styles.push({ r1: hdrRow, c1: 0, r2: hdrRow, c2: 2, s: STYLE_HEADER_BOLD });
-    styles.push({ r1: hdrRow, c1: 3, r2: hdrRow, c2: 34, s: STYLE_YELLOW_BOLD });
-    styles.push({ r1: hdrRow, c1: 36, r2: hdrRow, c2: 37, s: STYLE_YELLOW_BOLD });
-
-    // Row 6: Subheader ("Sl. No", "% of rework")
-    const subHdrRow = rows.length;
-    const row6 = new Array(38).fill('');
-    row6[0] = 'Sl. No';
-    row6[1] = '% of rework';
-    rows.push(row6);
-    styles.push({ r1: subHdrRow, c1: 0, r2: subHdrRow, c2: 34, s: STYLE_HEADER_BOLD });
-
-    // Defect Matrix Rows
-    const defects = f.defects || [];
-    const totalRowsCount = Math.max(defects.length, top10.length, 1);
-
-    for (let i = 0; i < totalRowsCount; i++) {
-      const rIdx = rows.length;
-      const row = new Array(38).fill('');
-      const d = defects[i];
-      if (d) {
-        row[0] = i + 1;
-        row[1] = d.name;
-        row[2] = '';
-        days.forEach((dayNum, idx) => {
-          const val = d.byDay?.[dayNum] || 0;
-          row[3 + idx] = val > 0 ? val : '';
-        });
-        row[34] = d.total || 0;
-      }
-      const sideTop = top10[i];
-      if (sideTop) {
-        row[36] = sideTop.name;
-        row[37] = sideTop.qty;
-      }
-      rows.push(row);
-
-      if (d) {
-        styles.push({ r1: rIdx, c1: 0, r2: rIdx, c2: 0, s: STYLE_CELL_CENTER });
-        styles.push({ r1: rIdx, c1: 1, r2: rIdx, c2: 1, s: STYLE_CELL_LEFT });
-        styles.push({ r1: rIdx, c1: 2, r2: rIdx, c2: 33, s: STYLE_CELL_CENTER });
-        styles.push({ r1: rIdx, c1: 34, r2: rIdx, c2: 34, s: STYLE_TOTAL_RED });
-      }
-      if (sideTop) {
-        styles.push({ r1: rIdx, c1: 36, r2: rIdx, c2: 36, s: STYLE_CELL_LEFT });
-        styles.push({ r1: rIdx, c1: 37, r2: rIdx, c2: 37, s: STYLE_YELLOW_BOLD });
-      }
-    }
-
-    // Bottom Yellow Total Row
-    const totRowIdx = rows.length;
-    const totRow = new Array(38).fill('');
-    totRow[0] = 'Total';
-    days.forEach((dayNum, idx) => {
-      totRow[3 + idx] = f.dailyTotals?.[dayNum] || 0;
+    rows.push([`${f.title} Summary — ${monthLabel}`]);
+    rows.push([]);
+    rows.push(['Date', 'Total Inspection', 'Direct Ok', 'Rework QC Completed', 'Rework QC Pending', 'Rejected', 'Dispatched', 'Direct Pass %', 'Dispatch %']);
+    (f.dailyEfficiency || []).forEach(d => {
+      const dirPct = d.total > 0 ? `${Math.round((d.directOk / d.total) * 100)}%` : '0%';
+      const dispPct = d.total > 0 ? `${Math.round((d.dispatched / d.total) * 100)}%` : '0%';
+      rows.push([d.date, d.total, d.directOk, d.reworkCompleted || 0, d.reworkPending || 0, d.rejected, d.dispatched, dirPct, dispPct]);
     });
-    totRow[34] = f.grandTotal || 0;
-    rows.push(totRow);
-    merges.push({ s: { r: totRowIdx, c: 0 }, e: { r: totRowIdx, c: 2 } });
-    styles.push({ r1: totRowIdx, c1: 0, r2: totRowIdx, c2: 34, s: STYLE_YELLOW_BOLD });
+    rows.push([]);
+    rows.push(['QC Inspector', 'Total Inspection', 'Direct Ok', 'Rework', 'Rejected', 'BIW Accepted', 'BIW Rework', 'TVS Accepted', 'TVS Rework']);
+    (f.inspectors || []).filter(i => i.total > 0).forEach(ins => {
+      rows.push([ins.name, ins.total, ins.directOk, ins.rework, ins.rejected, ins.biwAccepted, ins.biwReworked, ins.tvsAccepted, ins.tvsReworked]);
+    });
 
     const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws['!merges'] = merges;
-    const cols: any[] = [
-      { wch: 8 },
-      { wch: 36 },
-      { wch: 8 },
-      ...days.map(() => ({ wch: 4.5 })),
-      { wch: 8 },
-      { wch: 3 },
-      { wch: 32 },
-      { wch: 8 }
-    ];
-    ws['!cols'] = cols;
-
-    for (const st of styles) {
-      applyRangeStyle(ws, st.r1, st.c1, st.r2, st.c2, st.s);
-    }
-
-    (ws as any)['!chartData'] = {
-      title: f.title,
-      monthLabel,
-      dailyTotals: f.dailyTotals || {},
-      topDefects: top10
-    };
-
-    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    applyRangeStyle(ws, 0, 0, 0, 8, STYLE_YELLOW_BOLD);
+    applyRangeStyle(ws, 2, 0, 2, 8, STYLE_HEADER_BOLD);
+    ws['!cols'] = [{ wch: 22 }, { wch: 15 }, { wch: 12 }, { wch: 18 }, { wch: 17 }, { wch: 12 }, { wch: 13 }, { wch: 14 }, { wch: 12 }];
+    XLSX.utils.book_append_sheet(wb, ws, summaryTabName);
   }
 
   return wb;
@@ -571,173 +448,11 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
   }
 
   // =========================================================================
-  // PER-FORM DEFECT TRACKER SHEETS (with Embedded Day Trend + Pareto Charts)
+  // PER-FORM SUMMARY & DATA TABS (Day 1–31 defect matrix sheet removed)
   // =========================================================================
-  const days = Array.from({ length: 31 }, (_, i) => i + 1);
   for (const f of forms) {
-    const sheetName = sanitizeSheetName(f.title, usedNames);
-    const ws = wb.addWorksheet(sheetName);
-
-    ws.columns = [
-      { width: 8 },
-      { width: 34 },
-      { width: 7 },
-      ...days.map(() => ({ width: 4.2 })),
-      { width: 7.5 },
-      { width: 3 },
-      { width: 30 },
-      { width: 8 },
-      { width: 20 }
-    ];
-
-    // Row 1: Yellow Form Banner + Month
-    ws.mergeCells('A1:E1');
-    ws.getCell('A1').value = f.title;
-    for (let c = 1; c <= 5; c++) styleExcelJsCell(ws.getRow(1).getCell(c), { bold: true, size: 12, bg: 'FFFFFF00' });
-    ws.mergeCells('AE1:AI1');
-    ws.getCell('AE1').value = `Month: ${monthLabel}`;
-    for (let c = 31; c <= 35; c++) styleExcelJsCell(ws.getRow(1).getCell(c), { bold: true, size: 11 });
-    ws.getRow(1).height = 22;
-
-    // Rows 2..11: Space for embedded Day wise Trend & Top Defect Pareto charts
-    for (let r = 2; r <= 12; r++) ws.getRow(r).height = 18;
-
-    const trendPng = renderDayTrendChartPng({
-      title: f.title,
-      dailyTotals: f.dailyTotals || {}
-    });
-    if (trendPng) {
-      const imgId = wb.addImage({ base64: trendPng, extension: 'png' });
-      ws.addImage(imgId, {
-        tl: { col: 0, row: 1 },
-        ext: { width: 640, height: 220 }
-      });
-    }
-
-    const top10 = (f.topDefects || []).slice(0, 10);
-    const paretoPng = renderParetoChartPng({
-      title: f.title,
-      monthLabel,
-      topDefects: top10
-    });
-    if (paretoPng) {
-      const imgId = wb.addImage({ base64: paretoPng, extension: 'png' });
-      ws.addImage(imgId, {
-        tl: { col: 16, row: 1 },
-        ext: { width: 640, height: 220 }
-      });
-    }
-
-    // Row 13: Main Matrix Header ("Defects", "Date", Days 1..31, Total, Side Top Defects)
-    const hdrRow = 13;
-    ws.mergeCells(`A${hdrRow}:B${hdrRow}`);
-    ws.getCell(`A${hdrRow}`).value = 'Defects';
-    styleExcelJsCell(ws.getCell(`A${hdrRow}`), { bold: true, size: 11 });
-    styleExcelJsCell(ws.getCell(`B${hdrRow}`), { bold: true, size: 11 });
-    ws.getCell(`C${hdrRow}`).value = 'Date';
-    styleExcelJsCell(ws.getCell(`C${hdrRow}`), { bold: true });
-
-    days.forEach((d, idx) => {
-      const cell = ws.getRow(hdrRow).getCell(4 + idx);
-      cell.value = d;
-      styleExcelJsCell(cell, { bold: true, bg: 'FFFFFF00' });
-    });
-    ws.getRow(hdrRow).getCell(35).value = 'Total';
-    styleExcelJsCell(ws.getRow(hdrRow).getCell(35), { bold: true, bg: 'FFFFFF00' });
-
-    ws.getRow(hdrRow).getCell(37).value = 'Defect';
-    ws.getRow(hdrRow).getCell(38).value = 'Qty';
-    ws.getRow(hdrRow).getCell(39).value = 'Defect Photo';
-    styleExcelJsCell(ws.getRow(hdrRow).getCell(37), { bold: true, bg: 'FFFFFF00' });
-    styleExcelJsCell(ws.getRow(hdrRow).getCell(38), { bold: true, bg: 'FFFFFF00' });
-    styleExcelJsCell(ws.getRow(hdrRow).getCell(39), { bold: true, bg: 'FFFFFF00' });
-
-    // Row 14: Subheader ("Sl. No", "% of rework")
-    const subRow = 14;
-    ws.getRow(subRow).getCell(1).value = 'Sl. No';
-    ws.getRow(subRow).getCell(2).value = '% of rework';
-    for (let c = 1; c <= 35; c++) styleExcelJsCell(ws.getRow(subRow).getCell(c), { bold: true });
-
-    // Matrix Rows
-    const defects = f.defects || [];
-    const totalRowsCount = Math.max(defects.length, top10.length, 1);
-    for (let i = 0; i < totalRowsCount; i++) {
-      const r = 15 + i;
-      const row = ws.getRow(r);
-      const d = defects[i];
-      if (d) {
-        row.getCell(1).value = i + 1;
-        row.getCell(2).value = d.name;
-        styleExcelJsCell(row.getCell(1), {});
-        styleExcelJsCell(row.getCell(2), { align: 'left' });
-        styleExcelJsCell(row.getCell(3), {});
-        days.forEach((dayNum, idx) => {
-          const val = d.byDay?.[dayNum] || 0;
-          const c = row.getCell(4 + idx);
-          if (val > 0) c.value = val;
-          styleExcelJsCell(c, {});
-        });
-        row.getCell(35).value = d.total || 0;
-        styleExcelJsCell(row.getCell(35), { bold: true, color: 'FFDC2626' });
-      }
-      const sideTop = top10[i];
-      if (sideTop) {
-        row.getCell(37).value = sideTop.name;
-        row.getCell(38).value = sideTop.qty;
-        styleExcelJsCell(row.getCell(37), { align: 'left' });
-        styleExcelJsCell(row.getCell(38), { bold: true, bg: 'FFFFFF00' });
-        styleExcelJsCell(row.getCell(39), {});
-        if (sideTop.photoUrl) {
-          try {
-            let imgB64 = '';
-            let ext: 'png' | 'jpeg' = 'jpeg';
-            if (sideTop.photoUrl.startsWith('data:image/')) {
-              ext = sideTop.photoUrl.startsWith('data:image/png') ? 'png' : 'jpeg';
-              imgB64 = sideTop.photoUrl.split(',')[1] || '';
-            } else {
-              const resp = await fetch(sideTop.photoUrl);
-              if (resp.ok) {
-                const ct = resp.headers.get('content-type') || '';
-                ext = ct.includes('png') || sideTop.photoUrl.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
-                imgB64 = uint8ToBase64(new Uint8Array(await resp.arrayBuffer()));
-              }
-            }
-            if (imgB64) {
-              row.height = 65;
-              const imgId = wb.addImage({ base64: imgB64, extension: ext });
-              ws.addImage(imgId, {
-                tl: { col: 38.08, row: r - 0.92 },
-                ext: { width: 110, height: 60 }
-              });
-            } else {
-              row.getCell(39).value = { text: sideTop.photoUrl, hyperlink: sideTop.photoUrl };
-              row.getCell(39).font = { name: 'Arial', size: 9, color: { argb: 'FF2563EB' }, underline: true };
-            }
-          } catch {
-            row.getCell(39).value = { text: sideTop.photoUrl, hyperlink: sideTop.photoUrl };
-            row.getCell(39).font = { name: 'Arial', size: 9, color: { argb: 'FF2563EB' }, underline: true };
-          }
-        } else {
-          row.getCell(39).value = 'No image found';
-        }
-      }
-    }
-
-    // Bottom Yellow Total Row
-    const totRowNum = 15 + totalRowsCount;
-    ws.mergeCells(`A${totRowNum}:C${totRowNum}`);
-    ws.getCell(`A${totRowNum}`).value = 'Total';
-    for (let c = 1; c <= 3; c++) styleExcelJsCell(ws.getRow(totRowNum).getCell(c), { bold: true, bg: 'FFFFFF00' });
-    days.forEach((dayNum, idx) => {
-      const cell = ws.getRow(totRowNum).getCell(4 + idx);
-      cell.value = f.dailyTotals?.[dayNum] || 0;
-      styleExcelJsCell(cell, { bold: true, bg: 'FFFFFF00' });
-    });
-    ws.getRow(totRowNum).getCell(35).value = f.grandTotal || 0;
-    styleExcelJsCell(ws.getRow(totRowNum).getCell(35), { bold: true, bg: 'FFFFFF00' });
-
     // =========================================================================
-    // <Form> Summary Tab (Unit Efficiency % + Inspector Efficiency % + Blue Tables)
+    // <Form> Summary Tab (Unit Efficiency % + Efficiency % + Blue Tables)
     // =========================================================================
     const summaryTabName = sanitizeSheetName(
       f.title.slice(0, 22) + ' Summary',
@@ -765,6 +480,7 @@ export async function buildDefectTrackerBase64WithCharts(input: DefectTrackerInp
 
     const inspEffPng = renderInspectorEfficiencyChartPng({
       title: f.title,
+      dailyEfficiency: f.dailyEfficiency || [],
       inspectors: (f.inspectors || []).map(i => ({ name: i.name, total: i.total, directOk: i.directOk }))
     });
     if (inspEffPng) {

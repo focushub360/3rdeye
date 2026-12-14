@@ -147,8 +147,8 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
           inspector: u.name || u.username || 'Unknown',
           total: totalVal,
           directOk: stats.directOk ?? stats.accepted ?? 0,
-          reworkCompleted: stats.reworkAccepted ?? 0,
-          reworkPending: stats.reworkPending ?? 0,
+          reworkCompleted: stats.reworkQcCompleted ?? stats.reworkAccepted ?? 0,
+          reworkPending: stats.reworkQcPending ?? stats.reworkPending ?? 0,
           rejected: stats.rejected ?? 0,
           dispatched: stats.dispatched ?? 0,
           biwAccepted: stats.biwAccepted ?? 0,
@@ -211,165 +211,118 @@ export function buildDailyReportWorkbook(input: DailyReportInput) {
     `Owner Tenant: ${ownerTenantsLabel}`,
     '',
     `Assigned Tenant(s): ${assignedTenantsLabel}`,
-    '',
-    '',
-    ''
+    '', '', '', '', '', '', '', '', '', ''
   ]);
-  summaryMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 2 } });
-  summaryMerges.push({ s: { r: 0, c: 3 }, e: { r: 0, c: 4 } });
-  summaryMerges.push({ s: { r: 0, c: 5 }, e: { r: 0, c: 8 } });
+  summaryMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 3 } });
+  summaryMerges.push({ s: { r: 0, c: 4 }, e: { r: 0, c: 7 } });
+  summaryMerges.push({ s: { r: 0, c: 8 }, e: { r: 0, c: 15 } });
   const titleRowIdx = summaryRows.length;
-  summaryRows.push(['Summary', '', '', '', '', '', '', `Date: ${dateLabel}`, '']);
-  summaryMerges.push({ s: { r: titleRowIdx, c: 0 }, e: { r: titleRowIdx, c: 6 } });
-  summaryMerges.push({ s: { r: titleRowIdx, c: 7 }, e: { r: titleRowIdx, c: 8 } });
-  summaryStylesToApply.push({ r: titleRowIdx, cStart: 0, cEnd: 8, style: STYLE_YELLOW_BANNER });
+  summaryRows.push(['Summary', '', '', '', '', '', '', '', '', '', '', '', `Date: ${dateLabel}`, '', '', '']);
+  summaryMerges.push({ s: { r: titleRowIdx, c: 0 }, e: { r: titleRowIdx, c: 11 } });
+  summaryMerges.push({ s: { r: titleRowIdx, c: 12 }, e: { r: titleRowIdx, c: 15 } });
+  summaryStylesToApply.push({ r: titleRowIdx, cStart: 0, cEnd: 15, style: STYLE_YELLOW_BANNER });
 
-  const isBeforePaint = (title: string) => /\bbef\b|before\s*paint/i.test(String(title || ''));
-  const unpaintedForms = forms.filter(f => !isPaintedForm(f.title) || isBeforePaint(f.title));
-  const paintedForms = forms.filter(f => isPaintedForm(f.title) && !isBeforePaint(f.title));
-
-  // Block A: Unpainted / BIW Locations
-  if (unpaintedForms.length > 0) {
-    const hdrRow = summaryRows.length;
-    summaryRows.push([
-      'Location',
-      'Shifts',
-      'QC Inspector',
-      'Total Inspection',
-      'Direct Ok',
-      'Rework QC Completed',
-      'Rework QC Pending',
-      'Rejected',
-      'Dispacted'
-    ]);
-    summaryStylesToApply.push({ r: hdrRow, cStart: 0, cEnd: 8, style: STYLE_PEACH_HEADER });
-
-    for (const f of unpaintedForms) {
-      const rows = formRowsMap.get(f.title) || [];
-      const startRow = summaryRows.length;
-      for (const r of rows) {
-        const rowIdx = summaryRows.length;
-        summaryRows.push([
-          r.location,
-          r.shift,
-          r.inspector,
-          r.total,
-          r.directOk,
-          r.reworkCompleted,
-          r.reworkPending,
-          r.rejected,
-          r.dispatched
-        ]);
-        summaryStylesToApply.push({ r: rowIdx, cStart: 0, cEnd: 8, style: STYLE_CELL_CENTER });
-      }
-      if (rows.length > 1) {
-        summaryMerges.push({ s: { r: startRow, c: 0 }, e: { r: summaryRows.length - 1, c: 0 } });
-      }
-    }
-    // Row 1: Form Name, Owner Tenant, and Assigned Tenant(s) metadata
-  const formNamesLabel = forms.map((f: any) => f.title).filter(Boolean).join(', ') || 'All Forms';
-  const ownerTenantsLabel = Array.from(new Set(forms.map((f: any) => f.ownerTenantName || f.tenantName || f.ownerTenant || '').filter(Boolean))).join(', ') || 'TVS / Plant';
-  const assignedTenantsLabel = Array.from(new Set(forms.flatMap((f: any) => {
-    if (Array.isArray(f.assignedTenantNames)) return f.assignedTenantNames;
-    if (Array.isArray(f.sharedWithTenants)) return f.sharedWithTenants.map((t: any) => t?.name || t?.businessName || t).filter(Boolean);
-    return f.assignedTenantName ? [f.assignedTenantName] : [];
-  }).filter(Boolean))).join(', ') || 'All Assigned';
+  const hdrRow = summaryRows.length;
   summaryRows.push([
-    `Form: ${formNamesLabel}`,
-    '',
-    '',
-    `Owner Tenant: ${ownerTenantsLabel}`,
-    '',
-    `Assigned Tenant(s): ${assignedTenantsLabel}`,
-    '',
-    '',
-    ''
+    'Location',
+    'Shifts',
+    'QC Inspector',
+    'Total Inspection',
+    'Direct Ok',
+    'Rework',
+    'Rework QC Completed',
+    'Rework QC Pending',
+    'Rejected',
+    'Dispatched',
+    'BIW Accepted',
+    'BIW Reworked',
+    'BIW Rejected',
+    'TVS Accepted',
+    'TVS Reworked',
+    'TVS Rejected'
   ]);
-  summaryMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 2 } });
-  summaryMerges.push({ s: { r: 0, c: 3 }, e: { r: 0, c: 4 } });
-  summaryMerges.push({ s: { r: 0, c: 5 }, e: { r: 0, c: 8 } });
-  }
+  summaryStylesToApply.push({ r: hdrRow, cStart: 0, cEnd: 15, style: STYLE_PEACH_HEADER });
 
-  // Block B: Painted / Multi-Stage Locations
-  if (paintedForms.length > 0) {
-    for (const f of paintedForms) {
-      const hdrRow = summaryRows.length;
+  const sumTotals = {
+    total: 0, directOk: 0, rework: 0, reworkCompleted: 0, reworkPending: 0,
+    rejected: 0, dispatched: 0, biwAccepted: 0, biwReworked: 0, biwRejected: 0,
+    tvsAccepted: 0, tvsReworked: 0, tvsRejected: 0
+  };
+
+  for (const f of forms) {
+    const rows = formRowsMap.get(f.title) || [];
+    const startRow = summaryRows.length;
+    for (const r of rows) {
+      const rowIdx = summaryRows.length;
+      const totRew = (r.reworkCompleted || 0) + (r.reworkPending || 0);
+      sumTotals.total += r.total || 0;
+      sumTotals.directOk += r.directOk || 0;
+      sumTotals.rework += totRew;
+      sumTotals.reworkCompleted += r.reworkCompleted || 0;
+      sumTotals.reworkPending += r.reworkPending || 0;
+      sumTotals.rejected += r.rejected || 0;
+      sumTotals.dispatched += r.dispatched || 0;
+      sumTotals.biwAccepted += r.biwAccepted || 0;
+      sumTotals.biwReworked += r.biwReworked || 0;
+      sumTotals.biwRejected += r.biwRejected || 0;
+      sumTotals.tvsAccepted += r.tvsAccepted || 0;
+      sumTotals.tvsReworked += r.tvsReworked || 0;
+      sumTotals.tvsRejected += r.tvsRejected || 0;
+
       summaryRows.push([
-        'Location',
-        'Shifts',
-        'QC Inspector',
-        'Total Inspection',
-        'Direct Ok',
-        'Rework QC Completed',
-        'Rework QC Pending',
-        'Rejected',
-        'Dispatched',
-        'BIW Accepted',
-        'BIW Reworked',
-        'BIW Rejected',
-        'TVS Accepted',
-        'TVS Reworked',
-        'TVS Rejected'
+        r.location,
+        r.shift,
+        r.inspector,
+        r.total,
+        r.directOk,
+        totRew,
+        r.reworkCompleted,
+        r.reworkPending,
+        r.rejected,
+        r.dispatched,
+        r.biwAccepted,
+        r.biwReworked,
+        r.biwRejected,
+        r.tvsAccepted,
+        r.tvsReworked,
+        r.tvsRejected
       ]);
-      summaryStylesToApply.push({ r: hdrRow, cStart: 0, cEnd: 14, style: STYLE_PEACH_HEADER });
-
-      const rows = formRowsMap.get(f.title) || [];
-      const startRow = summaryRows.length;
-      for (const r of rows) {
-        const rowIdx = summaryRows.length;
-        summaryRows.push([
-          r.location,
-          r.shift,
-          r.inspector,
-          r.total,
-          r.directOk,
-          r.reworkCompleted,
-          r.reworkPending,
-          r.rejected,
-          r.dispatched,
-          r.biwAccepted,
-          r.biwReworked,
-          r.biwRejected,
-          r.tvsAccepted,
-          r.tvsReworked,
-          r.tvsRejected
-        ]);
-        summaryStylesToApply.push({ r: rowIdx, cStart: 0, cEnd: 14, style: STYLE_CELL_CENTER });
-      }
-      if (rows.length > 1) {
-        summaryMerges.push({ s: { r: startRow, c: 0 }, e: { r: summaryRows.length - 1, c: 0 } });
-      }
-      // Row 1: Form Name, Owner Tenant, and Assigned Tenant(s) metadata
-  const formNamesLabel = forms.map((f: any) => f.title).filter(Boolean).join(', ') || 'All Forms';
-  const ownerTenantsLabel = Array.from(new Set(forms.map((f: any) => f.ownerTenantName || f.tenantName || f.ownerTenant || '').filter(Boolean))).join(', ') || 'TVS / Plant';
-  const assignedTenantsLabel = Array.from(new Set(forms.flatMap((f: any) => {
-    if (Array.isArray(f.assignedTenantNames)) return f.assignedTenantNames;
-    if (Array.isArray(f.sharedWithTenants)) return f.sharedWithTenants.map((t: any) => t?.name || t?.businessName || t).filter(Boolean);
-    return f.assignedTenantName ? [f.assignedTenantName] : [];
-  }).filter(Boolean))).join(', ') || 'All Assigned';
-  summaryRows.push([
-    `Form: ${formNamesLabel}`,
-    '',
-    '',
-    `Owner Tenant: ${ownerTenantsLabel}`,
-    '',
-    `Assigned Tenant(s): ${assignedTenantsLabel}`,
-    '',
-    '',
-    ''
-  ]);
-  summaryMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 2 } });
-  summaryMerges.push({ s: { r: 0, c: 3 }, e: { r: 0, c: 4 } });
-  summaryMerges.push({ s: { r: 0, c: 5 }, e: { r: 0, c: 8 } });
+      summaryStylesToApply.push({ r: rowIdx, cStart: 0, cEnd: 15, style: STYLE_CELL_CENTER });
+    }
+    if (rows.length > 1) {
+      summaryMerges.push({ s: { r: startRow, c: 0 }, e: { r: summaryRows.length - 1, c: 0 } });
     }
   }
+
+  const grandRowIdx = summaryRows.length;
+  summaryRows.push([
+    'TOTAL',
+    '',
+    '',
+    sumTotals.total,
+    sumTotals.directOk,
+    sumTotals.rework,
+    sumTotals.reworkCompleted,
+    sumTotals.reworkPending,
+    sumTotals.rejected,
+    sumTotals.dispatched,
+    sumTotals.biwAccepted,
+    sumTotals.biwReworked,
+    sumTotals.biwRejected,
+    sumTotals.tvsAccepted,
+    sumTotals.tvsReworked,
+    sumTotals.tvsRejected
+  ]);
+  summaryMerges.push({ s: { r: grandRowIdx, c: 0 }, e: { r: grandRowIdx, c: 2 } });
+  summaryStylesToApply.push({ r: grandRowIdx, cStart: 0, cEnd: 15, style: STYLE_PEACH_HEADER });
 
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
   wsSummary['!merges'] = summaryMerges;
   wsSummary['!cols'] = [
-    { wch: 24 }, { wch: 10 }, { wch: 22 }, { wch: 16 },
-    { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 14 },
-    { wch: 16 }, { wch: 15 }, { wch: 22 }, { wch: 20 }, { wch: 18 }
+    { wch: 24 }, { wch: 10 }, { wch: 22 }, { wch: 15 },
+    { wch: 13 }, { wch: 12 }, { wch: 18 }, { wch: 16 },
+    { wch: 12 }, { wch: 13 }, { wch: 14 }, { wch: 14 },
+    { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }
   ];
   for (const s of summaryStylesToApply) {
     applyCellStyles(wsSummary, { s: { r: s.r, c: s.cStart }, e: { r: s.r, c: s.cEnd } }, s.style);

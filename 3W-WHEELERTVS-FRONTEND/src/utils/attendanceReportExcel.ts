@@ -184,9 +184,9 @@ export function buildAttendanceReportWorkbook({
       u.records.forEach((rec: any) => {
         const dKey = String(rec.date || rec.dateString || '').slice(0, 10);
         if (dKey) byDate.set(dKey, rec);
-        hoursDec += Number(rec.workingHours || 0);
-        otDec += getOtHours(rec);
-        const sName = rec.shiftName || rec.shift?.displayName || rec.shift?.name;
+        hoursDec += Number(rec.workingHours ?? rec.hours ?? 0);
+        otDec += getOtHours({ ...rec, workingHours: rec.workingHours ?? rec.hours ?? 0 });
+        const sName = rec.shiftName || rec.shift?.displayName || rec.shift?.name || (typeof rec.shift === 'string' && rec.shift !== 'N/A' ? rec.shift : '');
         if (sName && sName !== 'No shift') {
           shiftCounts[sName] = (shiftCounts[sName] || 0) + 1;
         }
@@ -341,6 +341,199 @@ export function buildAttendanceReportWorkbook({
   const wsDash = XLSX.utils.aoa_to_sheet(dashRows);
   wsDash['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } }];
   wsDash['!cols'] = [{ wch: 28 }, { wch: 22 }];
+  // Sheet 0 (First Tab): "<Month> month attendance" (Detailed Daily Attendance matching screenshot)
+  const formatTime12h = (raw: any, fallbackStr?: any): string => {
+    if (raw) {
+      const dt = new Date(raw);
+      if (!Number.isNaN(dt.getTime())) {
+        return dt.toLocaleTimeString('en-US', {
+          timeZone: 'Asia/Kolkata',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true
+        });
+      }
+    }
+    if (fallbackStr && typeof fallbackStr === 'string') {
+      return fallbackStr.replace(/:\d{2}\s*(am|pm)/i, (_, ap) => ` ${ap.toUpperCase()}`);
+    }
+    return '-';
+  };
+
+  const getShiftMultiplier = (hrs: number): number | string => {
+    if (hrs >= 15) return 2;
+    if (hrs >= 11.5) return 1.5;
+    if (hrs >= 4) return 1;
+    if (hrs > 0) return 0.5;
+    return 0;
+  };
+
+  const endD = new Date(`${endDate || startDate}T00:00:00`);
+  const monthTitle = Number.isNaN(endD.getTime())
+    ? 'Monthly'
+    : endD.toLocaleDateString('en-US', { month: 'long' });
+  const detailSheetName = `${monthTitle} month attendance`.slice(0, 31);
+
+  const detailHeaders = [
+    'Employee',
+    'Date',
+    'Date and Day',
+    'Day',
+    'Session #',
+    'Check In Time',
+    'Check Out Time',
+    'Session Hours',
+    'Total Working Hours',
+    '1 / 1.5 / 2 - Shift',
+    'Office Location',
+    'Shift',
+    'Status',
+    'Absentees',
+    'Substitute'
+  ];
+
+  // Group logs by ISO date (YYYY-MM-DD)
+  const logsByDate = new Map<string, any[]>();
+  (logs || []).forEach((log: any) => {
+    const iso = String(log.date || log.dateString || '').slice(0, 10);
+    if (!iso) return;
+    if (!logsByDate.has(iso)) logsByDate.set(iso, []);
+    logsByDate.get(iso)!.push(log);
+  });
+
+  const detailRows: any[][] = [detailHeaders];
+  const detailMerges: Array<{ s: { r: number; c: number }; e: { r: number; c: number } }> = [];
+
+  const allInspectorsList = Array.from(userMap.values());
+  const sortedIsos = Array.from(logsByDate.keys()).sort((a, b) => a.localeCompare(b));
+
+  sortedIsos.forEach((iso) => {
+    const dayLogs = logsByDate.get(iso) || [];
+    if (dayLogs.length === 0) return;
+
+    const dObj = new Date(`${iso}T00:00:00`);
+    const parts = iso.split('-');
+    const ddmmyyyy = parts.length === 3 ? `${parts[2]}-${parts[1]}-${parts[0]}` : iso;
+    const dateAndDay = Number.isNaN(dObj.getTime())
+      ? iso
+      : dObj.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+    const dayName = Number.isNaN(dObj.getTime())
+      ? '-'
+      : dObj.toLocaleDateString('en-US', { weekday: 'long' });
+
+    const presentNormSet = new Set(dayLogs.map((l: any) => norm(l.inspector || l.name)));
+    const absenteesText = allInspectorsList
+      .filter((u) => !presentNormSet.has(norm(u.name)))
+      .map((u) => (u.vendor && u.vendor !== 'No Vendor' ? `${u.name} (${u.vendor})` : u.name))
+      .join('\n') || '-';
+
+    // Sort within the day by check-in time descending (Night -> Afternoon -> Morning)
+    const sortedDayLogs = [...dayLogs].sort((a, b) => {
+      const ta = a.rawCheckInTime ? new Date(a.rawCheckInTime).getTime() : 0;
+      const tb = b.rawCheckInTime ? new Date(b.rawCheckInTime).getTime() : 0;
+      return tb - ta;
+    });
+
+    const startRowIdx = detailRows.length;
+    sortedDayLogs.forEach((log: any, lIdx: number) => {
+      const empName = String(log.inspector || log.name || 'Unknown').trim();
+      const uInfo = userMap.get(norm(empName));
+      const hrs = Number(log.workingHours ?? log.hours ?? 0);
+      const rawStatus = String(log.presentStatus || log.status || '').toLowerCase();
+      const statusLabel = rawStatus === 'half-day' || rawStatus === 'halfday' || (hrs > 0 && hrs < 4)
+        ? 'Half Day'
+        : rawStatus === 'absent'
+          ? 'Absent'
+          : 'Full Day Present';
+
+      const shiftVal = (log.shift && log.shift !== 'N/A' && log.shift !== 'Standard Shift')
+        ? log.shift
+        : (log.shiftName || 'General Shift');
+      const officeLoc = log.location || log.tenant || log.tenantName || uInfo?.vendor || '-';
+
+      detailRows.push([
+        empName,
+        ddmmyyyy,
+        dateAndDay,
+        dayName,
+        '--',
+        formatTime12h(log.rawCheckInTime || log.checkInTime, log.checkIn),
+        formatTime12h(log.rawCheckOutTime || log.checkOutTime, log.checkOut),
+        formatHoursMinutes(hrs),
+        formatHoursMinutes(hrs),
+        getShiftMultiplier(hrs),
+        officeLoc,
+        shiftVal,
+        statusLabel,
+        lIdx === 0 ? absenteesText : '',
+        lIdx === 0 ? '-' : ''
+      ]);
+    });
+    const endRowIdx = detailRows.length - 1;
+    if (endRowIdx > startRowIdx) {
+      detailMerges.push({ s: { r: startRowIdx, c: 13 }, e: { r: endRowIdx, c: 13 } });
+      detailMerges.push({ s: { r: startRowIdx, c: 14 }, e: { r: endRowIdx, c: 14 } });
+    }
+  });
+
+  const wsDetail = XLSX.utils.aoa_to_sheet(detailRows);
+  if (detailMerges.length > 0) wsDetail['!merges'] = detailMerges;
+  wsDetail['!cols'] = [
+    { wch: 20 }, // Employee
+    { wch: 13 }, // Date
+    { wch: 28 }, // Date and Day
+    { wch: 12 }, // Day
+    { wch: 10 }, // Session #
+    { wch: 13 }, // Check In Time
+    { wch: 14 }, // Check Out Time
+    { wch: 13 }, // Session Hours
+    { wch: 18 }, // Total Working Hours
+    { wch: 17 }, // 1 / 1.5 / 2 - Shift
+    { wch: 20 }, // Office Location
+    { wch: 16 }, // Shift
+    { wch: 18 }, // Status
+    { wch: 30 }, // Absentees
+    { wch: 12 }  // Substitute
+  ];
+  for (let c = 0; c < detailHeaders.length; c++) {
+    const hCell = wsDetail[XLSX.utils.encode_cell({ r: 0, c })];
+    if (hCell) {
+      hCell.s = {
+        fill: { fgColor: { rgb: '1F4E78' } },
+        font: { bold: true, color: { rgb: 'FFFFFF' }, sz: 10 },
+        alignment: { horizontal: 'center', vertical: 'center' },
+        border: {
+          top: { style: 'thin', color: { rgb: 'D1D5DB' } },
+          bottom: { style: 'thin', color: { rgb: 'D1D5DB' } },
+          left: { style: 'thin', color: { rgb: 'D1D5DB' } },
+          right: { style: 'thin', color: { rgb: 'D1D5DB' } }
+        }
+      };
+    }
+  }
+  for (let r = 1; r < detailRows.length; r++) {
+    for (let c = 0; c < detailHeaders.length; c++) {
+      const cell = wsDetail[XLSX.utils.encode_cell({ r, c })];
+      if (cell) {
+        cell.s = {
+          font: { sz: 10 },
+          alignment: {
+            horizontal: c === 9 || c === 4 || c === 13 || c === 14 ? 'center' : 'left',
+            vertical: 'center',
+            wrapText: c === 13
+          },
+          border: {
+            top: { style: 'thin', color: { rgb: 'E5E7EB' } },
+            bottom: { style: 'thin', color: { rgb: 'E5E7EB' } },
+            left: { style: 'thin', color: { rgb: 'E5E7EB' } },
+            right: { style: 'thin', color: { rgb: 'E5E7EB' } }
+          }
+        };
+      }
+    }
+  }
+  XLSX.utils.book_append_sheet(wb, wsDetail, detailSheetName);
+
   XLSX.utils.book_append_sheet(wb, wsDash, 'Dashboard');
 
   XLSX.utils.book_append_sheet(wb, ws, 'Attendance Summary');

@@ -7093,7 +7093,9 @@ export const getDefectTracker = async (req, res) => {
               $or: [
                 { tenantId: req.user.tenantId },
                 { isGlobal: true },
-                { sharedWithTenants: req.user.tenantId }
+                { sharedWithTenants: req.user.tenantId },
+                { 'chassisTenantAssignments.assignedTenants': req.user.tenantId },
+                { 'chassisTenantAssignments.assignedTenants': String(req.user.tenantId) }
               ]
             }
           : {});
@@ -7167,19 +7169,9 @@ export const getDefectTracker = async (req, res) => {
 
     const respFilter = {
       isSectionSubmit: { $ne: true },
-      $and: [
-        {
-          $or: [
-            { questionId: { $in: allFormLookupIds } },
-            { formId: { $in: allFormLookupIds } }
-          ]
-        },
-        {
-          $or: [
-            { hasDefectInAnswers: true },
-            { status: { $in: ['Rework', 'Rework 1', 'Rework 2', 'Rejected', 'Defect', 'Fail', 'rework', 'rework 1', 'rework 2', 'rejected'] } }
-          ]
-        }
+      $or: [
+        { questionId: { $in: allFormLookupIds } },
+        { formId: { $in: allFormLookupIds } }
       ]
     };
 
@@ -7190,10 +7182,16 @@ export const getDefectTracker = async (req, res) => {
     }
 
     const responses = await Response.find(respFilter)
-      .select('questionId formId createdAt answers')
+      .select('questionId formId createdAt answers status isDispatched review biwReview hasDefectInAnswers')
       .lean();
 
-    const defectTokens = new Set(['rework', 'reworked', 'defect', 'rejected', 'no', 'not ok']);
+    const defectTokens = new Set(['rework', 'reworked', 'rework 1', 'rework 2', 'rework accepted', 'defect', 'rejected', 'no', 'not ok', 'fail', 'ng']);
+    const isSingleDayFilter = Boolean(startDate && endDate && String(startDate).slice(0, 10) === String(endDate).slice(0, 10));
+    const singleDayIso = isSingleDayFilter ? String(startDate).slice(0, 10) : '';
+    const singleDayParts = singleDayIso ? singleDayIso.split('-') : [];
+    const singleDayStr = singleDayParts.length === 3 ? `${singleDayParts[2]}-${singleDayParts[1]}-${singleDayParts[0]}` : '';
+
+    const effByFormDateMap = new Map();
 
     for (const r of responses) {
       const fEntry = formMap.get(String(r.questionId)) || formMap.get(String(r.formId));
@@ -7202,9 +7200,12 @@ export const getDefectTracker = async (req, res) => {
       const dt = r.createdAt ? new Date(r.createdAt) : new Date();
       // Convert to IST (+05:30) day-of-month & shift
       const istDate = new Date(dt.getTime() + 330 * 60 * 1000);
-      const day = istDate.getUTCDate();
+      const day = isSingleDayFilter && singleDayParts.length === 3 ? Number(singleDayParts[2]) : istDate.getUTCDate();
       const istHour = istDate.getUTCHours();
       const shiftLetter = (istHour >= 6 && istHour < 14) ? 'A' : (istHour >= 14 && istHour < 22) ? 'B' : 'C';
+      const dateIso = isSingleDayFilter ? singleDayIso : istDate.toISOString().slice(0, 10);
+      const dp = dateIso.split('-');
+      const dateStr = isSingleDayFilter ? singleDayStr : `${dp[2]}-${dp[1]}-${dp[0]}`;
 
       const aObj = r.answers instanceof Map ? Object.fromEntries(r.answers) : (r.answers || {});
       // Extract a fallback photo URL/base64 from the response answers in case the defect answer itself doesn't carry one
@@ -7244,17 +7245,8 @@ export const getDefectTracker = async (req, res) => {
         if (p) { responseFallbackPhoto = p; break; }
       }
 
-      for (const [key, val] of Object.entries(aObj)) {
-        if (!val || key === 'chassis_number' || key === 'chassis') continue;
-        let isDef = false;
-        if (typeof val === 'object' && val.status) {
-          isDef = defectTokens.has(String(val.status).trim().toLowerCase());
-        } else if (typeof val === 'string') {
-          isDef = defectTokens.has(val.trim().toLowerCase());
-        }
-        if (!isDef) continue;
-
-        const defectName = fEntry.qTitleMap[key] || key;
+      let matchedAnswerDefect = false;
+      const recordDefect = (defectName, photoCandidate = null) => {
         if (!fEntry.defectMatrix.has(defectName)) {
           fEntry.defectMatrix.set(defectName, { name: defectName, byDay: {}, total: 0, photoUrl: null });
         }
@@ -7262,7 +7254,7 @@ export const getDefectTracker = async (req, res) => {
         row.byDay[day] = (row.byDay[day] || 0) + 1;
         row.total += 1;
         if (!row.photoUrl) {
-          row.photoUrl = extractPhotoFromVal(val) || responseFallbackPhoto || null;
+          row.photoUrl = photoCandidate || responseFallbackPhoto || null;
         }
         fEntry.dailyTotals[day] = (fEntry.dailyTotals[day] || 0) + 1;
 
@@ -7273,9 +7265,68 @@ export const getDefectTracker = async (req, res) => {
         const shEntry = fEntry.defectsByShiftMap.get(shKey);
         shEntry.count += 1;
         if (!shEntry.photoUrl) {
-          shEntry.photoUrl = extractPhotoFromVal(val) || responseFallbackPhoto || null;
+          shEntry.photoUrl = photoCandidate || responseFallbackPhoto || null;
         }
+      };
+
+      for (const [key, val] of Object.entries(aObj)) {
+        if (!val || key === 'chassis_number' || key === 'chassis') continue;
+        let isDef = false;
+        if (typeof val === 'object' && val.status) {
+          isDef = defectTokens.has(String(val.status).trim().toLowerCase());
+        } else if (typeof val === 'string') {
+          isDef = defectTokens.has(val.trim().toLowerCase());
+        }
+        if (!isDef) continue;
+
+        matchedAnswerDefect = true;
+        const defectName = fEntry.qTitleMap[key] || key;
+        recordDefect(defectName, extractPhotoFromVal(val));
       }
+
+      const revOpt = String(r.review?.reviewOption || '').trim().toLowerCase();
+      const biwSt = String(r.biwReview?.status || '').trim().toLowerCase();
+      const rSt = String(r.status || '').trim().toLowerCase();
+      const isTvsDef = ['rework', 'rejected', 'defect'].includes(revOpt);
+      const isBiwDef = ['reworked', 'rejected', 'rework'].includes(biwSt);
+      const isStatusDef = ['rework', 'rework 1', 'rework 2', 'rework accepted', 'rejected', 'defect', 'fail'].includes(rSt);
+
+      if (!matchedAnswerDefect && (isTvsDef || isBiwDef || isStatusDef)) {
+        const fallbackName = isTvsDef
+          ? (String(r.review?.remarks || r.review?.defectName || '').trim() || 'TVS Review Defect / Rework')
+          : isBiwDef
+            ? (String(r.biwReview?.remarks || '').trim() || 'BIW Review Defect / Rework')
+            : `${String(r.status || 'Defect')} (Inspection)`;
+        const revPhoto = extractPhotoFromVal(r.review?.photoUrl || r.review?.imageUrl || r.biwReview?.photoUrl);
+        recordDefect(fallbackName, revPhoto);
+      }
+
+      // Track dailyEfficiency using real answer-level + status-level defect detection
+      if (!effByFormDateMap.has(fEntry.id)) effByFormDateMap.set(fEntry.id, new Map());
+      const fEffMap = effByFormDateMap.get(fEntry.id);
+      if (!fEffMap.has(dateIso)) {
+        fEffMap.set(dateIso, {
+          date: dateStr,
+          dateIso,
+          total: 0,
+          dispatched: 0,
+          biwDirectOk: 0,
+          rejected: 0,
+          reworkCompleted: 0,
+          reworkPending: 0,
+          directOk: 0
+        });
+      }
+      const effCell = fEffMap.get(dateIso);
+      effCell.total += 1;
+      if (r.isDispatched === true) effCell.dispatched += 1;
+      const isRejected = rSt === 'rejected';
+      const isReworkCompleted = /rework accept|rework complete/.test(rSt);
+      const isReworkOrDef = matchedAnswerDefect || r.hasDefectInAnswers === true || /rework|reject/.test(rSt);
+      if (isRejected) effCell.rejected += 1;
+      else if (isReworkCompleted) effCell.reworkCompleted += 1;
+      else if (isReworkOrDef) effCell.reworkPending += 1;
+      else effCell.directOk += 1;
     }
 
     const uniqueForms = Array.from(new Set(formMap.values())).map(fEntry => {
@@ -7300,7 +7351,7 @@ export const getDefectTracker = async (req, res) => {
       };
     });
 
-    // Aggregate daily efficiency per form (Total, Direct Ok, Dispatched, Rejected)
+    // Keep effMatch for dailyInspDocs below; dailyEfficiency is already computed from all responses above
     const effMatch = {
       isSectionSubmit: { $ne: true },
       $or: [
@@ -7312,68 +7363,82 @@ export const getDefectTracker = async (req, res) => {
       effMatch.createdAt = respFilter.createdAt;
     }
 
-    const effDocs = await Response.aggregate([
-      { $match: effMatch },
+    const biwDateFilter = {};
+    if (startDate) biwDateFilter.$gte = new Date(`${String(startDate).slice(0, 10)}T00:00:00.000Z`);
+    if (endDate) biwDateFilter.$lte = new Date(`${String(endDate).slice(0, 10)}T23:59:59.999Z`);
+
+    const biwAcceptDocs = await Response.aggregate([
+      {
+        $match: {
+          isSectionSubmit: { $ne: true },
+          $or: [
+            { questionId: { $in: allFormLookupIds } },
+            { formId: { $in: allFormLookupIds } }
+          ],
+          'biwReview.status': { $regex: /^accepted$/i }
+        }
+      },
+      {
+        $addFields: {
+          effectiveBiwDate: { $ifNull: ['$biwReview.reviewedAt', '$createdAt'] }
+        }
+      },
+      ...(startDate || endDate ? [{ $match: { effectiveBiwDate: biwDateFilter } }] : []),
       {
         $project: {
           fKey: { $ifNull: ['$questionId', '$formId'] },
           dateStr: {
             $dateToString: {
               format: '%d-%m-%Y',
-              date: { $add: ['$createdAt', 330 * 60 * 1000] }
+              date: { $add: ['$effectiveBiwDate', 330 * 60 * 1000] }
             }
           },
-          isDispatched: { $eq: ['$isDispatched', true] },
-          isRejected: {
-            $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'rejected']
-          },
-          isReworkCompleted: {
-            $regexMatch: { input: { $toLower: { $ifNull: ['$status', ''] } }, regex: 'rework accept|rework complete' }
-          },
-          isRework: {
-            $or: [
-              { $eq: ['$hasDefectInAnswers', true] },
-              { $regexMatch: { input: { $toLower: { $ifNull: ['$status', ''] } }, regex: 'rework|reject' } }
-            ]
+          dateIso: {
+            $dateToString: {
+              format: '%Y-%m-%d',
+              date: { $add: ['$effectiveBiwDate', 330 * 60 * 1000] }
+            }
           }
         }
       },
       {
         $group: {
-          _id: { fKey: '$fKey', dateStr: '$dateStr' },
-          total: { $sum: 1 },
-          dispatched: { $sum: { $cond: ['$isDispatched', 1, 0] } },
-          rejected: { $sum: { $cond: ['$isRejected', 1, 0] } },
-          reworkCompleted: { $sum: { $cond: ['$isReworkCompleted', 1, 0] } },
-          reworkPending: {
-            $sum: {
-              $cond: [
-                { $and: ['$isRework', { $not: '$isRejected' }, { $not: '$isReworkCompleted' }] },
-                1,
-                0
-              ]
-            }
-          },
-          directOk: { $sum: { $cond: ['$isRework', 0, 1] } }
+          _id: { fKey: '$fKey', dateStr: '$dateStr', dateIso: '$dateIso' },
+          biwDirectOk: { $sum: 1 }
         }
-      },
-      { $sort: { '_id.dateStr': 1 } }
+      }
     ]);
 
-    const effByFormId = new Map();
-    for (const row of effDocs) {
-      const fEntry = formMap.get(String(row._id.fKey));
+    for (const bRow of biwAcceptDocs) {
+      const fEntry = formMap.get(String(bRow._id.fKey));
       if (!fEntry) continue;
-      if (!effByFormId.has(fEntry.id)) effByFormId.set(fEntry.id, []);
-      effByFormId.get(fEntry.id).push({
-        date: row._id.dateStr,
-        total: row.total,
-        dispatched: row.dispatched,
-        rejected: row.rejected,
-        reworkCompleted: row.reworkCompleted || 0,
-        reworkPending: row.reworkPending || 0,
-        directOk: row.directOk
-      });
+      if (!effByFormDateMap.has(fEntry.id)) effByFormDateMap.set(fEntry.id, new Map());
+      const fDateMap = effByFormDateMap.get(fEntry.id);
+      const bDateIso = isSingleDayFilter ? singleDayIso : bRow._id.dateIso;
+      const bDateStr = isSingleDayFilter ? singleDayStr : bRow._id.dateStr;
+      if (!fDateMap.has(bDateIso)) {
+        fDateMap.set(bDateIso, {
+          date: bDateStr,
+          dateIso: bDateIso,
+          total: 0,
+          dispatched: 0,
+          biwDirectOk: bRow.biwDirectOk || 0,
+          rejected: 0,
+          reworkCompleted: 0,
+          reworkPending: 0,
+          directOk: 0
+        });
+      } else {
+        fDateMap.get(bDateIso).biwDirectOk += (bRow.biwDirectOk || 0);
+      }
+    }
+
+    const effByFormId = new Map();
+    for (const [fid, fDateMap] of effByFormDateMap.entries()) {
+      const arr = Array.from(fDateMap.values())
+        .sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+        .map(({ dateIso, ...rest }) => rest);
+      effByFormId.set(fid, arr);
     }
 
     // Aggregate Daily Performance Tracker (Date x QC Inspector) per form
