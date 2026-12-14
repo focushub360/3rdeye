@@ -339,7 +339,10 @@ export const checkOut = async (req, res) => {
       return res.status(400).json({ success: false, message: 'No active check-in found for today' });
     }
 
-    const place = await reverseGeocode(lat, lng);
+    const place = await Promise.race([
+      reverseGeocode(lat, lng).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+    ]);
 
     attendance.checkOutTime = now;
     attendance.checkOutLat = lat;
@@ -548,17 +551,18 @@ export const getMyStatus = async (req, res) => {
     const today = getISTToday();
     const now = new Date();
 
+    // Prioritize any currently open check-in (handles cross-midnight / night shifts & avoids stale duplicate day docs)
     let attendance = await Attendance.findOne({
       inspector: inspectorId,
-      date: { $gte: today }
-    });
+      checkInTime: { $exists: true, $ne: null },
+      checkOutTime: null
+    }).sort({ checkInTime: -1, date: -1 });
 
-    // If no record for today, check for an unclosed previous-day / night-shift check-in
+    // Fallback to the latest record for today if already checked out
     if (!attendance) {
       attendance = await Attendance.findOne({
         inspector: inspectorId,
-        checkInTime: { $exists: true, $ne: null },
-        checkOutTime: null
+        date: { $gte: today }
       }).sort({ date: -1, checkInTime: -1 });
     }
 

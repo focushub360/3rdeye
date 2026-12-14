@@ -26,6 +26,8 @@ import {
   UserCheck,
 } from "lucide-react";
 import { DailyAttendanceRegister } from "./DailyAttendanceRegister";
+import * as XLSX from "xlsx-js-style";
+import { buildAttendanceReportWorkbook } from "../../utils/attendanceReportExcel";
 
 interface AttendanceRecord {
   _id: string;
@@ -321,14 +323,17 @@ export default function Attendance() {
   const today = new Date();
   const y = today.getFullYear();
   const m = today.getMonth();
-  const start = new Date(y, m, 1);
   const end = new Date(y, m + 1, 0);
-  const sDate = start.toISOString().split("T")[0];
-  const eDate = end.toISOString().split("T")[0];
+  const sDate = `${y}-${String(m + 1).padStart(2, '0')}-01`;
+  const eDate = `${y}-${String(m + 1).padStart(2, '0')}-${String(end.getDate()).padStart(2, '0')}`;
   const initialCacheKey = `/hr/attendance/report?startDate=${sDate}&endDate=${eDate}`;
 
   const [loading, setLoading] = useState(() => !apiClient.getCachedData(initialCacheKey));
   const [userAttendance, setUserAttendance] = useState<UserAttendance[]>(() => getInitialAttendance());
+  const [rawLogs, setRawLogs] = useState<any[]>(() => {
+    const cached = apiClient.getCachedData<any>(initialCacheKey);
+    return cached?.detailedLogs || cached?.data?.detailedLogs || [];
+  });
   const [searchTerm, setSearchTerm] = useState("");
   const [hideSuperadmin, setHideSuperadmin] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
@@ -927,62 +932,7 @@ export default function Attendance() {
     return dates;
   }, [startDate, endDate]);
 
-  // Fetch attendance data using HR report endpoint
-  useEffect(() => {
-    const fetchAttendance = async () => {
-      const cacheKey = `/hr/attendance/report?startDate=${startDate}&endDate=${endDate}`;
-      if (apiClient.isCacheFresh(cacheKey, 60)) {
-        const cached = apiClient.getCachedData<any>(cacheKey);
-        const logs = cached?.detailedLogs || cached?.data?.detailedLogs || [];
-        if (logs.length > 0) {
-          processAttendanceData(logs);
-          setLoading(false);
-          return;
-        }
-      }
-
-      const hasCache = apiClient.getCachedData(cacheKey) !== null;
-      if (!hasCache) {
-        setLoading(true);
-      }
-      try {
-        console.log(
-          "Fetching HR attendance report from",
-          startDate,
-          "to",
-          endDate,
-        );
-        const response = await apiClient.getHRAttendanceReport({
-          startDate,
-          endDate,
-        });
-
-        console.log("HR Report full response:", response);
-        console.log("HR Report keys:", Object.keys(response || {}));
-
-        // API client returns data directly, check various formats
-        const logs =
-          response?.detailedLogs || response?.data?.detailedLogs || [];
-        if (logs && logs.length > 0) {
-          console.log("HR Report detailedLogs count:", logs.length);
-          console.log("Sample log:", logs[0]);
-          processAttendanceData(logs);
-        } else {
-          console.log(
-            "No logs found. Response structure:",
-            JSON.stringify(response).substring(0, 500),
-          );
-          setUserAttendance([]);
-        }
-      } catch (error: any) {
-        console.error("Error fetching attendance:", error?.message || error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchAttendance();
-  }, [startDate, endDate]);
+  // (Single unified fetchAttendance is defined below)
 
   // Process raw attendance logs into user-based structure (HR Report format)
   // Process raw attendance logs into user-based structure (HR Report format)
@@ -1513,53 +1463,51 @@ export default function Attendance() {
     `;
   };
 
-  // Handle Export
+  // Handle Export (.xlsx matching "<Month> month attendance" format + Summary & Calendar tabs)
   const handleExport = async () => {
     setExporting(true);
     try {
-      const isSummary = activeTab === "attendance-summary";
-      const perfMap = new Map<string, { score: number | string; category: string }>();
-      if (isSummary) {
-        try {
-          const ptRes: any = await apiClient.getPerformanceTable({
-            startDate,
-            endDate,
-            limit: 500,
-            bypassCache: true
-          });
-          const rows: any[] = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
-          const normKey = (s: string) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          if (Array.isArray(rows)) {
-            rows.forEach((r) => {
-              const score = r.performanceScore ?? r.score ?? 'N/A';
-              const category = r.category || r.performanceCategory || '-';
-              if (r.name) perfMap.set(normKey(r.name), { score, category });
-              if (r.username) perfMap.set(normKey(r.username), { score, category });
-              if (r.userId || r._id) perfMap.set(String(r.userId || r._id), { score, category });
-            });
-          }
-        } catch (perfErr) {
-          console.warn("Could not load tenant performance scores for attendance export:", perfErr);
-        }
+      let logsToUse = rawLogs;
+      if (!logsToUse || logsToUse.length === 0) {
+        const hrRes: any = await apiClient.getHRAttendanceReport({ startDate, endDate }).catch(() => null);
+        logsToUse = hrRes?.detailedLogs || hrRes?.data?.detailedLogs || [];
       }
-      const htmlContent = isSummary ? generateSummaryExcelHTML(perfMap) : generateStyledExcelHTML();
-      const blob = new Blob([htmlContent], {
-        type: "application/vnd.ms-excel",
+      let perfUsers: any[] = [];
+      try {
+        const ptRes: any = await apiClient.getPerformanceTable({
+          startDate,
+          endDate,
+          limit: 500,
+          bypassCache: true
+        });
+        const rows: any[] = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
+        if (Array.isArray(rows)) perfUsers = rows;
+      } catch (perfErr) {
+        console.warn("Could not load tenant performance scores for attendance export:", perfErr);
+      }
+      const wb = buildAttendanceReportWorkbook({
+        startDate,
+        endDate,
+        inspectors: inspectorsList,
+        logs: logsToUse,
+        perfUsers
       });
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      const rangeLabel = dateRangeMode === 'month' ? `${monthDetails.monthName}-${year}` : `${startDate}_to_${endDate}`;
-      link.setAttribute(
-        "download",
-        `${isSummary ? 'attendance-summary' : 'attendance'}-${rangeLabel}.xls`,
-      );
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
+      const rangeLabel = dateRangeMode === 'month' ? `${monthDetails.monthName}_month_attendance` : `attendance_${startDate}_to_${endDate}`;
+      XLSX.writeFile(wb, `${rangeLabel}.xlsx`);
     } catch (error) {
       console.error("Export error:", error);
+      try {
+        const htmlContent = activeTab === "attendance-summary" ? generateSummaryExcelHTML(new Map()) : generateStyledExcelHTML();
+        const blob = new Blob([htmlContent], { type: "application/vnd.ms-excel" });
+        const url = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", `attendance-${startDate}_to_${endDate}.xls`);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(url);
+      } catch {}
     } finally {
       setExporting(false);
     }
@@ -1887,12 +1835,25 @@ export default function Attendance() {
     }
   };
 
-  // Move fetchAttendance out of useEffect so it can be called on-demand
-  const fetchAttendance = async (forceNetwork: boolean = true) => {
-    setLoading(true);
+  const fetchAttendance = async (forceNetwork: boolean = false) => {
+    const cacheKey = `/hr/attendance/report?startDate=${startDate}&endDate=${endDate}`;
+    if (!forceNetwork && apiClient.isCacheFresh(cacheKey, 60)) {
+      const cached = apiClient.getCachedData<any>(cacheKey);
+      const cachedLogs = cached?.detailedLogs || cached?.data?.detailedLogs || [];
+      if (cachedLogs.length > 0) {
+        setRawLogs(cachedLogs);
+        processAttendanceData(cachedLogs);
+        setLoading(false);
+        return;
+      }
+    }
+    if (userAttendance.length === 0) {
+      setLoading(true);
+    }
     try {
       const response = await apiClient.getHRAttendanceReport({ startDate, endDate, forceNetwork });
       const logs = response?.detailedLogs || response?.data?.detailedLogs || [];
+      setRawLogs(logs);
       if (logs && logs.length > 0) {
         processAttendanceData(logs);
       } else {
@@ -1906,7 +1867,7 @@ export default function Attendance() {
   };
 
   useEffect(() => {
-    fetchAttendance();
+    fetchAttendance(false);
   }, [startDate, endDate, inspectorsList]);
   const handleSaveAttendanceEdit = async () => {
     console.log("🟢 [Edit Attendance] Save Changes button clicked!");

@@ -3204,33 +3204,43 @@ class ApiClient {
     accuracy: number;
     otp?: string;
   }) {
-    return this.request<{ data: any }>("/hr/attendance/checkin", {
+    const res = await this.request<{ data: any }>("/hr/attendance/checkin", {
       method: "POST",
       body: JSON.stringify(location),
     });
+    this.invalidateCacheByPrefix("/hr/attendance");
+    return res;
   }
 
   async checkOut(location: { lat: number; lng: number; accuracy: number }) {
-    return this.request<{ data: any }>("/hr/attendance/checkout", {
+    const res = await this.request<{ data: any }>("/hr/attendance/checkout", {
       method: "POST",
       body: JSON.stringify(location),
     });
+    this.invalidateCacheByPrefix("/hr/attendance");
+    return res;
   }
 
   async startLunchBreak() {
-    return this.request<{ data: any }>("/hr/attendance/lunch-start", {
+    const res = await this.request<{ data: any }>("/hr/attendance/lunch-start", {
       method: "POST",
     });
+    this.invalidateCacheByPrefix("/hr/attendance");
+    return res;
   }
 
   async endLunchBreak() {
-    return this.request<{ data: any }>("/hr/attendance/lunch-end", {
+    const res = await this.request<{ data: any }>("/hr/attendance/lunch-end", {
       method: "POST",
     });
+    this.invalidateCacheByPrefix("/hr/attendance");
+    return res;
   }
 
   async getMyHRAttendanceStatus() {
-    return this.request<{ data: any }>("/hr/attendance/my-status");
+    return this.request<{ data: any }>("/hr/attendance/my-status", {
+      forceNetwork: true,
+    });
   }
 
   async getMyHRAttendanceHistory(params?: { page?: number; limit?: number }) {

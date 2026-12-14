@@ -210,6 +210,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
       return { success: true };
     } catch (err: any) {
       console.error("Punch In failed:", err);
+      await refreshStatus();
       return { success: false, message: err?.message || "Check-in failed" };
     } finally {
       setLoading(false);
@@ -234,6 +235,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
       return { success: true, data: record };
     } catch (err: any) {
       console.error("Punch Out failed:", err);
+      await refreshStatus();
       return { success: false, message: err?.message || "Check-out failed" };
     } finally {
       setLoading(false);
