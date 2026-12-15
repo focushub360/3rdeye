@@ -49,6 +49,8 @@ interface ShareAnalyticsModalProps {
   initialStartDate?: string;
   initialEndDate?: string;
   onFilterChange?: (formIds: string[], timeRange: string, startDate?: string, endDate?: string) => void;
+  timestampMode?: 'standard' | 'responsive' | 'dispatched';
+  onTimestampModeChange?: (mode: 'standard' | 'responsive' | 'dispatched') => void;
 }
 
 export interface InviteItem {
@@ -302,7 +304,9 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   initialTimeRange,
   initialStartDate,
   initialEndDate,
-  onFilterChange
+  onFilterChange,
+  timestampMode,
+  onTimestampModeChange
 }) => {
   // State declarations
   // Dedicated recipient state: 1 Main (To) and 1 CC Sender ready for instant input
@@ -576,9 +580,14 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   const [filterTimeRange, setFilterTimeRange] = useState<'all' | 'today' | 'yesterday' | 'last7' | 'last30' | 'single_day' | 'custom'>('all');
   const [filterStartDate, setFilterStartDate] = useState<string>('');
   const [filterEndDate, setFilterEndDate] = useState<string>('');
+  const [filterTimestampMode, setFilterTimestampMode] = useState<'standard' | 'responsive' | 'dispatched'>(timestampMode || 'standard');
 
   const [modalFormsList, setModalFormsList] = useState<Array<{ id: string; title: string }>>([]);
   const [heatmapCounts, setHeatmapCounts] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (timestampMode) setFilterTimestampMode(timestampMode);
+  }, [timestampMode]);
 
   useEffect(() => {
     if (!isOpen || filterTimeRange !== 'single_day') return;
@@ -593,7 +602,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
     apiClient.getDefectTracker({
       startDate: monthStart,
       endDate: monthEnd,
-      formIds: filterFormIds.length > 0 ? filterFormIds : undefined
+      formIds: filterFormIds.length > 0 ? filterFormIds : undefined,
+      timestampMode: filterTimestampMode
     }).then((res: any) => {
       if (cancelled) return;
       const formsList = res?.data?.forms || res?.forms || [];
@@ -614,7 +624,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       if (!cancelled) setHeatmapCounts({});
     });
     return () => { cancelled = true; };
-  }, [isOpen, filterTimeRange, filterStartDate?.slice(0, 7), filterFormIds.join(',')]);
+  }, [isOpen, filterTimeRange, filterStartDate?.slice(0, 7), filterFormIds.join(','), filterTimestampMode]);
 
   const availableFormsList = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -648,7 +658,17 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         if (!filterFormIds.includes(fid)) return false;
       }
       if (filterTimeRange !== 'all') {
-        const rawDate = r.createdAt || r.submittedAt || r.timestamp;
+        let rawDate: any = r.createdAt || r.submittedAt || r.timestamp;
+        if (filterTimestampMode === 'dispatched') {
+          if (!r.isDispatched || !r.dispatchedAt) return false;
+          rawDate = r.dispatchedAt;
+        } else if (filterTimestampMode === 'responsive') {
+          const times = [r.tvsReview?.reviewedAt, r.review?.reviewedAt, r.biwReview?.reviewedAt]
+            .map((dt: any) => (dt ? new Date(dt).getTime() : NaN))
+            .filter((t: number) => !Number.isNaN(t));
+          if (times.length === 0) return false;
+          rawDate = new Date(Math.max(...times));
+        }
         if (!rawDate) return false;
         const d = new Date(rawDate);
         if (Number.isNaN(d.getTime())) return false;
@@ -675,7 +695,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       }
       return true;
     });
-  }, [localResponses, filterFormIds, filterTimeRange, filterStartDate, filterEndDate]);
+  }, [localResponses, filterFormIds, filterTimeRange, filterStartDate, filterEndDate, filterTimestampMode]);
   const [localForm, setLocalForm] = useState<any>(formSchema);
 
   // Sync props or fetch if missing
@@ -693,11 +713,13 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       if (initialTimeRange) setFilterTimeRange(initialTimeRange);
       if (initialStartDate !== undefined) setFilterStartDate(initialStartDate);
       if (initialEndDate !== undefined) setFilterEndDate(initialEndDate);
+      if (timestampMode) setFilterTimestampMode(timestampMode);
     } else if (isOpen) {
       setFilterFormIds(formIds || []);
       if (initialTimeRange) setFilterTimeRange(initialTimeRange);
       if (initialStartDate !== undefined) setFilterStartDate(initialStartDate);
       if (initialEndDate !== undefined) setFilterEndDate(initialEndDate);
+      if (timestampMode) setFilterTimestampMode(timestampMode);
     }
   }, [isOpen, formId, formTitle]);
 
@@ -1268,7 +1290,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   : `${analyticsData?.totalChecked ?? analyticsData?.totalSubmissions ?? 0} records`}
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div className="relative">
                 <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
                   Forms (Multi-Select)
@@ -1333,6 +1355,28 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     })}
                   </div>
                 )}
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                  Timestamp Mode
+                </label>
+                <select
+                  value={filterTimestampMode}
+                  onChange={(e) => {
+                    const val = e.target.value as 'standard' | 'responsive' | 'dispatched';
+                    setFilterTimestampMode(val);
+                    setUnifiedPreview(null);
+                    setPreviewWorkbook(null);
+                    setPreviewPpt(null);
+                    onTimestampModeChange?.(val);
+                  }}
+                  aria-label="Timestamp Mode"
+                  className="w-full px-3 py-1.5 text-xs font-semibold border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                >
+                  <option value="standard">Standard TimeStamp (Form Submission)</option>
+                  <option value="responsive">Responsive TimeStamp (TVS or BIW Review Time)</option>
+                  <option value="dispatched">Dispatched TimeStamp (Owner Dispatch Time)</option>
+                </select>
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">

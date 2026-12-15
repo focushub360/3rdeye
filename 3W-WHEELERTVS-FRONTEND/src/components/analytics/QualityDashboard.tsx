@@ -2011,12 +2011,14 @@ export const QualityDashboard: React.FC = () => {
           startDate: cycleStart,
           endDate: cycleEnd,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          timestampMode,
           limit: 500
         }),
         apiClient.getQualitySummary({
           startDate: cycleStart,
           endDate: cycleEnd,
-          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          timestampMode
         }).catch(() => null)
       ]);
 
@@ -5999,6 +6001,8 @@ export const QualityDashboard: React.FC = () => {
         initialEndDate={customEndDate}
         formTitle={combinedReportTitle}
         analyticsData={activeSummary || data?.summary}
+        timestampMode={timestampMode}
+        onTimestampModeChange={(mode) => setTimestampMode(mode)}
         onFilterChange={(fids, timeRange, startD, endD) => {
           setSelectedFormIds(fids);
           if (timeRange === 'today') setDateRange('1d');
