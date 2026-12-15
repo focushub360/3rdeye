@@ -17,8 +17,8 @@ const toMins = (t) => {
  * Helper to get current IST minutes from midnight (Asia/Kolkata)
  */
 export const getISTMinutesNow = () => {
-  const istNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-  return istNow.getHours() * 60 + istNow.getMinutes();
+  const shifted = new Date(Date.now() + 330 * 60 * 1000);
+  return shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
 };
 
 /**

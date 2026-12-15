@@ -55,17 +55,6 @@ export const getAttendanceReport = async (req, res) => {
     console.log('tenantId:', tenantId);
     console.log('startDate:', startDate, 'endDate:', endDate, 'filterRole:', role);
 
-    // 1. Build Query
-    let query = {};
-    let accessibleTenantIds = null;
-
-    if (userRole === 'superadmin') {
-      // Superadmin sees all tenants, no tenant filter
-    } else if (tenantId) {
-      accessibleTenantIds = await getAssignedTenantIdsForAttendance(tenantId);
-      query.tenantId = accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : tenantId;
-    }
-
     // Parse dates in LOCAL timezone to match stored Attendance.date
     const parseLocalDate = (dateStr) => {
       const parts = dateStr.split('-').map(Number);
@@ -77,7 +66,24 @@ export const getAttendanceReport = async (req, res) => {
     const end = endDate ? parseLocalDate(endDate) : new Date(now.getFullYear(), now.getMonth() + 1, 0);
     start.setHours(0, 0, 0, 0);
     end.setHours(23, 59, 59, 999);
-    query.date = { $gte: start, $lte: end };
+
+    // 1. Build Query (use $expr with $toString/$convert so legacy string-typed tenantId & date fields match cleanly)
+    let query = {};
+    let accessibleTenantIds = null;
+    const exprAnd = [];
+
+    if (userRole === 'superadmin') {
+      // Superadmin sees all tenants, no tenant filter
+    } else if (tenantId) {
+      accessibleTenantIds = await getAssignedTenantIdsForAttendance(tenantId);
+      const accessibleStrs = accessibleTenantIds.map((t) => String(t));
+      exprAnd.push({ $in: [{ $toString: '$tenantId' }, accessibleStrs] });
+    }
+
+    const dateExpr = { $convert: { input: '$date', to: 'date', onError: null, onNull: null } };
+    exprAnd.push({ $gte: [dateExpr, start] });
+    exprAnd.push({ $lte: [dateExpr, end] });
+    query.$expr = exprAnd.length === 1 ? exprAnd[0] : { $and: exprAnd };
 
     if (inspectorId) query.inspector = inspectorId;
     if (status) query.status = status;
@@ -143,16 +149,25 @@ export const exportAttendanceReport = async (req, res) => {
 
     // 2. Build Query & Fetch Logs
     const query = {};
+    let accessibleTenantIds = null;
+    const exprAnd = [];
     if (userRole !== 'superadmin' && tenantId) {
-      query.tenantId = tenantId;
+      accessibleTenantIds = await getAssignedTenantIdsForAttendance(tenantId);
+      const accessibleStrs = accessibleTenantIds.map((t) => String(t));
+      exprAnd.push({ $in: [{ $toString: '$tenantId' }, accessibleStrs] });
     }
     if (startDate && endDate) {
       const start = new Date(startDate);
       start.setHours(0, 0, 0, 0);
       const end = new Date(endDate);
       end.setHours(23, 59, 59, 999);
-      query.date = { $gte: start, $lte: end };
-      console.log('exportAttendanceReport - date query:', query.date);
+      const dateExpr = { $convert: { input: '$date', to: 'date', onError: null, onNull: null } };
+      exprAnd.push({ $gte: [dateExpr, start] });
+      exprAnd.push({ $lte: [dateExpr, end] });
+      console.log('exportAttendanceReport - date range:', start, end);
+    }
+    if (exprAnd.length > 0) {
+      query.$expr = exprAnd.length === 1 ? exprAnd[0] : { $and: exprAnd };
     }
     if (inspectorId) query.inspector = inspectorId;
     if (status) query.status = status;
@@ -171,8 +186,13 @@ export const exportAttendanceReport = async (req, res) => {
     }
 
     const inspectors = await User.find(
-      userRole === 'superadmin' ? userFilter : { tenantId, ...userFilter }
-    ).select('firstName lastName username email role').lean();
+      userRole === 'superadmin'
+        ? userFilter
+        : {
+            tenantId: accessibleTenantIds && accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : tenantId,
+            ...userFilter
+          }
+    ).select('firstName lastName username email role tenantId').lean();
 
     const logs = (role && role !== 'all')
       ? rawLogs.filter(l => l.inspector && l.inspector.role === role)

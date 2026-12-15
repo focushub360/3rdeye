@@ -84,6 +84,7 @@ export const DailyAndMonthlyAttendanceCard: React.FC<
     checkInCooldownRemainingMs,
     isOnLunchBreak,
     lunchRemainingSeconds,
+    missedCheckoutAlert,
   } = useAttendanceStatus();
 
   const formatCooldown = (ms: number) => {
@@ -224,6 +225,14 @@ export const DailyAndMonthlyAttendanceCard: React.FC<
 
   return (
     <div className="mb-6 bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden transition-all">
+      {/* Missed Yesterday Check-Out Notice */}
+      {missedCheckoutAlert && (
+        <div className="px-4 sm:px-6 py-2.5 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800/60 flex items-center gap-2.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
+          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span>{missedCheckoutAlert}</span>
+        </div>
+      )}
+
       {/* Top Banner Row: Today's Status + Actions */}
       <div className="p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-gray-200 dark:border-gray-700/80 bg-gradient-to-r from-gray-50 via-white to-purple-50/30 dark:from-gray-800 dark:via-gray-800 dark:to-purple-950/20">
         <div className="flex items-center gap-3">

@@ -52,24 +52,25 @@ const resolveShiftMetadata = async (tenantId, rawShiftName) => {
   };
 };
 
-// Helper to get current IST time
-const getISTNow = () => {
-  // This works regardless of server timezone (local or production)
-  return new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+// Timezone-safe IST helpers (+05:30) independent of server host timezone (UTC vs local)
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+const getISTMinutes = (date = new Date()) => {
+  const shifted = new Date(date.getTime() + IST_OFFSET_MS);
+  return shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
 };
 
-// Helper to get today's date boundary in IST (Midnight IST)
-const getISTToday = () => {
-  const istNow = getISTNow();
-  istNow.setHours(0, 0, 0, 0);
-  return istNow;
+const getISTNow = (date = new Date()) => {
+  return new Date(date.getTime() + IST_OFFSET_MS);
 };
 
-const getISTDate = () => {
-  const istNow = getISTNow();
-  istNow.setHours(0, 0, 0, 0);
-  return istNow;
+// Helper to get today's midnight boundary in IST (as real UTC epoch Date)
+const getISTToday = (date = new Date()) => {
+  const shifted = new Date(date.getTime() + IST_OFFSET_MS);
+  return new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate(), 0, 0, 0, 0) - IST_OFFSET_MS);
 };
+
+const getISTDate = (date = new Date()) => getISTToday(date);
 
 // Helper to convert HH:mm to minutes
 const toMins = (t) => {
@@ -96,12 +97,12 @@ const getShiftDurationHours = (att) => {
   return 8;
 };
 
-const AUTO_CLOSE_MS = 24 * 60 * 60 * 1000;
+const AUTO_CLOSE_MS = 19 * 60 * 60 * 1000;
 
 /**
- * Auto-close any open check-in older than 24 hours so users aren't stuck
- * and false 48h+ OT hours don't accumulate.
- * Sessions under 24h remain open for normal Overtime (OT) check-out.
+ * Auto-close any open check-in >= 19 hours old so users aren't stuck
+ * unable to check in for today when they missed yesterday's check-out.
+ * Sessions under 19h remain open for Overtime (OT) check-out.
  */
 const autoCloseStaleCheckIns = async (inspectorId, now = new Date()) => {
   const cutoff = new Date(now.getTime() - AUTO_CLOSE_MS);
@@ -119,14 +120,14 @@ const autoCloseStaleCheckIns = async (inspectorId, now = new Date()) => {
     const sessionHrs = parseFloat(Math.max(0, (autoOut.getTime() - inMs) / (1000 * 60 * 60)).toFixed(2));
 
     att.checkOutTime = autoOut;
-    att.checkOutPlace = 'Auto-closed after 24h (Did not check out)';
+    att.checkOutPlace = 'Auto-closed after 19h (Did not check out)';
     att.workingHours = parseFloat(((att.workingHours || 0) + sessionHrs).toFixed(2));
     att.autoClosed = true;
-    att.autoClosedReason = "Didn't check out within 24 hours (auto-closed after shift)";
+    att.autoClosedReason = "Didn't check out yesterday (auto-closed after 19 hours)";
     att.isOnLunchBreak = false;
     att.notes = att.notes
-      ? `${att.notes} | Auto-closed after 24h`
-      : 'Auto-closed after 24h (Did not check out)';
+      ? `${att.notes} | Auto-closed after 19h`
+      : 'Auto-closed after 19h (Did not check out)';
     if (att.workingHours < 4) {
       att.status = 'half-day';
       att.isHalfDay = true;
@@ -139,7 +140,7 @@ const autoCloseStaleCheckIns = async (inspectorId, now = new Date()) => {
     att.punches.push({
       type: 'out',
       time: autoOut,
-      place: 'Auto-closed after 24h (Missed Check-Out)'
+      place: 'Auto-closed after 19h (Missed Check-Out)'
     });
     await att.save();
     closed.push(att);
@@ -204,7 +205,10 @@ const findShiftByTime = (currentMins, shifts, bufferMins = 30, inspectorId = nul
  */
 export const checkIn = async (req, res) => {
   try {
-    const { lat, lng, accuracy, otp, shiftId: requestedShiftId } = req.body;
+    const { lat, lng, accuracy, otp, shiftId: requestedShiftId } = req.body || {};
+    const safeLat = typeof lat === 'number' && Number.isFinite(lat) ? lat : 0;
+    const safeLng = typeof lng === 'number' && Number.isFinite(lng) ? lng : 0;
+    const safeAccuracy = typeof accuracy === 'number' && Number.isFinite(accuracy) ? accuracy : 0;
     const inspectorId = req.user._id;
     let tenantId = req.user.tenantId;
     if (!tenantId) {
@@ -222,7 +226,7 @@ export const checkIn = async (req, res) => {
     // Verify OTP if provided
     if (otp) {
       const user = await User.findById(inspectorId);
-      if (user.attendanceOTP !== otp) {
+      if (!user || user.attendanceOTP !== otp) {
         return res.status(400).json({ success: false, message: 'Invalid OTP' });
       }
       // Clear OTP after use
@@ -231,27 +235,47 @@ export const checkIn = async (req, res) => {
       await user.save();
     }
 
-    // 2. Auto-close any open session >= 24h old, then check for existing attendance today
+    // 2. Auto-close any open session >= 19h old, then check for active open session or today's record
     const now = new Date();
-    const today = getISTToday();
+    const today = getISTToday(now);
+    const todayEnd = new Date(today.getTime() + 24 * 60 * 60 * 1000 - 1);
     await autoCloseStaleCheckIns(inspectorId, now);
+
+    const openAttendance = await Attendance.findOne({
+      inspector: inspectorId,
+      checkInTime: { $exists: true, $ne: null },
+      checkOutTime: null
+    }).sort({ checkInTime: -1, date: -1 });
+
+    if (openAttendance) {
+      return res.status(400).json({ success: false, message: 'Already checked in' });
+    }
 
     let existingAttendance = await Attendance.findOne({
       inspector: inspectorId,
-      date: { $gte: today }
-    });
+      $or: [
+        { date: { $gte: today, $lte: todayEnd } },
+        { date: { $gte: today } }
+      ]
+    }).sort({ date: -1 });
 
     if (existingAttendance && existingAttendance.checkInTime && !existingAttendance.checkOutTime) {
       return res.status(400).json({ success: false, message: 'Already checked in' });
     }
 
     const CHECKIN_COOLDOWN_MS = 8 * 60 * 60 * 1000;
-    if (existingAttendance && existingAttendance.checkOutTime && !existingAttendance.autoClosed) {
+    if (
+      existingAttendance &&
+      existingAttendance.checkOutTime &&
+      !existingAttendance.autoClosed &&
+      existingAttendance.status !== 'absent'
+    ) {
       const elapsedSinceCheckout = now.getTime() - new Date(existingAttendance.checkOutTime).getTime();
-      if (elapsedSinceCheckout < CHECKIN_COOLDOWN_MS) {
+      if (elapsedSinceCheckout >= 0 && elapsedSinceCheckout < CHECKIN_COOLDOWN_MS) {
         const remainingMs = CHECKIN_COOLDOWN_MS - elapsedSinceCheckout;
-        const hrs = Math.floor(remainingMs / (1000 * 60 * 60));
-        const mins = Math.ceil((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
+        const totalRemainingMins = Math.ceil(remainingMs / (1000 * 60));
+        const hrs = Math.floor(totalRemainingMins / 60);
+        const mins = totalRemainingMins % 60;
         return res.status(400).json({
           success: false,
           message: `Check-in is locked for 8 hours after check-out. Available again in ${hrs}h ${mins}m.`
@@ -261,8 +285,7 @@ export const checkIn = async (req, res) => {
 
     // 2.5 Auto Shift Detection based on current IST punch time
     const allShifts = tenantId ? await Shift.find({ tenantId, isActive: true }) : await Shift.find({ isActive: true });
-    const istNowForShift = getISTNow();
-    const currentMins = istNowForShift.getHours() * 60 + istNowForShift.getMinutes();
+    const currentMins = getISTMinutes(now);
 
     let shift = null;
     if (requestedShiftId) {
@@ -366,24 +389,29 @@ export const checkIn = async (req, res) => {
       }
     }
 
-    const place = await reverseGeocode(lat, lng);
+    const place = await Promise.race([
+      reverseGeocode(safeLat, safeLng).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+    ]);
 
     const attendanceData = {
       inspector: inspectorId,
       tenantId,
       shift: shift._id,
-      shiftName: shift.displayName,
+      shiftName: shift.displayName || shift.name,
       shiftStartTime: shift.startTime,
       shiftEndTime: shift.endTime,
       date: today,
-      checkInTime: new Date(),
-      checkInLat: lat,
-      checkInLng: lng,
+      checkInTime: now,
+      checkInLat: safeLat,
+      checkInLng: safeLng,
       checkInPlace: place || 'Position Captured',
-      checkInAccuracy: accuracy,
+      checkInAccuracy: safeAccuracy,
       status,
       isLate,
       isHalfDay,
+      autoClosed: false,
+      autoClosedReason: null,
       checkOutTime: null,
       checkOutLat: null,
       checkOutLng: null,
@@ -400,16 +428,17 @@ export const checkIn = async (req, res) => {
     const newPunch = {
       type: 'in',
       time: now,
-      lat,
-      lng,
+      lat: safeLat,
+      lng: safeLng,
       place: attendanceData.checkInPlace,
-      accuracy
+      accuracy: safeAccuracy
     };
 
     if (existingAttendance) {
-      // If we are checking in again, preserve the accumulated workingHours
+      // If we are checking in again, preserve the accumulated workingHours and original date index key
       const accumulatedHours = existingAttendance.workingHours || 0;
-      Object.assign(existingAttendance, attendanceData);
+      const preservedDate = existingAttendance.date || today;
+      Object.assign(existingAttendance, attendanceData, { date: preservedDate });
       existingAttendance.workingHours = accumulatedHours;
       if (!existingAttendance.punches) {
         existingAttendance.punches = [];
@@ -419,10 +448,30 @@ export const checkIn = async (req, res) => {
       console.log('checkIn - updated existing attendance:', existingAttendance);
     } else {
       attendanceData.punches = [newPunch];
-      existingAttendance = await Attendance.create(attendanceData);
-      console.log('checkIn - created new attendance:', existingAttendance);
+      try {
+        existingAttendance = await Attendance.create(attendanceData);
+        console.log('checkIn - created new attendance:', existingAttendance);
+      } catch (createErr) {
+        if (createErr?.code === 11000) {
+          const collided = await Attendance.findOne({ inspector: inspectorId, date: today });
+          if (!collided) throw createErr;
+          if (collided.checkInTime && !collided.checkOutTime) {
+            return res.status(400).json({ success: false, message: 'Already checked in' });
+          }
+          const accumulatedHours = collided.workingHours || 0;
+          Object.assign(collided, attendanceData);
+          collided.workingHours = accumulatedHours;
+          collided.punches = collided.punches || [];
+          collided.punches.push(newPunch);
+          await collided.save();
+          existingAttendance = collided;
+        } else {
+          throw createErr;
+        }
+      }
     }
 
+    clearAttendanceReportCache();
     res.status(201).json({ success: true, data: existingAttendance });
   } catch (error) {
     console.error('Check-in error:', error);
@@ -436,9 +485,12 @@ export const checkIn = async (req, res) => {
 export const checkOut = async (req, res) => {
   try {
     const { lat = 0, lng = 0, accuracy = 0 } = req.body || {};
+    const safeLat = typeof lat === 'number' && Number.isFinite(lat) ? lat : 0;
+    const safeLng = typeof lng === 'number' && Number.isFinite(lng) ? lng : 0;
+    const safeAccuracy = typeof accuracy === 'number' && Number.isFinite(accuracy) ? accuracy : 0;
     const inspectorId = req.user._id;
     const now = new Date();
-    const today = getISTToday();
+    const today = getISTToday(now);
 
     const autoClosedList = await autoCloseStaleCheckIns(inspectorId, now);
 
@@ -449,7 +501,7 @@ export const checkOut = async (req, res) => {
       checkOutTime: null
     }).sort({ checkInTime: -1 }).populate('shift');
 
-    // Fallback for night-shift or unclosed previous-day check-ins within 24h (includes OT hours)
+    // Fallback for night-shift or unclosed previous-day check-ins within 19h (includes OT hours)
     if (!attendance) {
       attendance = await Attendance.findOne({
         inspector: inspectorId,
@@ -465,22 +517,22 @@ export const checkOut = async (req, res) => {
         return res.status(400).json({
           success: false,
           autoClosed: true,
-          message: "You didn't check out yesterday — previous shift was auto-closed after 24 hours. Ready to check in for today."
+          message: "You didn't check out yesterday — previous shift was auto-closed after 19 hours. Check-In is now enabled for today!"
         });
       }
       return res.status(400).json({ success: false, message: 'No active check-in found for today' });
     }
 
     const place = await Promise.race([
-      reverseGeocode(lat, lng).catch(() => null),
+      reverseGeocode(safeLat, safeLng).catch(() => null),
       new Promise((resolve) => setTimeout(() => resolve(null), 2500))
     ]);
 
     attendance.checkOutTime = now;
-    attendance.checkOutLat = lat;
-    attendance.checkOutLng = lng;
+    attendance.checkOutLat = safeLat;
+    attendance.checkOutLng = safeLng;
     attendance.checkOutPlace = place || 'Position Captured';
-    attendance.checkOutAccuracy = accuracy;
+    attendance.checkOutAccuracy = safeAccuracy;
 
     if (attendance.isOnLunchBreak && attendance.lunchBreakStart) {
       attendance.lunchBreakEnd = now;
@@ -495,19 +547,19 @@ export const checkOut = async (req, res) => {
     const currentSessionHours = Number.isFinite(rawSessionHours) ? parseFloat(rawSessionHours.toFixed(2)) : 0;
     attendance.workingHours = parseFloat(((attendance.workingHours || 0) + currentSessionHours).toFixed(2));
 
+    const shiftStartStr = attendance.shiftStartTime || attendance.shift?.startTime;
     const shiftEndStr = attendance.shiftEndTime || attendance.shift?.endTime;
-    const istNowForCheckout = getISTNow();
-    const currentMins = istNowForCheckout.getHours() * 60 + istNowForCheckout.getMinutes();
+    const currentMins = getISTMinutes(now);
+    const shiftStartMins = toMins(shiftStartStr);
     const shiftEndMins = toMins(shiftEndStr);
 
-    const isNight = attendance.shift?.isNightShift || (shiftEndStr && toMins(attendance.shiftStartTime) > shiftEndMins);
+    const isNight = shiftStartMins !== null && shiftEndMins !== null && shiftStartMins > shiftEndMins;
 
-    if (shiftEndMins) {
+    if (shiftEndMins !== null) {
       if (isNight) {
-        const startMins = toMins(attendance.shiftStartTime);
         if (currentMins < shiftEndMins) {
           attendance.isEarlyCheckout = false;
-        } else if (currentMins >= startMins) {
+        } else if (shiftStartMins !== null && currentMins >= shiftStartMins) {
           attendance.isEarlyCheckout = true;
         } else {
           attendance.isEarlyCheckout = false;
@@ -540,10 +592,10 @@ export const checkOut = async (req, res) => {
     const newPunch = {
       type: 'out',
       time: now,
-      lat,
-      lng,
+      lat: safeLat,
+      lng: safeLng,
       place: attendance.checkOutPlace,
-      accuracy
+      accuracy: safeAccuracy
     };
     if (!attendance.punches) {
       attendance.punches = [];
@@ -551,6 +603,7 @@ export const checkOut = async (req, res) => {
     attendance.punches.push(newPunch);
 
     await attendance.save();
+    clearAttendanceReportCache();
 
     res.json({ success: true, data: attendance });
   } catch (error) {
@@ -685,21 +738,22 @@ export const getMyStatus = async (req, res) => {
     const now = new Date();
     const todayIstKey = getISTDateKey(now);
 
-    // Auto-close any open shift >= 24h old before computing live status
+    // Auto-close any open shift >= 19h old before computing live status
     const autoClosedNow = await autoCloseStaleCheckIns(inspectorId, now);
 
-    // Prioritize any currently open check-in (< 24h, includes shift + OT hours & cross-midnight night shifts)
+    // Prioritize any currently open check-in (< 19h, includes shift + OT hours & cross-midnight night shifts)
     let attendance = await Attendance.findOne({
       inspector: inspectorId,
       checkInTime: { $exists: true, $ne: null },
       checkOutTime: null
     }).sort({ checkInTime: -1, date: -1 });
 
-    // Fallback to the latest record for today if already checked out
+    // Fallback to today's active/manually checked-out record (exclude autoClosed so check-in enables immediately after 19h)
     if (!attendance) {
       attendance = await Attendance.findOne({
         inspector: inspectorId,
-        date: { $gte: today }
+        date: { $gte: today },
+        autoClosed: { $ne: true }
       }).sort({ date: -1, checkInTime: -1 });
     }
 
@@ -715,7 +769,13 @@ export const getMyStatus = async (req, res) => {
           minute: '2-digit',
           hour12: true
         });
-        missedCheckoutAlert = `You didn't check out yesterday (checked in ${inLabel}). Still active for OT — please punch out when done, or it will auto-close after 24 hours.`;
+        const unlockAtLabel = new Date(new Date(attendance.checkInTime).getTime() + AUTO_CLOSE_MS).toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true
+        });
+        missedCheckoutAlert = `You didn't check out yesterday (checked in ${inLabel}). Please check out first — today's Check-In enables automatically at ${unlockAtLabel} (19 hrs after check-in).`;
       }
     } else if (!attendance) {
       const recentAutoClosed = autoClosedNow[0] || await Attendance.findOne({
@@ -729,7 +789,7 @@ export const getMyStatus = async (req, res) => {
           day: '2-digit',
           month: 'short'
         });
-        missedCheckoutAlert = `You didn't check out on ${prevLabel} — your previous shift was auto-closed after 24 hours. Please check in for today.`;
+        missedCheckoutAlert = `You didn't check out yesterday (${prevLabel}) — previous shift was auto-closed after 19 hours. Check-In is now enabled for today!`;
       }
     }
 
@@ -739,9 +799,8 @@ export const getMyStatus = async (req, res) => {
       shift = await Shift.findById(attendance.shift);
     } else {
       const allShifts = tenantId ? await Shift.find({ tenantId, isActive: true }) : await Shift.find({ isActive: true });
-      const istNowForStatus = getISTNow();
-      const currentMins = istNowForStatus.getHours() * 60 + istNowForStatus.getMinutes();
-      console.log(`getMyStatus - current IST: ${istNowForStatus.toString()}, currentMins: ${currentMins}, shifts found: ${allShifts.length}`);
+      const currentMins = getISTMinutes(now);
+      console.log(`getMyStatus - current IST mins: ${currentMins}, shifts found: ${allShifts.length}`);
       shift = findShiftByTime(currentMins, allShifts, 30, inspectorId);
 
       if (!shift && tenantId) {
@@ -759,7 +818,7 @@ export const getMyStatus = async (req, res) => {
       }
     }
 
-    // 8-hour cooldown after check-out before Check-In reappears (bypassed if auto-closed after 24h)
+    // 8-hour cooldown after check-out before Check-In reappears (bypassed if auto-closed after 19h)
     const CHECKIN_COOLDOWN_MS = 8 * 60 * 60 * 1000;
     let nextCheckInAt = null;
     let checkInCooldownRemainingMs = 0;
@@ -1069,12 +1128,28 @@ const getAccessibleAttendanceTenantIds = async (reqUser) => {
     .map((id) => new mongoose.Types.ObjectId(id));
 };
 
+const buildAttendanceExprFilter = (accessibleTenantIds, start, end) => {
+  const andConds = [];
+  if (accessibleTenantIds !== null) {
+    const strIds = [...new Set((accessibleTenantIds || []).map((id) => String(id)))];
+    if (strIds.length === 0) return { _id: null };
+    andConds.push({ $in: [{ $toString: '$tenantId' }, strIds] });
+  }
+  if (start || end) {
+    const dateExpr = { $convert: { input: '$date', to: 'date', onError: null, onNull: null } };
+    if (start) andConds.push({ $gte: [dateExpr, start] });
+    if (end) andConds.push({ $lte: [dateExpr, end] });
+  }
+  if (andConds.length === 0) return {};
+  return { $expr: andConds.length === 1 ? andConds[0] : { $and: andConds } };
+};
+
 export const getAttendance = async (req, res) => {
   try {
     const { startDate, endDate, inspectorId, status } = req.query;
     const tenantIds = await getAccessibleAttendanceTenantIds(req.user);
 
-    console.log('getAttendance - startDate:', startDate, 'endDate:', endDate, 'tenantId:', tenantId);
+    console.log('getAttendance - startDate:', startDate, 'endDate:', endDate, 'accessibleTenants:', tenantIds === null ? 'ALL' : tenantIds.length);
 
     // Parse dates in local timezone (matching how Attendance.date is stored)
     const parseLocalDate = (dateStr) => {
@@ -1089,8 +1164,7 @@ export const getAttendance = async (req, res) => {
     end.setHours(23, 59, 59, 999);
 
     const query = {
-      ...(tenantIds === null ? {} : { tenantId: tenantIds.length > 1 ? { $in: tenantIds } : (tenantIds[0] || req.user.tenantId) }),
-      date: { $gte: start, $lte: end }
+      ...buildAttendanceExprFilter(tenantIds, start, end)
     };
     if (inspectorId) query.inspector = inspectorId;
     if (status) query.status = status;
@@ -1238,7 +1312,8 @@ export const sendAttendanceOTP = async (req, res) => {
 export const createAttendance = async (req, res) => {
   try {
     const { userId, date, status, checkIn, checkOut, workingHours } = req.body;
-    const tenantId = req.user.tenantId;
+    const requesterTenantId = req.user.tenantId;
+    const accessibleTenantIds = await getAccessibleAttendanceTenantIds(req.user);
 
     console.log('createAttendance - received:', { userId, date, status, checkIn, checkOut, workingHours });
 
@@ -1247,29 +1322,37 @@ export const createAttendance = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Missing required fields: userId, date, status' });
     }
 
-    // Resolve user - handle both ObjectId and name string
-    let resolvedUserId = userId;
+    // Resolve user - handle both ObjectId and name string across accessible tenants
+    let targetUser = null;
     if (mongoose.Types.ObjectId.isValid(userId)) {
-      resolvedUserId = userId;
+      targetUser = await User.findById(userId).select('_id tenantId');
     } else {
-      // Try to find user by name or username
       const nameParts = userId.trim().split(' ');
       const firstName = nameParts[0] || '';
       const lastName = nameParts.slice(1).join(' ') || '';
 
-      const userByName = await User.findOne({
-        tenantId,
+      targetUser = await User.findOne({
+        ...(accessibleTenantIds === null ? {} : { tenantId: { $in: accessibleTenantIds } }),
         $or: [
           { firstName, lastName },
-          { username: userId }  // Also try username lookup
+          { username: userId }
         ]
-      }).select('_id');
-
-      if (!userByName) {
-        return res.status(404).json({ success: false, message: `User "${userId}" not found in this tenant` });
-      }
-      resolvedUserId = userByName._id;
+      }).select('_id tenantId');
     }
+
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: `User "${userId}" not found` });
+    }
+
+    if (accessibleTenantIds !== null && targetUser.tenantId) {
+      const allowedSet = new Set(accessibleTenantIds.map((t) => String(t)));
+      if (!allowedSet.has(String(targetUser.tenantId))) {
+        return res.status(403).json({ success: false, message: 'Not authorized to manage attendance for this user' });
+      }
+    }
+
+    const resolvedUserId = targetUser._id;
+    const tenantId = targetUser.tenantId || requesterTenantId;
 
     // Parse date
     const parseLocalDate = (dateStr) => {
@@ -1784,14 +1867,33 @@ export const updateAttendanceTime = async (req, res) => {
 
     console.log('🔧 [updateAttendanceTime] Request received:', { id, checkIn, checkOut, status, shift });
 
-    // Find the attendance record
-    const attendance = await Attendance.findOne({ _id: id, tenantId });
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid attendance record ID'
+      });
+    }
+
+    // Fetch by _id first so old entries stored with string tenantId or belonging to
+    // form-assigned partner tenants (LMPL, Saify, etc.) are always resolved properly.
+    const attendance = await Attendance.findById(id);
 
     if (!attendance) {
       return res.status(404).json({
         success: false,
         message: 'Attendance record not found'
       });
+    }
+
+    if (req.user.role !== 'superadmin') {
+      const accessibleTenantIds = await getAccessibleAttendanceTenantIds(req.user);
+      const allowedSet = new Set((accessibleTenantIds || []).map((t) => String(t)));
+      if (attendance.tenantId && !allowedSet.has(String(attendance.tenantId))) {
+        return res.status(403).json({
+          success: false,
+          message: 'Not authorized to update attendance for this tenant'
+        });
+      }
     }
 
     console.log('🔧 [updateAttendanceTime] Found attendance:', {
