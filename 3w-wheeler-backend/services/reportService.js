@@ -2,6 +2,19 @@ import XLSX from 'xlsx';
 import path from 'path';
 import fs from 'fs';
 
+const formatISTTime12h = (dt) => {
+  if (!dt) return null;
+  const d = new Date(dt);
+  if (isNaN(d.getTime())) return null;
+  return d.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata'
+  });
+};
+
 /**
  * Generate Excel report for attendance
  * @param {Array} data - Processed attendance data
@@ -19,7 +32,7 @@ export const generateAttendanceExcel = (data, options) => {
     ['Attendance Summary Report'],
     ['Tenant:', tenantName],
     ['Period:', `${startDate} to ${endDate}`],
-    ['Generated Date:', new Date().toLocaleString()],
+    ['Generated Date:', new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })],
     [],
     ['Total Working Days', options.summary.totalWorkingDays],
     ['Total Present Days', options.summary.totalPresentDays],
@@ -148,7 +161,7 @@ export const processAttendanceForReport = (logs, inspectors, totalDays) => {
         punchesList = log.punches.map(p => ({
           type: p.type,
           rawTime: p.time,
-          time: p.time ? new Date(p.time).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }) : null,
+          time: p.time ? formatISTTime12h(p.time) : null,
           lat: p.lat,
           lng: p.lng,
           place: p.place,
@@ -160,7 +173,7 @@ export const processAttendanceForReport = (logs, inspectors, totalDays) => {
           punchesList.push({
             type: 'in',
             rawTime: log.checkInTime,
-            time: new Date(log.checkInTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }),
+            time: formatISTTime12h(log.checkInTime),
             lat: log.checkInLat,
             lng: log.checkInLng,
             place: log.checkInPlace,
@@ -171,7 +184,7 @@ export const processAttendanceForReport = (logs, inspectors, totalDays) => {
           punchesList.push({
             type: 'out',
             rawTime: log.checkOutTime,
-            time: new Date(log.checkOutTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }),
+            time: formatISTTime12h(log.checkOutTime),
             lat: log.checkOutLat,
             lng: log.checkOutLng,
             place: log.checkOutPlace,
@@ -191,9 +204,9 @@ export const processAttendanceForReport = (logs, inspectors, totalDays) => {
         shift: log.shiftName || log.shift?.displayName || log.shift?.name || 'N/A',
         shiftStartTime: log.shiftStartTime || log.shift?.startTime || null,
         shiftEndTime: log.shiftEndTime || log.shift?.endTime || null,
-        checkIn: log.checkInTime ? new Date(log.checkInTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }) : null,
+        checkIn: log.checkInTime ? formatISTTime12h(log.checkInTime) : null,
         rawCheckInTime: log.checkInTime,
-        checkOut: log.checkOutTime ? new Date(log.checkOutTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }) : null,
+        checkOut: log.checkOutTime ? formatISTTime12h(log.checkOutTime) : null,
         rawCheckOutTime: log.checkOutTime,
         hours: log.workingHours || 0,
         status: log.status,

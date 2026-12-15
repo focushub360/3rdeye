@@ -106,6 +106,7 @@ const formatTime = (dateString: string | null | undefined) => {
     hour: "2-digit",
     minute: "2-digit",
     hour12: true,
+    timeZone: "Asia/Kolkata",
   });
 };
 
@@ -129,6 +130,29 @@ const formatHhMmTo12h = (hhmm?: string | null) => {
 const toLocalYMD = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+const toISTInputParts = (d: Date) => {
+  const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(ist.getUTCDate()).padStart(2, "0");
+  const hh = String(ist.getUTCHours()).padStart(2, "0");
+  const mm = String(ist.getUTCMinutes()).padStart(2, "0");
+  return `${y}-${m}-${day}T${hh}:${mm}`;
+};
+
+const toISTIsoString = (localWallClock: string): string | null => {
+  if (!localWallClock) return null;
+  if (/([zZ]|[+-]\d{2}:\d{2})$/.test(localWallClock)) {
+    const d = new Date(localWallClock);
+    return isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const withSecs = localWallClock.length === 16 ? `${localWallClock}:00` : localWallClock;
+  const d = new Date(`${withSecs}+05:30`);
+  if (!isNaN(d.getTime())) return d.toISOString();
+  const fallback = new Date(localWallClock);
+  return isNaN(fallback.getTime()) ? null : fallback.toISOString();
+};
+
 const parseTimeToLocalInput = (
   rawVal: string | Date | null | undefined,
   formattedStr: string | null | undefined,
@@ -137,7 +161,7 @@ const parseTimeToLocalInput = (
   if (rawVal) {
     const d = rawVal instanceof Date ? rawVal : new Date(rawVal);
     if (!isNaN(d.getTime())) {
-      return `${toLocalYMD(d)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      return toISTInputParts(d);
     }
   }
   if (!formattedStr) return "";
@@ -145,7 +169,7 @@ const parseTimeToLocalInput = (
   if (rawStr.includes("T")) {
     const d = new Date(rawStr);
     if (!isNaN(d.getTime())) {
-      return `${toLocalYMD(d)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      return toISTInputParts(d);
     }
   }
   const m = rawStr.match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?/i);
@@ -1869,13 +1893,13 @@ export default function Attendance() {
 
     setCreatingAttendance(true);
     try {
-      // Convert datetime-local values to ISO strings for API
+      // Convert IST wall-clock values explicitly to ISO strings for API
       const checkInISO = createAttendanceStatus === "absent"
         ? null
-        : (createCheckIn ? new Date(createCheckIn).toISOString() : null);
+        : (createCheckIn ? toISTIsoString(createCheckIn) : null);
       const checkOutISO = createAttendanceStatus === "absent"
         ? null
-        : (createCheckOut ? new Date(createCheckOut).toISOString() : null);
+        : (createCheckOut ? toISTIsoString(createCheckOut) : null);
 
       const payload: any = {
         userId: createAttendanceUserId,
@@ -2053,8 +2077,8 @@ export default function Attendance() {
       return;
     }
 
-    const checkInISO = editStatus === "absent" ? null : (editCheckIn ? new Date(editCheckIn).toISOString() : null);
-    const checkOutISO = editStatus === "absent" ? null : (editCheckOut ? new Date(editCheckOut).toISOString() : null);
+    const checkInISO = editStatus === "absent" ? null : (editCheckIn ? toISTIsoString(editCheckIn) : null);
+    const checkOutISO = editStatus === "absent" ? null : (editCheckOut ? toISTIsoString(editCheckOut) : null);
 
     setSavingEdit(true);
 

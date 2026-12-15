@@ -178,7 +178,7 @@ export const DailyAttendanceRegister: React.FC = () => {
         tenantName: meta?.tenantName || "",
         assignedForms: meta?.assignedForms || [],
         shift: "Standard Shift",
-        shiftHours: "09:00 - 18:00",
+        shiftHours: "09:00 AM - 06:00 PM",
         checkIn: null,
         checkOut: null,
         hours: 0,
@@ -202,10 +202,18 @@ export const DailyAttendanceRegister: React.FC = () => {
       else if (log.status === "present") calculatedStatus = isLive ? "live" : "present";
       else if (log.checkIn) calculatedStatus = isLive ? "live" : "present";
 
+      const to12hShiftTime = (hhmm: string) => {
+        const parts = hhmm.split(':');
+        const h24 = parseInt(parts[0], 10);
+        if (isNaN(h24)) return hhmm;
+        const ampm = h24 >= 12 ? 'PM' : 'AM';
+        const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+        return `${String(h12).padStart(2, '0')}:${(parts[1] || '00').padStart(2, '0')} ${ampm}`;
+      };
       const shiftHours =
         log.shiftStartTime && log.shiftEndTime
-          ? `${log.shiftStartTime} - ${log.shiftEndTime}`
-          : "09:00 - 18:00";
+          ? `${to12hShiftTime(log.shiftStartTime)} - ${to12hShiftTime(log.shiftEndTime)}`
+          : "09:00 AM - 06:00 PM";
 
       const meta = inspectorsMetaMap[key] || map.get(key);
       map.set(key, {

@@ -1004,8 +1004,8 @@ export const exportAttendance = async (req, res) => {
       Inspector: `${att.inspector?.firstName || ''} ${att.inspector?.lastName || ''}`,
       Email: att.inspector?.email || 'N/A',
       Shift: att.shift?.displayName || 'N/A',
-      CheckIn: att.checkInTime ? att.checkInTime.toLocaleTimeString() : 'N/A',
-      CheckOut: att.checkOutTime ? att.checkOutTime.toLocaleTimeString() : 'N/A',
+      CheckIn: att.checkInTime ? att.checkInTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' }) : 'N/A',
+      CheckOut: att.checkOutTime ? att.checkOutTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' }) : 'N/A',
       WorkingHours: att.workingHours,
       Status: att.status,
       Late: att.isLate ? 'Yes' : 'No'
@@ -1822,7 +1822,28 @@ export const updateAttendanceTime = async (req, res) => {
         attendance.checkInTime = null;
         attendance.checkOutTime = null;
         attendance.workingHours = 0;
+        if (Array.isArray(attendance.punches)) attendance.punches = [];
       }
+    }
+
+    // Keep punches array synced with manually edited checkInTime / checkOutTime
+    if (attendance.status !== 'absent' && Array.isArray(attendance.punches) && attendance.punches.length > 0) {
+      if (attendance.checkInTime) {
+        const firstInIdx = attendance.punches.findIndex((p) => p.type === 'in');
+        if (firstInIdx >= 0) attendance.punches[firstInIdx].time = attendance.checkInTime;
+        else attendance.punches.unshift({ type: 'in', time: attendance.checkInTime, place: attendance.checkInPlace || 'Edited by Admin' });
+      }
+      if (attendance.checkOutTime) {
+        let lastOutIdx = -1;
+        for (let i = attendance.punches.length - 1; i >= 0; i--) {
+          if (attendance.punches[i].type === 'out') { lastOutIdx = i; break; }
+        }
+        if (lastOutIdx >= 0) attendance.punches[lastOutIdx].time = attendance.checkOutTime;
+        else attendance.punches.push({ type: 'out', time: attendance.checkOutTime, place: attendance.checkOutPlace || 'Edited by Admin' });
+      } else {
+        attendance.punches = attendance.punches.filter((p) => p.type !== 'out');
+      }
+      attendance.markModified('punches');
     }
 
     // Update shift name & linked shift metadata
