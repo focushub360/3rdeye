@@ -380,6 +380,7 @@ class ApiClient {
       "/rank",
       "/previous-answers",
       "/suggested-answers",
+      "/hr/attendance/my-status",
     ];
 
     const isCacheable =
@@ -1689,10 +1690,12 @@ class ApiClient {
     startDate?: string;
     endDate?: string;
     formIds?: string[] | string;
+    timestampMode?: 'standard' | 'responsive' | 'dispatched';
   }) {
     const searchParams = new URLSearchParams();
     if (params?.startDate) searchParams.append("startDate", params.startDate);
     if (params?.endDate) searchParams.append("endDate", params.endDate);
+    if (params?.timestampMode) searchParams.append("timestampMode", params.timestampMode);
     if (params?.formIds) {
       const idsStr = Array.isArray(params.formIds) ? params.formIds.join(",") : params.formIds;
       if (idsStr) searchParams.append("formIds", idsStr);
@@ -1714,7 +1717,7 @@ class ApiClient {
     limit?: number;
     bypassCache?: boolean;
     forceNetwork?: boolean;
-    timestampMode?: 'standard' | 'responsive';
+    timestampMode?: 'standard' | 'responsive' | 'dispatched';
   }) {
     let url = "/analytics/performance-table";
     if (params) {
@@ -4084,7 +4087,7 @@ class ApiClient {
     endDate?: string;
     tenantId?: string;
     forceNetwork?: boolean;
-    timestampMode?: 'standard' | 'responsive';
+    timestampMode?: 'standard' | 'responsive' | 'dispatched';
   }) {
     const query = new URLSearchParams();
     if (params?.formIds && params.formIds.length > 0) {

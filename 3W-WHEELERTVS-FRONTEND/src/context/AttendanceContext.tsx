@@ -51,6 +51,7 @@ interface AttendanceContextType {
   lunchRemainingSeconds: number;
   checkInTime: string | null;
   elapsedTime: string;
+  missedCheckoutAlert: string | null;
   refreshStatus: () => Promise<void>;
   punchIn: (customLocation?: { lat?: number; lng?: number; accuracy?: number; otp?: string }) => Promise<{ success: boolean; message?: string; data?: AttendanceRecord }>;
   punchOut: (customLocation?: { lat?: number; lng?: number; accuracy?: number }) => Promise<{ success: boolean; message?: string; data?: AttendanceRecord }>;
@@ -71,6 +72,7 @@ const AttendanceContext = createContext<AttendanceContextType>({
   lunchRemainingSeconds: 45 * 60,
   checkInTime: null,
   elapsedTime: "",
+  missedCheckoutAlert: null,
   refreshStatus: async () => { },
   punchIn: async () => ({ success: false, message: "Not initialized" }),
   punchOut: async () => ({ success: false, message: "Not initialized" }),
@@ -114,6 +116,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
   const [lunchRemainingSeconds, setLunchRemainingSeconds] = useState(45 * 60);
   const [loading, setLoading] = useState(true);
   const [elapsedTime, setElapsedTime] = useState("");
+  const [missedCheckoutAlert, setMissedCheckoutAlert] = useState<string | null>(null);
 
   const refreshStatus = useCallback(async () => {
     if (!isAuthenticated) {
@@ -126,6 +129,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
       setIsOnLunchBreak(false);
       setLunchBreakTaken(false);
       setLunchRemainingSeconds(45 * 60);
+      setMissedCheckoutAlert(null);
       setLoading(false);
       return;
     }
@@ -152,6 +156,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
       setIsOnLunchBreak(onLunch);
       setLunchBreakTaken(lunchTaken);
       setLunchRemainingSeconds(Math.max(0, 45 * 60 - lunchElapsed));
+      setMissedCheckoutAlert(statusData?.missedCheckoutAlert || null);
     } catch (error) {
       console.error("Error fetching attendance status:", error);
       setIsCheckedIn(false);
@@ -311,6 +316,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
         lunchRemainingSeconds,
         checkInTime,
         elapsedTime,
+        missedCheckoutAlert,
         refreshStatus,
         punchIn,
         punchOut,

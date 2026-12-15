@@ -213,7 +213,7 @@ const qualitySummaryClientCache = new Map<string, {
   timestamp: number;
 }>();
 
-const SWR_STORAGE_KEY_PREFIX = 'quality_summary_swr_v31_';
+const SWR_STORAGE_KEY_PREFIX = 'quality_summary_swr_v32_';
 
 const isValidSummaryData = (item: any): boolean => {
   const d = item?.data || item;
@@ -314,7 +314,7 @@ export const QualityDashboard: React.FC = () => {
   const [availableFormOptions, setAvailableFormOptions] = useState<Array<{ id: string; _id?: string; title: string; totalChecked?: number; activeChecked?: number; masterTotal?: number; isChildForm?: boolean; parentFormId?: string | null; parentFormTitle?: string | null }>>(() => {
     try {
       const sortedFormKey = [...initialFormIds].sort().join(',');
-      const cacheKey = `v22_${sortedFormKey}__`;
+      const cacheKey = `v24_${sortedFormKey}__standard`;
       const cached = getClientCachedData(cacheKey);
       if (cached?.data?.formOptions) return cached.data.formOptions;
     } catch (_) { }
@@ -509,7 +509,7 @@ export const QualityDashboard: React.FC = () => {
 
   // BIW Tab State and Form-Related Data Memos
   const [biwInspectorSearch, setBiwInspectorSearch] = useState<string>('');
-  const [timestampMode, setTimestampMode] = useState<'standard' | 'responsive'>('standard');
+  const [timestampMode, setTimestampMode] = useState<'standard' | 'responsive' | 'dispatched'>('standard');
   const [reviewBreakdownTab, setReviewBreakdownTab] = useState<'forms' | 'tenants'>('forms');
   const [expandedReviewRows, setExpandedReviewRows] = useState<Record<string, boolean>>({});
 
@@ -684,31 +684,31 @@ export const QualityDashboard: React.FC = () => {
     const exemplaryCount = relevantInspectors.filter(i => i.tier === 'Exemplary Performer' || i.acceptRate >= 90).length;
 
     return {
-      totalChecked: totalChecked || data.summary.totalChecked,
-      totalAccepted: totalAccepted || data.summary.totalAccepted,
-      totalDefects: totalDefects !== undefined ? totalDefects : data.summary.totalDefects,
-      totalRework1: totalRework1 !== undefined ? totalRework1 : data.summary.totalRework1,
-      totalDispatched: totalDispatched || data.summary.totalDispatched,
-      pendingDispatch: pendingDispatch !== undefined ? pendingDispatch : data.summary.pendingDispatch,
-      totalBiwReviewed: totalBiwReviewed || data.summary.totalBiwReviewed,
-      biwAcceptCount: biwAcceptCount || data.summary.biwAcceptCount || 0,
-      biwDefectCount: biwDefectCount || data.summary.biwDefectCount || 0,
-      pendingBiw: pendingBiw !== undefined ? pendingBiw : data.summary.pendingBiw,
-      tvsReviewedCount: tvsReviewedCount || data.summary.tvsReviewedCount || 0,
-      tvsAcceptCount: tvsAcceptCount || data.summary.tvsAcceptCount || 0,
-      tvsRejectCount: tvsRejectCount || data.summary.tvsRejectCount || 0,
-      tvsReworkCount: tvsReworkCount || data.summary.tvsReworkCount || 0,
-      pendingTvsReview: pendingTvsReview !== undefined ? pendingTvsReview : (data.summary.pendingTvsReview || 0),
-      reworkAcceptedCount: reworkAcceptedCount !== undefined ? reworkAcceptedCount : data.summary.reworkAcceptedCount,
-      rejectedCount: rejectedCount !== undefined ? rejectedCount : data.summary.rejectedCount,
-      directOkCount: directOkCount !== undefined ? directOkCount : data.summary.directOkCount,
-      overallAcceptRate: overallAcceptRate || data.summary.overallAcceptRate,
-      overallDefectRate: overallDefectRate !== undefined ? overallDefectRate : data.summary.overallDefectRate,
-      totalInspectors: inspectorSet.size || relevantInspectors.length || data.summary.totalInspectors,
-      exemplaryCount: exemplaryCount || (relevantInspectors.length > 0 ? exemplaryCount : data.summary.exemplaryCount),
-      exceededCount: data.summary.exceededCount,
-      metCount: data.summary.metCount,
-      partiallyMetCount: data.summary.partiallyMetCount
+      totalChecked,
+      totalAccepted,
+      totalDefects,
+      totalRework1,
+      totalDispatched,
+      pendingDispatch,
+      totalBiwReviewed,
+      biwAcceptCount,
+      biwDefectCount,
+      pendingBiw,
+      tvsReviewedCount,
+      tvsAcceptCount,
+      tvsRejectCount,
+      tvsReworkCount,
+      pendingTvsReview,
+      reworkAcceptedCount,
+      rejectedCount,
+      directOkCount,
+      overallAcceptRate,
+      overallDefectRate,
+      totalInspectors: totalChecked === 0 ? 0 : (inspectorSet.size || relevantInspectors.length || data.summary.totalInspectors),
+      exemplaryCount: totalChecked === 0 ? 0 : (relevantInspectors.length > 0 ? exemplaryCount : data.summary.exemplaryCount),
+      exceededCount: totalChecked === 0 ? 0 : data.summary.exceededCount,
+      metCount: totalChecked === 0 ? 0 : data.summary.metCount,
+      partiallyMetCount: totalChecked === 0 ? 0 : data.summary.partiallyMetCount
     };
   }, [data?.summary, enrichedFormsSummary, data?.inspectors, selectedFormIds]);
 
@@ -1489,10 +1489,10 @@ export const QualityDashboard: React.FC = () => {
   const fetchSummary = async (forceNetwork = false) => {
     const requestId = ++currentRequestIdRef.current;
     const sortedFormKey = [...selectedFormIds].sort().join(',');
-    const cacheKey = `v23_${sortedFormKey}_${startDate || ''}_${endDate || ''}_${timestampMode}`;
-    const cached = getClientCachedData(cacheKey) || getLastGoodCachedData();
+    const cacheKey = `v24_${sortedFormKey}_${startDate || ''}_${endDate || ''}_${timestampMode}`;
+    const cached = getClientCachedData(cacheKey);
 
-    // ─── 0ms SWR Instant Loading: Render immediately from cache ONLY IF VALID ────
+    // ─── 0ms SWR Instant Loading ONLY for exact filter + timestampMode match ────
     if (cached && isValidSummaryData(cached) && !forceNetwork) {
       setData(cached.data);
       setLoading(false);
@@ -1574,7 +1574,7 @@ export const QualityDashboard: React.FC = () => {
         startDate,
         endDate,
         timestampMode,
-        forceNetwork: forceNetwork
+        forceNetwork: true
       });
 
       clearInterval(timerInterval);
@@ -1651,19 +1651,19 @@ export const QualityDashboard: React.FC = () => {
         setLoadTimeMs(null);
       }
     } finally {
-      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
-      if (safetyTimeoutRef.current) clearTimeout(safetyTimeoutRef.current);
-      setLoadingProgress(100);
-      setTimeout(() => {
+      if (requestId === currentRequestIdRef.current) {
+        if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
+        if (safetyTimeoutRef.current) clearTimeout(safetyTimeoutRef.current);
+        setLoadingProgress(100);
         setLoading(false);
-      }, 150);
+      }
     }
   };
 
   // Clean up any stale legacy caches on mount
   useEffect(() => {
     try {
-      const prefixes = ['quality_summary_swr_', 'quality_summary_v15_', 'quality_summary_v16_', 'v15_', 'v16_', 'perf_v5_', 'perf_v6_', 'perf_v7_', 'perf_v8_'];
+      const prefixes = ['quality_summary_swr_', 'quality_summary_v15_', 'quality_summary_v16_', 'v15_', 'v16_', 'v22_', 'v23_', 'perf_v5_', 'perf_v6_', 'perf_v7_', 'perf_v8_'];
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const k = localStorage.key(i);
         if (k && prefixes.some(p => k.startsWith(p)) && !k.startsWith(SWR_STORAGE_KEY_PREFIX)) {
@@ -1680,10 +1680,7 @@ export const QualityDashboard: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchSummary(false);
-    }, 80);
-    return () => clearTimeout(timer);
+    fetchSummary(false);
   }, [selectedFormIds, startDate, endDate, timestampMode]);
 
   // Auto-refresh time-to-time when returning to tab or when another tab imports/updates reviews
@@ -1752,13 +1749,15 @@ export const QualityDashboard: React.FC = () => {
           startDate,
           endDate,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          timestampMode,
           limit: 500,
           bypassCache: true
         }),
         apiClient.getDefectTracker({
           startDate,
           endDate,
-          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          timestampMode
         }).catch(() => null)
       ]);
       performanceUsers = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
@@ -1904,7 +1903,8 @@ export const QualityDashboard: React.FC = () => {
         apiClient.getDefectTracker({
           startDate,
           endDate,
-          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          timestampMode
         }),
         opts?.previewOnly
           ? Promise.resolve(null)
@@ -1912,6 +1912,7 @@ export const QualityDashboard: React.FC = () => {
             startDate,
             endDate,
             formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+            timestampMode,
             limit: 500
           }).catch(() => null)
       ]);
@@ -2163,12 +2164,14 @@ export const QualityDashboard: React.FC = () => {
         apiClient.getDefectTracker({
           startDate,
           endDate,
-          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined
+          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          timestampMode
         }).catch(() => null),
         apiClient.getPerformanceTable({
           startDate,
           endDate,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          timestampMode,
           limit: 500
         }).catch(() => null)
       ]);
@@ -2962,12 +2965,13 @@ export const QualityDashboard: React.FC = () => {
             <Clock className="w-4 h-4 text-gray-500 mr-2 flex-shrink-0" />
             <select
               value={timestampMode}
-              onChange={(e) => setTimestampMode(e.target.value as 'standard' | 'responsive')}
+              onChange={(e) => setTimestampMode(e.target.value as 'standard' | 'responsive' | 'dispatched')}
               aria-label="Timestamp Mode"
               className="text-sm font-semibold text-gray-800 bg-transparent focus:outline-none cursor-pointer pr-1"
             >
-              <option value="standard">Standard TimeStamp</option>
-              <option value="responsive">Responsive TimeStamp</option>
+              <option value="standard">Standard TimeStamp (Form Submission)</option>
+              <option value="responsive">Responsive TimeStamp (TVS or BIW Review Time)</option>
+              <option value="dispatched">Dispatched TimeStamp (Owner Dispatch Time)</option>
             </select>
           </div>
 

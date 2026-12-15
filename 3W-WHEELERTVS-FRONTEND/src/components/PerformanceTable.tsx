@@ -35,7 +35,7 @@ const PerformanceTable = ({
   title?: string;
   selectedSlice?: string;
   onClearSlice?: () => void;
-  timestampMode?: 'standard' | 'responsive';
+  timestampMode?: 'standard' | 'responsive' | 'dispatched';
 }) => {
   const { user } = useAuth();
   const navigate = useNavigate();

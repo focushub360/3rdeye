@@ -38,6 +38,7 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
     lunchRemainingSeconds,
     checkInTime,
     elapsedTime,
+    missedCheckoutAlert,
     refreshStatus,
     punchIn,
     punchOut,
@@ -79,10 +80,11 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
     return () => clearInterval(timer);
   }, []);
 
-  // Fetch Geolocation on modal open
+  // Fetch Geolocation & fresh attendance status on modal open
   useEffect(() => {
     if (!isOpen) return;
     setActionError(null);
+    refreshStatus();
 
     if (navigator.geolocation) {
       setGpsStatus("fetching");
@@ -345,6 +347,14 @@ export const AttendancePunchModal: React.FC<AttendancePunchModalProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Missed Yesterday Check-Out Notice / 24h Auto-Close Warning */}
+          {missedCheckoutAlert && (
+            <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-xl flex items-start gap-2.5 text-xs font-medium text-amber-900 dark:text-amber-200">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{missedCheckoutAlert}</span>
             </div>
           )}
 

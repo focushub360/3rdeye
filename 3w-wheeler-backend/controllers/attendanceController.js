@@ -37,6 +37,74 @@ const toMins = (t) => {
   return h * 60 + m;
 };
 
+const getISTDateKey = (d) => {
+  const dt = new Date(new Date(d).getTime() + 330 * 60 * 1000);
+  return dt.toISOString().slice(0, 10);
+};
+
+const getShiftDurationHours = (att) => {
+  const sMins = toMins(att?.shiftStartTime);
+  const eMins = toMins(att?.shiftEndTime);
+  if (sMins !== null && eMins !== null) {
+    let diff = eMins - sMins;
+    if (diff <= 0) diff += 24 * 60;
+    const hrs = diff / 60;
+    if (hrs > 0 && hrs <= 16) return parseFloat(hrs.toFixed(2));
+  }
+  return 8;
+};
+
+const AUTO_CLOSE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Auto-close any open check-in older than 24 hours so users aren't stuck
+ * and false 48h+ OT hours don't accumulate.
+ * Sessions under 24h remain open for normal Overtime (OT) check-out.
+ */
+const autoCloseStaleCheckIns = async (inspectorId, now = new Date()) => {
+  const cutoff = new Date(now.getTime() - AUTO_CLOSE_MS);
+  const staleDocs = await Attendance.find({
+    inspector: inspectorId,
+    checkInTime: { $exists: true, $ne: null, $lte: cutoff },
+    checkOutTime: null
+  }).sort({ checkInTime: -1 });
+
+  const closed = [];
+  for (const att of staleDocs) {
+    const shiftHrs = getShiftDurationHours(att);
+    const inMs = new Date(att.checkInTime).getTime();
+    const autoOut = new Date(Math.min(inMs + shiftHrs * 60 * 60 * 1000, now.getTime()));
+    const sessionHrs = parseFloat(Math.max(0, (autoOut.getTime() - inMs) / (1000 * 60 * 60)).toFixed(2));
+
+    att.checkOutTime = autoOut;
+    att.checkOutPlace = 'Auto-closed after 24h (Did not check out)';
+    att.workingHours = parseFloat(((att.workingHours || 0) + sessionHrs).toFixed(2));
+    att.autoClosed = true;
+    att.autoClosedReason = "Didn't check out within 24 hours (auto-closed after shift)";
+    att.isOnLunchBreak = false;
+    att.notes = att.notes
+      ? `${att.notes} | Auto-closed after 24h`
+      : 'Auto-closed after 24h (Did not check out)';
+    if (att.workingHours < 4) {
+      att.status = 'half-day';
+      att.isHalfDay = true;
+    } else if (!att.isLate) {
+      att.status = 'present';
+      att.isHalfDay = false;
+    }
+    att.markModified('workingHours');
+    att.punches = att.punches || [];
+    att.punches.push({
+      type: 'out',
+      time: autoOut,
+      place: 'Auto-closed after 24h (Missed Check-Out)'
+    });
+    await att.save();
+    closed.push(att);
+  }
+  return closed;
+};
+
 /**
  * Centered Shift Detection Logic with Buffer
  */
@@ -87,9 +155,10 @@ export const checkIn = async (req, res) => {
       await user.save();
     }
 
-    // 2. Check for existing attendance today
+    // 2. Auto-close any open session >= 24h old, then check for existing attendance today
     const now = new Date();
     const today = getISTToday();
+    await autoCloseStaleCheckIns(inspectorId, now);
 
     let existingAttendance = await Attendance.findOne({
       inspector: inspectorId,
@@ -101,7 +170,7 @@ export const checkIn = async (req, res) => {
     }
 
     const CHECKIN_COOLDOWN_MS = 8 * 60 * 60 * 1000;
-    if (existingAttendance && existingAttendance.checkOutTime) {
+    if (existingAttendance && existingAttendance.checkOutTime && !existingAttendance.autoClosed) {
       const elapsedSinceCheckout = now.getTime() - new Date(existingAttendance.checkOutTime).getTime();
       if (elapsedSinceCheckout < CHECKIN_COOLDOWN_MS) {
         const remainingMs = CHECKIN_COOLDOWN_MS - elapsedSinceCheckout;
@@ -116,7 +185,8 @@ export const checkIn = async (req, res) => {
 
     // 2.5 Auto Shift Detection based on current IST punch time
     const allShifts = tenantId ? await Shift.find({ tenantId, isActive: true }) : await Shift.find({ isActive: true });
-    const currentMins = now.getHours() * 60 + now.getMinutes();
+    const istNowForShift = getISTNow();
+    const currentMins = istNowForShift.getHours() * 60 + istNowForShift.getMinutes();
 
     let shift = null;
     if (requestedShiftId) {
@@ -317,25 +387,34 @@ export const checkOut = async (req, res) => {
     const now = new Date();
     const today = getISTToday();
 
+    const autoClosedList = await autoCloseStaleCheckIns(inspectorId, now);
+
     let attendance = await Attendance.findOne({
       inspector: inspectorId,
       date: { $gte: today },
       checkInTime: { $exists: true, $ne: null },
       checkOutTime: null
-    }).populate('shift');
+    }).sort({ checkInTime: -1 }).populate('shift');
 
-    // Fallback for night-shift or unclosed previous-day check-ins
+    // Fallback for night-shift or unclosed previous-day check-ins within 24h (includes OT hours)
     if (!attendance) {
       attendance = await Attendance.findOne({
         inspector: inspectorId,
         checkInTime: { $exists: true, $ne: null },
         checkOutTime: null
       })
-        .sort({ date: -1, checkInTime: -1 })
+        .sort({ checkInTime: -1, date: -1 })
         .populate('shift');
     }
 
     if (!attendance) {
+      if (autoClosedList.length > 0) {
+        return res.status(400).json({
+          success: false,
+          autoClosed: true,
+          message: "You didn't check out yesterday — previous shift was auto-closed after 24 hours. Ready to check in for today."
+        });
+      }
       return res.status(400).json({ success: false, message: 'No active check-in found for today' });
     }
 
@@ -364,7 +443,8 @@ export const checkOut = async (req, res) => {
     attendance.workingHours = parseFloat(((attendance.workingHours || 0) + currentSessionHours).toFixed(2));
 
     const shiftEndStr = attendance.shiftEndTime || attendance.shift?.endTime;
-    const currentMins = now.getHours() * 60 + now.getMinutes();
+    const istNowForCheckout = getISTNow();
+    const currentMins = istNowForCheckout.getHours() * 60 + istNowForCheckout.getMinutes();
     const shiftEndMins = toMins(shiftEndStr);
 
     const isNight = attendance.shift?.isNightShift || (shiftEndStr && toMins(attendance.shiftStartTime) > shiftEndMins);
@@ -550,8 +630,12 @@ export const getMyStatus = async (req, res) => {
 
     const today = getISTToday();
     const now = new Date();
+    const todayIstKey = getISTDateKey(now);
 
-    // Prioritize any currently open check-in (handles cross-midnight / night shifts & avoids stale duplicate day docs)
+    // Auto-close any open shift >= 24h old before computing live status
+    const autoClosedNow = await autoCloseStaleCheckIns(inspectorId, now);
+
+    // Prioritize any currently open check-in (< 24h, includes shift + OT hours & cross-midnight night shifts)
     let attendance = await Attendance.findOne({
       inspector: inspectorId,
       checkInTime: { $exists: true, $ne: null },
@@ -566,14 +650,45 @@ export const getMyStatus = async (req, res) => {
       }).sort({ date: -1, checkInTime: -1 });
     }
 
+    let missedCheckoutAlert = null;
+    if (attendance && !attendance.checkOutTime && attendance.checkInTime) {
+      const inIstKey = getISTDateKey(attendance.checkInTime);
+      if (inIstKey < todayIstKey) {
+        const inLabel = new Date(attendance.checkInTime).toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true
+        });
+        missedCheckoutAlert = `You didn't check out yesterday (checked in ${inLabel}). Still active for OT — please punch out when done, or it will auto-close after 24 hours.`;
+      }
+    } else if (!attendance) {
+      const recentAutoClosed = autoClosedNow[0] || await Attendance.findOne({
+        inspector: inspectorId,
+        autoClosed: true,
+        updatedAt: { $gte: new Date(now.getTime() - 48 * 60 * 60 * 1000) }
+      }).sort({ checkInTime: -1 });
+      if (recentAutoClosed) {
+        const prevLabel = new Date(recentAutoClosed.checkInTime || recentAutoClosed.date).toLocaleDateString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'short'
+        });
+        missedCheckoutAlert = `You didn't check out on ${prevLabel} — your previous shift was auto-closed after 24 hours. Please check in for today.`;
+      }
+    }
+
     // Auto Shift Detection for "Potential" shift if not checked in
     let shift = null;
     if (attendance && attendance.shift) {
       shift = await Shift.findById(attendance.shift);
     } else {
       const allShifts = tenantId ? await Shift.find({ tenantId, isActive: true }) : await Shift.find({ isActive: true });
-      const currentMins = now.getHours() * 60 + now.getMinutes();
-      console.log(`getMyStatus - current IST: ${now.toString()}, currentMins: ${currentMins}, shifts found: ${allShifts.length}`);
+      const istNowForStatus = getISTNow();
+      const currentMins = istNowForStatus.getHours() * 60 + istNowForStatus.getMinutes();
+      console.log(`getMyStatus - current IST: ${istNowForStatus.toString()}, currentMins: ${currentMins}, shifts found: ${allShifts.length}`);
       shift = findShiftByTime(currentMins, allShifts, 30);
       
       if (!shift && tenantId) {
@@ -591,11 +706,11 @@ export const getMyStatus = async (req, res) => {
       }
     }
 
-    // 8-hour cooldown after check-out before Check-In reappears
+    // 8-hour cooldown after check-out before Check-In reappears (bypassed if auto-closed after 24h)
     const CHECKIN_COOLDOWN_MS = 8 * 60 * 60 * 1000;
     let nextCheckInAt = null;
     let checkInCooldownRemainingMs = 0;
-    if (attendance && attendance.checkOutTime) {
+    if (attendance && attendance.checkOutTime && !attendance.autoClosed) {
       const checkOutMs = new Date(attendance.checkOutTime).getTime();
       const unlockMs = checkOutMs + CHECKIN_COOLDOWN_MS;
       if (now.getTime() < unlockMs) {
@@ -621,6 +736,7 @@ export const getMyStatus = async (req, res) => {
         canCheckOut,
         nextCheckInAt,
         checkInCooldownRemainingMs,
+        missedCheckoutAlert,
         isOnLunchBreak,
         lunchBreakTaken,
         lunchElapsedSeconds

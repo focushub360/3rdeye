@@ -73,6 +73,11 @@ const attendanceSchema = new mongoose.Schema({
     enum: ['present', 'late', 'half-day', 'absent'],
     default: 'present'
   },
+  autoClosed: {
+    type: Boolean,
+    default: false
+  },
+  autoClosedReason: String,
   notes: String,
   punches: [{
     type: {

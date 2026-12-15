@@ -2173,7 +2173,7 @@ export const getInspectorSummary = async (req, res) => {
       if (!inspectorId || inspectorId === 'unknown') continue;
 
       // Extract date string YYYY-MM-DD in IST (Asia/Kolkata)
-      const rawDate = r.createdAt ? new Date(r.createdAt) : new Date();
+      const rawDate = r.effectiveTs ? new Date(r.effectiveTs) : (r.createdAt ? new Date(r.createdAt) : new Date());
       const validTime = !isNaN(rawDate.getTime()) ? rawDate.getTime() : Date.now();
       const istDate = new Date(validTime + (5.5 * 60 * 60 * 1000));
       const dateIST = istDate.toISOString().split('T')[0];
@@ -2371,6 +2371,9 @@ const buildPerformanceTableCacheKey = ({
   tenantKey, startDate, endDate, formId, queryTenantId, page, limit, timestampMode
 }) => `performance_table_v31_${JSON.stringify({ tenantKey, startDate, endDate, formId, queryTenantId, page, limit, timestampMode })}`;
 
+const normalizeTimestampMode = (raw) =>
+  raw === 'responsive' ? 'responsive' : raw === 'dispatched' ? 'dispatched' : 'standard';
+
 const buildResponsiveTimestampExpr = () => ({
   $max: [
     { $convert: { input: '$tvsReview.reviewedAt', to: 'date', onError: null, onNull: null } },
@@ -2390,7 +2393,7 @@ const setCachedPerformanceTable = (key, payload) => {
 export const getPerformanceTable = async (req, res) => {
   try {
     const { startDate, endDate, formId, formIds: queryFormIds, tenantId: queryTenantId } = req.query;
-    const timestampMode = req.query.timestampMode === 'responsive' ? 'responsive' : 'standard';
+    const timestampMode = normalizeTimestampMode(req.query.timestampMode);
     const rawFormIds = queryFormIds || formId;
     const formIdList = rawFormIds
       ? (Array.isArray(rawFormIds) ? rawFormIds : String(rawFormIds).split(',')).map(s => s.trim()).filter(Boolean)
@@ -2662,6 +2665,9 @@ export const getPerformanceTable = async (req, res) => {
           { $lte: [tsExpr, end] }
         ]
       };
+    } else if (timestampMode === 'dispatched') {
+      responseBaseFilter.isDispatched = true;
+      responseBaseFilter.dispatchedAt = { $gte: start, $lte: end };
     } else {
       responseBaseFilter.createdAt = { $gte: start, $lte: end };
     }
@@ -4239,7 +4245,7 @@ export const getQualitySummary = async (req, res) => {
   try {
     const startTimer = Date.now();
     const { formId, formIds, startDate, endDate, tenantId: queryTenantId } = req.query;
-    const timestampMode = req.query.timestampMode === 'responsive' ? 'responsive' : 'standard';
+    const timestampMode = normalizeTimestampMode(req.query.timestampMode);
     const { role, tenantId: userTenantId } = req.user;
 
     // Parse date objects safely once at function level (normalized to full day UTC boundaries)
@@ -4269,7 +4275,7 @@ export const getQualitySummary = async (req, res) => {
 
     // ─── Cache check (3 minute TTL) ─────────────────────────────────────
     const formKeyForCache = selectedFormIdList.length > 0 ? [...selectedFormIdList].sort().join(',') : 'all';
-    const cacheKey = `quality_summary_v36_${req.user?._id || 'anon'}_${userTenantId || 'superadmin'}_${formKeyForCache}_${startDate || ''}_${endDate || ''}_${queryTenantId || ''}_${timestampMode}`;
+    const cacheKey = `quality_summary_v37_${req.user?._id || 'anon'}_${userTenantId || 'superadmin'}_${formKeyForCache}_${startDate || ''}_${endDate || ''}_${queryTenantId || ''}_${timestampMode}`;
     const shouldBypassCache = req.query.forceNetwork === 'true' || req.query.bypassCache === 'true' || req.headers?.['cache-control'] === 'no-cache';
     if (!shouldBypassCache) {
       const cached = appCache.get(cacheKey);
@@ -4492,6 +4498,15 @@ export const getQualitySummary = async (req, res) => {
       if (startObj) bounds.push({ $gte: [tsExpr, startObj] });
       if (endObj) bounds.push({ $lte: [tsExpr, endObj] });
       responseFilter.$expr = bounds.length === 1 ? bounds[0] : { $and: bounds };
+    } else if (timestampMode === 'dispatched') {
+      responseFilter.isDispatched = true;
+      if (startObj || endObj) {
+        responseFilter.dispatchedAt = {};
+        if (startObj) responseFilter.dispatchedAt.$gte = startObj;
+        if (endObj) responseFilter.dispatchedAt.$lte = endObj;
+      } else {
+        responseFilter.dispatchedAt = { $ne: null };
+      }
     } else if (startObj || endObj) {
       responseFilter.createdAt = {};
       if (startObj) responseFilter.createdAt.$gte = startObj;
@@ -4499,6 +4514,15 @@ export const getQualitySummary = async (req, res) => {
     }
 
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const effectiveTsExpr =
+      timestampMode === 'responsive'
+        ? buildResponsiveTimestampExpr()
+        : timestampMode === 'dispatched'
+          ? { $ifNull: ['$dispatchedAt', '$createdAt'] }
+          : '$createdAt';
+    const effectiveTsDateExpr = {
+      $convert: { input: effectiveTsExpr, to: 'date', onError: null, onNull: null }
+    };
 
     // 4. Ultra-fast MongoDB Aggregation Pipeline (computed directly in DB engine)
     const pipeline = [
@@ -5050,7 +5074,7 @@ export const getQualitySummary = async (req, res) => {
                   }
                 },
                 inspectors: { $addToSet: '$submittedBy' },
-                lastInspectionDate: { $max: '$createdAt' }
+                lastInspectionDate: { $max: effectiveTsDateExpr }
               }
             }
           ],
@@ -5294,10 +5318,9 @@ export const getQualitySummary = async (req, res) => {
               $group: {
                 _id: {
                   date: {
-                    $cond: [
-                      { $eq: [{ $type: '$createdAt' }, 'date'] },
-                      { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
-                      { $substrCP: [{ $ifNull: ['$createdAt', '1970-01-01'] }, 0, 10] }
+                    $ifNull: [
+                      { $dateToString: { format: '%Y-%m-%d', date: effectiveTsDateExpr, timezone: 'Asia/Kolkata' } },
+                      '1970-01-01'
                     ]
                   },
                   formKey: '$questionId'
@@ -5341,7 +5364,8 @@ export const getQualitySummary = async (req, res) => {
             { $sort: { _id: 1 } }
           ],
           recentResponses: [
-            { $sort: { createdAt: -1 } },
+            { $addFields: { effectiveTs: effectiveTsDateExpr } },
+            { $sort: { effectiveTs: -1, createdAt: -1 } },
             { $limit: 30 },
             {
               $project: {
@@ -5349,6 +5373,8 @@ export const getQualitySummary = async (req, res) => {
                 status: 1,
                 biwReview: 1,
                 createdAt: 1,
+                dispatchedAt: 1,
+                effectiveTs: 1,
                 questionId: 1,
                 formId: 1,
                 isDispatched: 1,
@@ -5394,10 +5420,38 @@ export const getQualitySummary = async (req, res) => {
     ];
 
     const tAggStart = Date.now();
-    const aggResult = await Response.aggregate(pipeline).option({ maxTimeMS: 60000, allowDiskUse: true });
+    const scopeToTenantPre = Boolean(targetTenantId);
+    const tenantUsersPromise = scopeToTenantPre
+      ? User.find({
+          $or: [
+            { tenantId: targetTenantId.toString() },
+            ...(mongoose.Types.ObjectId.isValid(targetTenantId.toString()) ? [{ tenantId: new mongoose.Types.ObjectId(targetTenantId.toString()) }] : [])
+          ]
+        }).select('_id firstName lastName username email').lean().maxTimeMS(5000)
+      : Promise.resolve([]);
+
+    const [aggResult, allTenantsList, allUsersList, tenantUsersList, reviewedResponses] = await Promise.all([
+      Response.aggregate(pipeline).option({ maxTimeMS: 60000, allowDiskUse: true }),
+      Tenant.find({}).select('_id name companyName').lean(),
+      User.find({}).select('firstName lastName username email tenantId').populate('tenantId', 'name companyName').lean(),
+      tenantUsersPromise,
+      Response.find({
+        ...responseFilter,
+        $or: [
+          { 'biwReview.status': { $exists: true, $ne: null } },
+          { 'review.reviewOption': { $exists: true, $ne: null } },
+          { 'review.status': { $exists: true, $ne: null } },
+          { 'tvsReview.reviewOption': { $exists: true, $ne: null } },
+          { 'tvsReview.status': { $exists: true, $ne: null } }
+        ]
+      })
+        .select('questionId formId submittedBy isDispatched biwReview.status biwReview.reviewedAt biwReview.reviewedBy biwReview.reviewedByName review.status review.reviewOption review.reviewedAt review.reviewedBy review.reviewerId review.reviewedByName review.reviewerName review.autoLinkedFromChild review.autoLinkedFromParent tvsReview.status tvsReview.reviewOption tvsReview.reviewedAt tvsReview.reviewedBy tvsReview.reviewerId tvsReview.reviewedByName tvsReview.reviewerName updatedAt createdAt')
+        .lean()
+        .maxTimeMS(8000)
+    ]);
     const agg = aggResult[0] || {};
     const seqDocs = agg.seqDocs || [];
-    console.log(`[Quality Summary Profiling] unified pipeline: ${Date.now() - tAggStart}ms, seqDocs: ${seqDocs.length}`);
+    console.log(`[Quality Summary Profiling] unified parallel batch: ${Date.now() - tAggStart}ms, seqDocs: ${seqDocs.length}`);
 
     // Compute exact computeFastRowStatus + sequential chassis parity (overall and per formId)
     let seqDirectOkTotal = 0;
@@ -5621,6 +5675,8 @@ export const getQualitySummary = async (req, res) => {
         const rawName = (dr.submittedBy || 'Unknown Submitter').trim();
         if (!inspectorDefectMap[rawName]) inspectorDefectMap[rawName] = {};
 
+        const rawStatusLower = String(dr.status || '').trim().toLowerCase();
+        const isResolvedOrDispatched = Boolean(dr.isDispatched) || rawStatusLower.includes('rework accept') || rawStatusLower.includes('rework complete');
         let hasDefect = false;
 
         // 1. Defect extraction from answers (Factory floor / General inspection)
@@ -5638,10 +5694,12 @@ export const getQualitySummary = async (req, res) => {
             }
 
             if (isDef) {
-              hasDefect = true;
+              if (!isResolvedOrDispatched) hasDefect = true;
               const qTitle = questionTitleMap[key] || key;
               defectTypeMap[qTitle] = (defectTypeMap[qTitle] || 0) + 1;
-              inspectorDefectMap[rawName][qTitle] = (inspectorDefectMap[rawName][qTitle] || 0) + 1;
+              if (!isResolvedOrDispatched) {
+                inspectorDefectMap[rawName][qTitle] = (inspectorDefectMap[rawName][qTitle] || 0) + 1;
+              }
               if (!defectFormMap[qTitle]) defectFormMap[qTitle] = {};
               defectFormMap[qTitle][fTitle] = (defectFormMap[qTitle][fTitle] || 0) + 1;
             }
@@ -5652,7 +5710,7 @@ export const getQualitySummary = async (req, res) => {
         if (dr.biwReview) {
           const bStatus = String(dr.biwReview.status || '').toLowerCase();
           const isBiwDefect = bStatus.includes('reject') || bStatus.includes('rework');
-          if (isBiwDefect) hasDefect = true;
+          if (isBiwDefect && !isResolvedOrDispatched) hasDefect = true;
 
           let biwFlaggedFound = false;
           if (Array.isArray(dr.biwReview.flaggedQuestions)) {
@@ -5702,7 +5760,7 @@ export const getQualitySummary = async (req, res) => {
         if (dr.review) {
           const revStatus = String(dr.review.status || dr.review.reviewOption || '').toLowerCase();
           const isTvsDefect = revStatus.includes('reject') || revStatus.includes('rework');
-          if (isTvsDefect) hasDefect = true;
+          if (isTvsDefect && !isResolvedOrDispatched) hasDefect = true;
 
           let tvsFlaggedFound = false;
           if (Array.isArray(dr.review.flaggedQuestions)) {
@@ -5784,7 +5842,7 @@ export const getQualitySummary = async (req, res) => {
     }
 
     const computedDefectTotal = Object.values(defectTypeMap).reduce((a, b) => a + b, 0);
-    if (totalDefectUnits > totalDefects || totalDefects === 0) {
+    if (!hasSeqParity && (totalDefectUnits > totalDefects || totalDefects === 0)) {
       totalDefects = totalDefectUnits > 0 ? totalDefectUnits : computedDefectTotal;
       totalAccepted = Math.max(0, totalChecked - totalDefects);
       overallAcceptRate = totalChecked > 0 ? Math.round((totalAccepted / totalChecked) * 10000) / 100 : 0;
@@ -5793,6 +5851,7 @@ export const getQualitySummary = async (req, res) => {
       summary.totalAccepted = totalAccepted;
       summary.overallAcceptRate = overallAcceptRate;
       summary.overallDefectRate = overallDefectRate;
+      summary.directOkCount = Math.max(0, totalAccepted - reworkAcceptedCount);
     }
 
     const defectBreakdown = Object.entries(defectTypeMap)
@@ -5989,14 +6048,12 @@ export const getQualitySummary = async (req, res) => {
     let metCount = 0;
     let partiallyMetCount = 0;
 
-    // Build tenant lookup maps to attach tenant names to inspectors
-    const allTenantsList = await Tenant.find({}).select('_id name companyName').lean();
+    // Build tenant lookup maps to attach tenant names to inspectors (already preloaded in parallel)
     const tenantMap = {};
     allTenantsList.forEach(t => {
       tenantMap[t._id.toString()] = t.companyName || t.name || '';
     });
 
-    const allUsersList = await User.find({}).select('firstName lastName username email tenantId').populate('tenantId', 'name companyName').lean();
     const userTenantMap = {};
     allUsersList.forEach(u => {
       const tName = u.tenantId?.companyName || u.tenantId?.name || (u.tenantId ? tenantMap[u.tenantId.toString()] : '') || '';
@@ -6409,19 +6466,9 @@ export const getQualitySummary = async (req, res) => {
     const tenantReviewerIds = new Set();
     const tenantReviewerNames = new Set();
     const userIdToDisplayName = new Map();
-    const scopeToTenant = Boolean(targetTenantId);
+    const scopeToTenant = scopeToTenantPre;
     if (scopeToTenant) {
-      const tIdStr = targetTenantId.toString();
-      const tenantUsers = await User.find({
-        $or: [
-          { tenantId: tIdStr },
-          ...(mongoose.Types.ObjectId.isValid(tIdStr) ? [{ tenantId: new mongoose.Types.ObjectId(tIdStr) }] : [])
-        ]
-      })
-        .select('_id firstName lastName username email')
-        .lean()
-        .maxTimeMS(5000);
-      tenantUsers.forEach((tu) => {
+      tenantUsersList.forEach((tu) => {
         const dispName = `${tu.firstName || ''} ${tu.lastName || ''}`.trim() || tu.username || tu.email || 'Reviewer';
         if (tu._id) {
           tenantReviewerIds.add(tu._id.toString());
@@ -6451,20 +6498,6 @@ export const getQualitySummary = async (req, res) => {
         .map((v) => String(v).trim().toLowerCase());
       return revNames.some((n) => tenantReviewerNames.has(n));
     };
-
-    const reviewedResponses = await Response.find({
-      ...responseFilter,
-      $or: [
-        { 'biwReview.status': { $exists: true, $ne: null } },
-        { 'review.reviewOption': { $exists: true, $ne: null } },
-        { 'review.status': { $exists: true, $ne: null } },
-        { 'tvsReview.reviewOption': { $exists: true, $ne: null } },
-        { 'tvsReview.status': { $exists: true, $ne: null } }
-      ]
-    })
-      .select('questionId formId submittedBy isDispatched biwReview.status biwReview.reviewedAt biwReview.reviewedBy biwReview.reviewedByName review.status review.reviewOption review.reviewedAt review.reviewedBy review.reviewerId review.reviewedByName review.reviewerName review.autoLinkedFromChild review.autoLinkedFromParent tvsReview.status tvsReview.reviewOption tvsReview.reviewedAt tvsReview.reviewedBy tvsReview.reviewerId tvsReview.reviewedByName tvsReview.reviewerName updatedAt createdAt')
-      .lean()
-      .maxTimeMS(8000);
 
     const resolveRevName = (revObj) => {
       if (!revObj) return 'Unknown Reviewer';
@@ -6698,7 +6731,7 @@ export const getQualitySummary = async (req, res) => {
       const rootChassis = r.chassisNumber && r.chassisNumber !== 'none' && r.chassisNumber !== 'N/A' && r.chassisNumber !== '-' ? String(r.chassisNumber).trim() : '';
       const chassisVin = (rootChassis && rootChassis.toLowerCase() !== uniqueChassis.toLowerCase()) ? rootChassis : '-';
 
-      const rawDate = r.createdAt ? new Date(r.createdAt) : new Date();
+      const rawDate = r.effectiveTs ? new Date(r.effectiveTs) : (r.createdAt ? new Date(r.createdAt) : new Date());
       const safeDate = rawDate.getTime() > Date.now() ? (r.submissionMetadata?.submittedAt ? new Date(r.submissionMetadata.submittedAt) : new Date()) : rawDate;
       const dateIso = !isNaN(safeDate.getTime()) ? safeDate.toISOString() : new Date().toISOString();
 
@@ -7076,6 +7109,7 @@ export const getInspectorActivityHistory = async (req, res) => {
 export const getDefectTracker = async (req, res) => {
   try {
     const { formIds, formId, startDate, endDate } = req.query;
+    const timestampMode = normalizeTimestampMode(req.query.timestampMode);
     const rawIds = formIds || formId;
     const selectedIds = rawIds && rawIds !== 'all'
       ? String(rawIds).split(',').map(s => s.trim()).filter(Boolean)
@@ -7175,14 +7209,32 @@ export const getDefectTracker = async (req, res) => {
       ]
     };
 
-    if (startDate || endDate) {
+    const dtStart = startDate ? new Date(`${String(startDate).slice(0, 10)}T00:00:00.000Z`) : null;
+    const dtEnd = endDate ? new Date(`${String(endDate).slice(0, 10)}T23:59:59.999Z`) : null;
+
+    if (timestampMode === 'responsive') {
+      const tsExpr = buildResponsiveTimestampExpr();
+      const bounds = [{ $ne: [tsExpr, null] }];
+      if (dtStart) bounds.push({ $gte: [tsExpr, dtStart] });
+      if (dtEnd) bounds.push({ $lte: [tsExpr, dtEnd] });
+      respFilter.$expr = bounds.length === 1 ? bounds[0] : { $and: bounds };
+    } else if (timestampMode === 'dispatched') {
+      respFilter.isDispatched = true;
+      if (dtStart || dtEnd) {
+        respFilter.dispatchedAt = {};
+        if (dtStart) respFilter.dispatchedAt.$gte = dtStart;
+        if (dtEnd) respFilter.dispatchedAt.$lte = dtEnd;
+      } else {
+        respFilter.dispatchedAt = { $ne: null };
+      }
+    } else if (dtStart || dtEnd) {
       respFilter.createdAt = {};
-      if (startDate) respFilter.createdAt.$gte = new Date(`${String(startDate).slice(0, 10)}T00:00:00.000Z`);
-      if (endDate) respFilter.createdAt.$lte = new Date(`${String(endDate).slice(0, 10)}T23:59:59.999Z`);
+      if (dtStart) respFilter.createdAt.$gte = dtStart;
+      if (dtEnd) respFilter.createdAt.$lte = dtEnd;
     }
 
     const responses = await Response.find(respFilter)
-      .select('questionId formId createdAt answers status isDispatched review biwReview hasDefectInAnswers')
+      .select('questionId formId createdAt dispatchedAt tvsReview answers status isDispatched review biwReview hasDefectInAnswers')
       .lean();
 
     const defectTokens = new Set(['rework', 'reworked', 'rework 1', 'rework 2', 'rework accepted', 'defect', 'rejected', 'no', 'not ok', 'fail', 'ng']);
@@ -7193,11 +7245,24 @@ export const getDefectTracker = async (req, res) => {
 
     const effByFormDateMap = new Map();
 
+    const getEffectiveDocDate = (r) => {
+      if (timestampMode === 'dispatched') {
+        return r.dispatchedAt ? new Date(r.dispatchedAt) : (r.createdAt ? new Date(r.createdAt) : new Date());
+      }
+      if (timestampMode === 'responsive') {
+        const times = [r.tvsReview?.reviewedAt, r.review?.reviewedAt, r.biwReview?.reviewedAt]
+          .map(d => (d ? new Date(d).getTime() : NaN))
+          .filter(t => !Number.isNaN(t));
+        if (times.length > 0) return new Date(Math.max(...times));
+      }
+      return r.createdAt ? new Date(r.createdAt) : new Date();
+    };
+
     for (const r of responses) {
       const fEntry = formMap.get(String(r.questionId)) || formMap.get(String(r.formId));
       if (!fEntry) continue;
 
-      const dt = r.createdAt ? new Date(r.createdAt) : new Date();
+      const dt = getEffectiveDocDate(r);
       // Convert to IST (+05:30) day-of-month & shift
       const istDate = new Date(dt.getTime() + 330 * 60 * 1000);
       const day = isSingleDayFilter && singleDayParts.length === 3 ? Number(singleDayParts[2]) : istDate.getUTCDate();
