@@ -54,6 +54,8 @@ interface AttendanceRecord {
   };
   loginTime?: string | null;
   logoutTime?: string | null;
+  rawCheckInTime?: string | Date | null;
+  rawCheckOutTime?: string | Date | null;
   checkInTime?: string | Date | null;
   checkOutTime?: string | Date | null;
   workingHours: number;
@@ -106,6 +108,90 @@ const formatTime = (dateString: string | null | undefined) => {
     hour12: true,
   });
 };
+
+const SHIFT_PRESETS = [
+  { value: "General Shift", label: "General Shift (09:00 AM - 06:00 PM)", start: "09:00", end: "18:00", isNight: false },
+  { value: "Morning", label: "Morning / Shift A (06:00 AM - 02:00 PM)", start: "06:00", end: "14:00", isNight: false },
+  { value: "Afternoon", label: "Afternoon / Shift B (02:00 PM - 10:00 PM)", start: "14:00", end: "22:00", isNight: false },
+  { value: "Night", label: "Night / Shift C (10:00 PM - 06:00 AM)", start: "22:00", end: "06:00", isNight: true },
+];
+
+const formatHhMmTo12h = (hhmm?: string | null) => {
+  if (!hhmm || !hhmm.includes(":")) return "";
+  const [hStr, mStr] = hhmm.split(":");
+  const h24 = parseInt(hStr, 10);
+  if (isNaN(h24)) return hhmm;
+  const ampm = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, "0")}:${(mStr || "00").padStart(2, "0")} ${ampm}`;
+};
+
+const toLocalYMD = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+const parseTimeToLocalInput = (
+  rawVal: string | Date | null | undefined,
+  formattedStr: string | null | undefined,
+  fallbackDate: string,
+): string => {
+  if (rawVal) {
+    const d = rawVal instanceof Date ? rawVal : new Date(rawVal);
+    if (!isNaN(d.getTime())) {
+      return `${toLocalYMD(d)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }
+  }
+  if (!formattedStr) return "";
+  const rawStr = String(formattedStr).trim();
+  if (rawStr.includes("T")) {
+    const d = new Date(rawStr);
+    if (!isNaN(d.getTime())) {
+      return `${toLocalYMD(d)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }
+  }
+  const m = rawStr.match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?/i);
+  if (m) {
+    let hh = parseInt(m[1], 10);
+    const mm = m[2].padStart(2, "0");
+    const mer = (m[3] || "").toLowerCase();
+    if (mer === "pm" && hh < 12) hh += 12;
+    else if (mer === "am" && hh === 12) hh = 0;
+    return `${fallbackDate}T${String(hh).padStart(2, "0")}:${mm}`;
+  }
+  return "";
+};
+
+const split24To12 = (val: string, fallbackDate: string) => {
+  if (!val || !val.includes("T")) {
+    return { date: fallbackDate, hour12: "", minute: "", ampm: "AM" as "AM" | "PM" };
+  }
+  const [datePart, timePart] = val.split("T");
+  const [hStr, mStr] = (timePart || "09:00").split(":");
+  const h24 = parseInt(hStr, 10);
+  if (isNaN(h24)) {
+    return { date: datePart || fallbackDate, hour12: "", minute: "", ampm: "AM" as "AM" | "PM" };
+  }
+  const ampm: "AM" | "PM" = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return {
+    date: datePart || fallbackDate,
+    hour12: String(h12).padStart(2, "0"),
+    minute: (mStr || "00").slice(0, 2).padStart(2, "0"),
+    ampm,
+  };
+};
+
+const combine12To24 = (date: string, hour12: string, minute: string, ampm: "AM" | "PM") => {
+  if (!date || !hour12) return "";
+  const h12 = parseInt(hour12, 10);
+  if (isNaN(h12)) return "";
+  let h24 = h12 % 12;
+  if (ampm === "PM") h24 += 12;
+  const minStr = (minute || "00").padStart(2, "0");
+  return `${date}T${String(h24).padStart(2, "0")}:${minStr}`;
+};
+
+const HOURS_12 = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, "0"));
+const MINUTES_60 = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
 
 const calculateWorkingHours = (
   loginTime: string | null | undefined,
@@ -300,6 +386,8 @@ export default function Attendance() {
             tenantId: undefined,
             loginTime: log.checkIn,
             logoutTime: log.checkOut,
+            rawCheckInTime: log.rawCheckInTime || null,
+            rawCheckOutTime: log.rawCheckOutTime || null,
             workingHours: log.hours || 0,
             isPresent: log.status === "absent"
               ? false
@@ -379,11 +467,16 @@ export default function Attendance() {
     const cached = apiClient.getCachedData<any>("/attendance/inspectors");
     return Array.isArray(cached) ? cached : cached?.data || [];
   });
+  const [hrShifts, setHrShifts] = useState<any[]>([]);
   useEffect(() => {
     apiClient.getInspectors().then((res) => {
       const list = Array.isArray(res) ? res : res?.data || [];
       setInspectorsList(list);
     }).catch((err) => console.warn("Could not fetch inspectors:", err));
+    apiClient.getHRShifts().then((res) => {
+      const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      setHrShifts(list);
+    }).catch(() => {});
   }, []);
   const [loadingReportResponse, setLoadingReportResponse] = useState(false);
   const [showSwapModal, setShowSwapModal] = useState(false);
@@ -1008,6 +1101,8 @@ export default function Attendance() {
               : log.checkOut
                 ? log.checkOut.toISOString()
                 : null,
+          rawCheckInTime: log.rawCheckInTime || null,
+          rawCheckOutTime: log.rawCheckOutTime || null,
           workingHours: log.hours || 0,
           isPresent: log.status === "absent"
             ? false                                   // explicit absent always wins
@@ -1678,31 +1773,37 @@ export default function Attendance() {
 
     console.log("📝 [Edit] Opening edit for record:", record);
 
-    // Extract date
+    // Extract local date accurately
     let recordDate = '';
     if (record.date instanceof Date) {
-      recordDate = record.date.toISOString().split('T')[0];   // same bug
+      recordDate = toLocalYMD(record.date);
     } else if (typeof record.date === 'string') {
-      recordDate = record.date;
+      recordDate = record.date.split('T')[0];
+    } else if (record.rawCheckInTime) {
+      const d = new Date(record.rawCheckInTime);
+      if (!isNaN(d.getTime())) recordDate = toLocalYMD(d);
     } else if (record.loginTime) {
       const date = new Date(record.loginTime);
-      recordDate = date.toISOString().split('T')[0];
+      if (!isNaN(date.getTime())) recordDate = toLocalYMD(date);
     }
+    if (!recordDate) recordDate = toLocalYMD(new Date());
 
     // Get userId
     let userId = '';
     if (record.userId?._id) userId = record.userId._id;
     else if (record.inspector?._id) userId = record.inspector._id;
 
-    const formatToDateTimeLocal = (timeStr: string | null | undefined) => {
-      if (!timeStr) return `${recordDate}T09:00`;
-      const matches = String(timeStr).match(/(\d{1,2}):(\d{2})/);
-      if (matches) {
-        const hours = matches[1].padStart(2, '0');
-        return `${recordDate}T${hours}:${matches[2]}`;
-      }
-      return "";
-    };
+    const initialStatus: "present" | "absent" | "half-day" =
+      record.presentStatus === "half-day" || record.presentStatus === "halfday"
+        ? "half-day"
+        : record.isPresent
+          ? "present"
+          : "absent";
+
+    const initialShift =
+      record.shiftName && record.shiftName !== "No shift" && record.shiftName !== "N/A"
+        ? record.shiftName
+        : "";
 
     // ✅ Store ALL data in state
     setEditingId(record._id || null);
@@ -1714,17 +1815,17 @@ export default function Attendance() {
       id: record._id || '',
       date: recordDate || '',
       userId: userId || '',
-      checkIn: formatToDateTimeLocal(record.loginTime),
-      checkOut: formatToDateTimeLocal(record.logoutTime),
-      status: record.isPresent ? "present" : "absent",
-      shift: record.shiftName || "",
+      checkIn: parseTimeToLocalInput(record.rawCheckInTime, record.loginTime, recordDate) || `${recordDate}T09:00`,
+      checkOut: parseTimeToLocalInput(record.rawCheckOutTime, record.logoutTime, recordDate),
+      status: initialStatus,
+      shift: initialShift,
     };
     localStorage.setItem('edit_attendance_data', JSON.stringify(editData));
 
     setEditingRecord(record);
     setEditCheckIn(editData.checkIn);
     setEditCheckOut(editData.checkOut);
-    setEditStatus(editData.status as "present" | "absent" | "half-day");
+    setEditStatus(editData.status);
     setEditShiftName(editData.shift);
     setShowEditModal(true);
   };
@@ -1952,8 +2053,8 @@ export default function Attendance() {
       return;
     }
 
-    const checkInISO = editCheckIn ? new Date(editCheckIn).toISOString() : null;
-    const checkOutISO = editCheckOut ? new Date(editCheckOut).toISOString() : null;
+    const checkInISO = editStatus === "absent" ? null : (editCheckIn ? new Date(editCheckIn).toISOString() : null);
+    const checkOutISO = editStatus === "absent" ? null : (editCheckOut ? new Date(editCheckOut).toISOString() : null);
 
     setSavingEdit(true);
 
@@ -1966,9 +2067,10 @@ export default function Attendance() {
       });
 
       console.log("✅ [Edit Attendance] Response:", response);
+      (apiClient as any).clearCache?.();
       setCurrentDate(new Date(currentDate));
       handleCloseEditModal();
-      await fetchAttendance();
+      await fetchAttendance(true);
       //alert("Attendance updated successfully!");
     } catch (error: any) {
       console.error("❌ [Edit Attendance] Error:", error);
@@ -2028,6 +2130,139 @@ export default function Attendance() {
       </div>
     );
   }
+
+  const shiftDropdownOptions = useMemo(() => {
+    const seen = new Set<string>(SHIFT_PRESETS.map((p) => p.value.toLowerCase()));
+    const dynamic = (hrShifts || [])
+      .filter((s: any) => {
+        const val = String(s.displayName || s.name || "").trim();
+        if (!val || seen.has(val.toLowerCase())) return false;
+        seen.add(val.toLowerCase());
+        return true;
+      })
+      .map((s: any) => {
+        const val = String(s.displayName || s.name || "").trim();
+        const tLabel = s.startTime && s.endTime ? ` (${formatHhMmTo12h(s.startTime)} - ${formatHhMmTo12h(s.endTime)})` : "";
+        return {
+          value: val,
+          label: `${val}${tLabel}`,
+          start: s.startTime || "09:00",
+          end: s.endTime || "18:00",
+          isNight: Boolean(s.isNightShift) || (s.startTime && s.endTime ? s.endTime <= s.startTime : false),
+        };
+      });
+    return [...SHIFT_PRESETS, ...dynamic];
+  }, [hrShifts]);
+
+  const getShiftTimingForDate = (shiftVal: string, baseDate: string) => {
+    if (!shiftVal || !baseDate) return null;
+    const low = shiftVal.trim().toLowerCase();
+    const found =
+      shiftDropdownOptions.find((o) => o.value.toLowerCase() === low) ||
+      (low === "general" ? shiftDropdownOptions[0] : undefined) ||
+      (low === "shift a" || low === "a" ? shiftDropdownOptions[1] : undefined) ||
+      (low === "shift b" || low === "b" ? shiftDropdownOptions[2] : undefined) ||
+      (low === "shift c" || low === "c" ? shiftDropdownOptions[3] : undefined);
+    if (!found) return null;
+    let outDate = baseDate;
+    if (found.isNight || found.end <= found.start) {
+      const d = new Date(`${baseDate}T00:00:00`);
+      d.setDate(d.getDate() + 1);
+      outDate = toLocalYMD(d);
+    }
+    return {
+      checkIn: `${baseDate}T${found.start}`,
+      checkOut: `${outDate}T${found.end}`,
+    };
+  };
+
+  const render12hDateTimeField = (
+    label: string,
+    value: string,
+    fallbackDate: string,
+    onChange: (next: string) => void,
+    options?: { allowClear?: boolean; disabled?: boolean }
+  ) => {
+    const parts = split24To12(value, fallbackDate);
+    const activeDate = parts.date || fallbackDate;
+    const handlePartChange = (next: Partial<typeof parts>) => {
+      const mergedDate = next.date ?? activeDate;
+      const mergedHour = next.hour12 !== undefined ? next.hour12 : (parts.hour12 || "09");
+      const mergedMin = next.minute !== undefined ? next.minute : (parts.minute || "00");
+      const mergedAmPm = next.ampm ?? parts.ampm;
+      if (!mergedHour) {
+        onChange("");
+        return;
+      }
+      onChange(combine12To24(mergedDate, mergedHour, mergedMin, mergedAmPm));
+    };
+
+    return (
+      <div className={options?.disabled ? "opacity-50 pointer-events-none" : ""}>
+        <div className="flex items-center justify-between mb-1">
+          <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400">
+            {label} <span className="text-[10px] font-normal text-gray-400">(12h AM/PM)</span>
+          </label>
+          {options?.allowClear && value && (
+            <button
+              type="button"
+              onClick={() => onChange("")}
+              className="text-[11px] font-semibold text-red-500 hover:text-red-600"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            type="date"
+            value={activeDate}
+            onChange={(e) => handlePartChange({ date: e.target.value })}
+            className="flex-1 min-w-[125px] px-2.5 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-xs bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
+          />
+          <select
+            aria-label={`${label} Hour`}
+            value={parts.hour12}
+            onChange={(e) => handlePartChange({ hour12: e.target.value })}
+            className="px-2 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-xs font-semibold bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
+          >
+            <option value="">--</option>
+            {HOURS_12.map((h) => (
+              <option key={h} value={h}>{h}</option>
+            ))}
+          </select>
+          <span className="text-xs font-bold text-gray-500">:</span>
+          <select
+            aria-label={`${label} Minute`}
+            value={parts.minute}
+            onChange={(e) => handlePartChange({ minute: e.target.value })}
+            className="px-2 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-xs font-semibold bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
+          >
+            <option value="">--</option>
+            {MINUTES_60.map((m) => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </select>
+          <div className="inline-flex rounded-lg border border-gray-300 dark:border-gray-600 overflow-hidden">
+            {(["AM", "PM"] as const).map((period) => (
+              <button
+                key={period}
+                type="button"
+                onClick={() => handlePartChange({ ampm: period })}
+                className={`px-2.5 py-2 text-xs font-bold transition-colors ${
+                  parts.ampm === period && parts.hour12
+                    ? "bg-primary-600 text-white"
+                    : "bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+                }`}
+              >
+                {period}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-4 md:p-6">
@@ -3570,44 +3805,59 @@ export default function Attendance() {
                   </div>
                 </div>
 
-                {/* Check In Time */}
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
-                    Check In Time
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={editCheckIn}
-                    onChange={(e) => setEditCheckIn(e.target.value)}
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500"
-                  />
-                </div>
+                {/* Check In Time (12h AM/PM) */}
+                {render12hDateTimeField(
+                  "Check In Time",
+                  editCheckIn,
+                  editingDate || toLocalYMD(new Date()),
+                  setEditCheckIn,
+                  { disabled: editStatus === "absent" }
+                )}
 
-                {/* Check Out Time */}
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
-                    Check Out Time
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={editCheckOut}
-                    onChange={(e) => setEditCheckOut(e.target.value)}
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500"
-                  />
-                </div>
+                {/* Check Out Time (12h AM/PM) */}
+                {render12hDateTimeField(
+                  "Check Out Time",
+                  editCheckOut,
+                  editingDate || toLocalYMD(new Date()),
+                  setEditCheckOut,
+                  { allowClear: true, disabled: editStatus === "absent" }
+                )}
 
-                {/* Shift Name */}
+                {/* Shift Dropdown */}
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
-                    Shift Required*
-                  </label>
-                  <input
-                    type="text"
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400">
+                      Shift
+                    </label>
+                    {editShiftName && editingDate && getShiftTimingForDate(editShiftName, editingDate) && editStatus !== "absent" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const times = getShiftTimingForDate(editShiftName, editingDate);
+                          if (times) {
+                            setEditCheckIn(times.checkIn);
+                            setEditCheckOut(times.checkOut);
+                          }
+                        }}
+                        className="text-[11px] font-semibold text-primary-600 hover:text-primary-700"
+                      >
+                        Apply shift times
+                      </button>
+                    )}
+                  </div>
+                  <select
                     value={editShiftName}
                     onChange={(e) => setEditShiftName(e.target.value)}
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500"
-                    placeholder="e.g., General Shift"
-                  />
+                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
+                  >
+                    <option value="">Select Shift</option>
+                    {shiftDropdownOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                    {editShiftName && !shiftDropdownOptions.some((o) => o.value.toLowerCase() === editShiftName.toLowerCase()) && (
+                      <option value={editShiftName}>{editShiftName}</option>
+                    )}
+                  </select>
                 </div>
               </div>
 
@@ -3695,31 +3945,23 @@ export default function Attendance() {
                     </div>
                   </div>
 
-                  {/* Check In Time */}
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
-                      Check In Time
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={createCheckIn}
-                      onChange={(e) => setCreateCheckIn(e.target.value)}
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500"
-                    />
-                  </div>
+                  {/* Check In Time (12h AM/PM) */}
+                  {render12hDateTimeField(
+                    "Check In Time",
+                    createCheckIn,
+                    createAttendanceDate,
+                    setCreateCheckIn,
+                    { disabled: createAttendanceStatus === "absent" }
+                  )}
 
-                  {/* Check Out Time */}
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
-                      Check Out Time
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={createCheckOut}
-                      onChange={(e) => setCreateCheckOut(e.target.value)}
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500"
-                    />
-                  </div>
+                  {/* Check Out Time (12h AM/PM) */}
+                  {render12hDateTimeField(
+                    "Check Out Time",
+                    createCheckOut,
+                    createAttendanceDate,
+                    setCreateCheckOut,
+                    { allowClear: true, disabled: createAttendanceStatus === "absent" }
+                  )}
 
                   {/* Shift Name */}
                   <div>
@@ -3732,30 +3974,18 @@ export default function Attendance() {
                         const val = e.target.value;
                         setCreateShiftName(val);
                         if (!createAttendanceDate) return;
-                        if (val === 'General Shift') {
-                          setCreateCheckIn(`${createAttendanceDate}T09:00`);
-                          setCreateCheckOut(`${createAttendanceDate}T18:00`);
-                        } else if (val === 'Morning' || val === 'Shift A') {
-                          setCreateCheckIn(`${createAttendanceDate}T06:00`);
-                          setCreateCheckOut(`${createAttendanceDate}T14:00`);
-                        } else if (val === 'Afternoon' || val === 'Shift B') {
-                          setCreateCheckIn(`${createAttendanceDate}T14:00`);
-                          setCreateCheckOut(`${createAttendanceDate}T22:00`);
-                        } else if (val === 'Night' || val === 'Shift C') {
-                          const d = new Date(`${createAttendanceDate}T00:00:00`);
-                          d.setDate(d.getDate() + 1);
-                          const nextDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-                          setCreateCheckIn(`${createAttendanceDate}T22:00`);
-                          setCreateCheckOut(`${nextDay}T06:00`);
+                        const times = getShiftTimingForDate(val, createAttendanceDate);
+                        if (times) {
+                          setCreateCheckIn(times.checkIn);
+                          setCreateCheckOut(times.checkOut);
                         }
                       }}
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-800 focus:ring-2 focus:ring-primary-500"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
                     >
                       <option value="">Select Shift (optional)</option>
-                      <option value="General Shift">General Shift (09:00 AM - 06:00 PM)</option>
-                      <option value="Morning">Morning / Shift A (06:00 AM - 02:00 PM)</option>
-                      <option value="Afternoon">Afternoon / Shift B (02:00 PM - 10:00 PM)</option>
-                      <option value="Night">Night / Shift C (10:00 PM - 06:00 AM)</option>
+                      {shiftDropdownOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
                     </select>
                   </div>
                 </div>

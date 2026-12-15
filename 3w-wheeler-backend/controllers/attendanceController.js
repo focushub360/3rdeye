@@ -9,6 +9,48 @@ import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import smsService from '../services/smsService.js';
 import { v4 as uuidv4 } from 'uuid';
+import appCache from '../utils/cache.js';
+
+const clearAttendanceReportCache = () => {
+  try {
+    appCache.keys().forEach((k) => {
+      if (k.includes('/hr/attendance') || k.includes('/attendance/')) {
+        appCache.del(k);
+      }
+    });
+  } catch (_) { }
+};
+
+const resolveShiftMetadata = async (tenantId, rawShiftName) => {
+  const trimmed = String(rawShiftName || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'no shift') {
+    return { shiftId: undefined, shiftName: 'No shift', shiftStartTime: undefined, shiftEndTime: undefined };
+  }
+  const low = trimmed.toLowerCase();
+  const presetMap = {
+    'general shift': { aliases: ['general shift', 'general'], start: '09:00', end: '18:00' },
+    'general': { aliases: ['general shift', 'general'], start: '09:00', end: '18:00' },
+    'morning': { aliases: ['morning', 'shift a', 'morning / shift a', 'a'], start: '06:00', end: '14:00' },
+    'shift a': { aliases: ['morning', 'shift a', 'morning / shift a', 'a'], start: '06:00', end: '14:00' },
+    'afternoon': { aliases: ['afternoon', 'shift b', 'afternoon / shift b', 'b'], start: '14:00', end: '22:00' },
+    'shift b': { aliases: ['afternoon', 'shift b', 'afternoon / shift b', 'b'], start: '14:00', end: '22:00' },
+    'night': { aliases: ['night', 'shift c', 'night / shift c', 'c'], start: '22:00', end: '06:00' },
+    'shift c': { aliases: ['night', 'shift c', 'night / shift c', 'c'], start: '22:00', end: '06:00' }
+  };
+  const preset = presetMap[low];
+  const candidateNames = new Set([low, ...(preset?.aliases || [])]);
+  const allShifts = tenantId ? await Shift.find({ tenantId, isActive: true }).lean() : [];
+  const matched = allShifts.find((s) =>
+    candidateNames.has(String(s.name || '').trim().toLowerCase()) ||
+    candidateNames.has(String(s.displayName || '').trim().toLowerCase())
+  );
+  return {
+    shiftId: matched?._id || undefined,
+    shiftName: trimmed,
+    shiftStartTime: matched?.startTime || preset?.start || undefined,
+    shiftEndTime: matched?.endTime || preset?.end || undefined
+  };
+};
 
 // Helper to get current IST time
 const getISTNow = () => {
@@ -690,7 +732,7 @@ export const getMyStatus = async (req, res) => {
       const currentMins = istNowForStatus.getHours() * 60 + istNowForStatus.getMinutes();
       console.log(`getMyStatus - current IST: ${istNowForStatus.toString()}, currentMins: ${currentMins}, shifts found: ${allShifts.length}`);
       shift = findShiftByTime(currentMins, allShifts, 30);
-      
+
       if (!shift && tenantId) {
         shift = await Shift.findOne({
           tenantId,
@@ -869,7 +911,7 @@ export const getMyMonthlySummary = async (req, res) => {
     const daysInMonth = new Date(year, month, 0).getDate();
     const isCurrentMonth = (year === now.getFullYear() && month === (now.getMonth() + 1));
     const currentDay = isCurrentMonth ? now.getDate() : daysInMonth;
-    
+
     // Count weekdays (excluding Sundays) as working days up to currentDay
     let workingDaysSoFar = 0;
     let totalWorkingDaysInMonth = 0;
@@ -1252,13 +1294,16 @@ export const createAttendance = async (req, res) => {
         attendanceData.checkOutTime = checkOutTime;
 
         // Calculate working hours
-        const workingHoursMs = checkOutTime - checkInTime;
+        const workingHoursMs = Math.max(0, checkOutTime - checkInTime);
         attendanceData.workingHours = Math.round((workingHoursMs / (1000 * 60 * 60)) * 100) / 100;
 
         // Handle provided shift name or auto-detect
         if (req.body.shift) {
-          // Use shift name from frontend
-          attendanceData.shiftName = req.body.shift;
+          const resolvedShift = await resolveShiftMetadata(tenantId, req.body.shift);
+          if (resolvedShift.shiftId) attendanceData.shift = resolvedShift.shiftId;
+          attendanceData.shiftName = resolvedShift.shiftName;
+          if (resolvedShift.shiftStartTime) attendanceData.shiftStartTime = resolvedShift.shiftStartTime;
+          if (resolvedShift.shiftEndTime) attendanceData.shiftEndTime = resolvedShift.shiftEndTime;
         } else {
           // Auto-detect shift based on check-in time
           const allShifts = await Shift.find({ tenantId, isActive: true });
@@ -1305,6 +1350,8 @@ export const createAttendance = async (req, res) => {
       attendance = await Attendance.create(attendanceData);
       console.log('createAttendance - created:', attendance);
     }
+
+    clearAttendanceReportCache();
 
     // Populate and return
     const populated = await Attendance.findById(attendance._id)
@@ -1770,27 +1817,38 @@ export const updateAttendanceTime = async (req, res) => {
     if (status) {
       attendance.status = status;
       attendance.isPresent = status === 'present' || status === 'late' || status === 'half-day';
+      attendance.isHalfDay = status === 'half-day';
+      if (status === 'absent') {
+        attendance.checkInTime = null;
+        attendance.checkOutTime = null;
+        attendance.workingHours = 0;
+      }
     }
 
-    // Update shift name
+    // Update shift name & linked shift metadata
     if (shift !== undefined) {
-      attendance.shiftName = shift || 'No shift';
+      const resolvedShift = await resolveShiftMetadata(attendance.tenantId || tenantId, shift);
+      attendance.shift = resolvedShift.shiftId;
+      attendance.shiftName = resolvedShift.shiftName;
+      attendance.shiftStartTime = resolvedShift.shiftStartTime;
+      attendance.shiftEndTime = resolvedShift.shiftEndTime;
     }
 
     // Recalculate working hours if both check-in and check-out exist
     if (attendance.checkInTime && attendance.checkOutTime) {
-      const workingHoursMs = attendance.checkOutTime.getTime() - attendance.checkInTime.getTime();
+      const workingHoursMs = Math.max(0, attendance.checkOutTime.getTime() - attendance.checkInTime.getTime());
       attendance.workingHours = parseFloat((workingHoursMs / (1000 * 60 * 60)).toFixed(2));
     } else if (attendance.checkInTime && !attendance.checkOutTime) {
       // If only check-in exists, calculate from check-in to now
       const now = new Date();
-      const workingHoursMs = now.getTime() - attendance.checkInTime.getTime();
+      const workingHoursMs = Math.max(0, now.getTime() - attendance.checkInTime.getTime());
       attendance.workingHours = parseFloat((workingHoursMs / (1000 * 60 * 60)).toFixed(2));
     } else {
       attendance.workingHours = 0;
     }
 
     await attendance.save();
+    clearAttendanceReportCache();
 
     console.log('🔧 [updateAttendanceTime] Updated attendance:', {
       id: attendance._id,

@@ -4,6 +4,7 @@ import Tenant from '../models/Tenant.js';
 import Form from '../models/Form.js';
 import mongoose from 'mongoose';
 import { processAttendanceForReport, generateAttendanceExcel } from '../services/reportService.js';
+import appCache from '../utils/cache.js';
 
 const getAssignedTenantIdsForAttendance = async (tenantId) => {
   const idSet = new Set([String(tenantId)]);
@@ -103,9 +104,9 @@ export const getAttendanceReport = async (req, res) => {
       userRole === 'superadmin'
         ? User.find(userFilter).select('firstName lastName username email role tenantId').lean()
         : User.find({
-            tenantId: accessibleTenantIds && accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : tenantId,
-            ...userFilter
-          }).select('firstName lastName username email role tenantId').lean()
+          tenantId: accessibleTenantIds && accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : tenantId,
+          ...userFilter
+        }).select('firstName lastName username email role tenantId').lean()
     ]);
 
     // If a specific role was requested, filter logs to only include users with that role
@@ -139,7 +140,7 @@ export const exportAttendanceReport = async (req, res) => {
 
     // 1. Fetch Tenant info
     const tenant = tenantId ? await Tenant.findById(tenantId) : null;
-    
+
     // 2. Build Query & Fetch Logs
     const query = {};
     if (userRole !== 'superadmin' && tenantId) {
@@ -260,10 +261,14 @@ export const updateAttendanceTime = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Attendance record not found' });
     }
 
-    if (checkIn) {
+    if (checkIn === null || checkIn === '') {
+      attendance.checkInTime = null;
+    } else if (checkIn) {
       attendance.checkInTime = new Date(checkIn);
     }
-    if (checkOut) {
+    if (checkOut === null || checkOut === '') {
+      attendance.checkOutTime = null;
+    } else if (checkOut) {
       attendance.checkOutTime = new Date(checkOut);
     }
 
@@ -271,20 +276,33 @@ export const updateAttendanceTime = async (req, res) => {
     if (status) {
       attendance.status = status;
       attendance.isPresent = status === 'present' || status === 'late' || status === 'half-day';
+      attendance.isHalfDay = status === 'half-day';
+      if (status === 'absent') {
+        attendance.checkInTime = null;
+        attendance.checkOutTime = null;
+        attendance.workingHours = 0;
+      }
     }
 
     // Update shift name if provided
-    if (shift) {
-      attendance.shiftName = shift;
+    if (shift !== undefined) {
+      attendance.shiftName = shift || 'No shift';
     }
 
     // Recalculate working hours
     if (attendance.checkInTime && attendance.checkOutTime) {
-      attendance.workingHours = (attendance.checkOutTime.getTime() - attendance.checkInTime.getTime()) / (1000 * 60 * 60);
-      attendance.workingHours = Math.round(attendance.workingHours * 100) / 100;
+      const diffMs = Math.max(0, attendance.checkOutTime.getTime() - attendance.checkInTime.getTime());
+      attendance.workingHours = Math.round((diffMs / (1000 * 60 * 60)) * 100) / 100;
+    } else if (!attendance.checkInTime) {
+      attendance.workingHours = 0;
     }
 
     await attendance.save();
+    try {
+      appCache.keys().forEach((k) => {
+        if (k.includes('/hr/attendance') || k.includes('/attendance/')) appCache.del(k);
+      });
+    } catch (_) { }
     res.json({ success: true, data: attendance });
   } catch (error) {
     console.error('Update attendance time error:', error);

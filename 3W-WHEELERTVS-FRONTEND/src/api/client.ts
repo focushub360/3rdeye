@@ -3323,7 +3323,11 @@ class ApiClient {
   }) {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([key, value]) => {
-      if (value && key !== 'forceNetwork') query.set(key, String(value));
+      if (key === 'forceNetwork') {
+        if (value === true) query.set('forceNetwork', 'true');
+      } else if (value) {
+        query.set(key, String(value));
+      }
     });
     console.log("getHRAttendanceReport - query:", query.toString());
     return this.request<{ data: any }>(
