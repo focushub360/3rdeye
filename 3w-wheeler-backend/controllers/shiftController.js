@@ -30,10 +30,10 @@ export const findMatchingShiftsIST = (shifts, bufferMins = 15) => {
     const startMins = toMins(s.startTime);
     const endMins = toMins(s.endTime);
     if (startMins === null || endMins === null) return false;
-    const isNight = s.isNightShift || startMins > endMins;
+    const isOvernight = startMins > endMins;
     const bufferedStart = (startMins - bufferMins + 1440) % 1440;
 
-    if (isNight || bufferedStart > endMins) {
+    if (isOvernight || bufferedStart > endMins) {
       return currentMins >= bufferedStart || currentMins < endMins;
     }
     return currentMins >= bufferedStart && currentMins < endMins;

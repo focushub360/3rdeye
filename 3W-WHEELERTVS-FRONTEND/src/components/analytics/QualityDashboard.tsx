@@ -213,7 +213,7 @@ const qualitySummaryClientCache = new Map<string, {
   timestamp: number;
 }>();
 
-const SWR_STORAGE_KEY_PREFIX = 'quality_summary_swr_v32_';
+const SWR_STORAGE_KEY_PREFIX = 'quality_summary_swr_v33_';
 
 const isValidSummaryData = (item: any): boolean => {
   const d = item?.data || item;
@@ -314,7 +314,7 @@ export const QualityDashboard: React.FC = () => {
   const [availableFormOptions, setAvailableFormOptions] = useState<Array<{ id: string; _id?: string; title: string; totalChecked?: number; activeChecked?: number; masterTotal?: number; isChildForm?: boolean; parentFormId?: string | null; parentFormTitle?: string | null }>>(() => {
     try {
       const sortedFormKey = [...initialFormIds].sort().join(',');
-      const cacheKey = `v24_${sortedFormKey}__standard`;
+      const cacheKey = `v25_${sortedFormKey}__standard`;
       const cached = getClientCachedData(cacheKey);
       if (cached?.data?.formOptions) return cached.data.formOptions;
     } catch (_) { }
@@ -1489,7 +1489,7 @@ export const QualityDashboard: React.FC = () => {
   const fetchSummary = async (forceNetwork = false) => {
     const requestId = ++currentRequestIdRef.current;
     const sortedFormKey = [...selectedFormIds].sort().join(',');
-    const cacheKey = `v24_${sortedFormKey}_${startDate || ''}_${endDate || ''}_${timestampMode}`;
+    const cacheKey = `v25_${sortedFormKey}_${startDate || ''}_${endDate || ''}_${timestampMode}`;
     const cached = getClientCachedData(cacheKey);
 
     // ─── 0ms SWR Instant Loading ONLY for exact filter + timestampMode match ────
@@ -1663,7 +1663,7 @@ export const QualityDashboard: React.FC = () => {
   // Clean up any stale legacy caches on mount
   useEffect(() => {
     try {
-      const prefixes = ['quality_summary_swr_', 'quality_summary_v15_', 'quality_summary_v16_', 'v15_', 'v16_', 'v22_', 'v23_', 'perf_v5_', 'perf_v6_', 'perf_v7_', 'perf_v8_'];
+      const prefixes = ['quality_summary_swr_', 'quality_summary_v15_', 'quality_summary_v16_', 'v15_', 'v16_', 'v22_', 'v23_', 'v24_', 'perf_v5_', 'perf_v6_', 'perf_v7_', 'perf_v8_'];
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const k = localStorage.key(i);
         if (k && prefixes.some(p => k.startsWith(p)) && !k.startsWith(SWR_STORAGE_KEY_PREFIX)) {

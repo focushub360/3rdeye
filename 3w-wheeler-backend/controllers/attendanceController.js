@@ -155,14 +155,48 @@ const findMatchingShifts = (currentMins, shifts, bufferMins = 15) => {
     const startMins = toMins(s.startTime);
     const endMins = toMins(s.endTime);
     if (startMins === null || endMins === null) return false;
-    const isNight = s.isNightShift || startMins > endMins;
+    const isOvernight = startMins > endMins;
     const bufferedStart = (startMins - bufferMins + 1440) % 1440;
 
-    if (isNight || bufferedStart > endMins) {
+    if (isOvernight || bufferedStart > endMins) {
       return currentMins >= bufferedStart || currentMins < endMins;
     }
     return currentMins >= bufferedStart && currentMins < endMins;
   });
+};
+
+/**
+ * Resolve the single best active shift at the current IST minute without blocking check-in
+ * when shifts overlap (e.g. General + Afternoon, or Morning/Afternoon handoff buffer).
+ */
+const findShiftByTime = (currentMins, shifts, bufferMins = 30, inspectorId = null) => {
+  const matches = findMatchingShifts(currentMins, shifts, bufferMins);
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+
+  const inspStr = inspectorId ? inspectorId.toString() : null;
+  const assignedMatches = inspStr
+    ? matches.filter(s => (s.assignedInspectors || []).some(id => id.toString() === inspStr))
+    : [];
+
+  let pool = assignedMatches.length > 0 ? assignedMatches : matches;
+  if (pool.length === 1) return pool[0];
+
+  const strictPool = findMatchingShifts(currentMins, pool, 0);
+  if (strictPool.length === 1) return strictPool[0];
+  if (strictPool.length > 1) pool = strictPool;
+
+  return [...pool].sort((a, b) => {
+    const aStart = toMins(a.startTime) ?? 0;
+    const bStart = toMins(b.startTime) ?? 0;
+    const aElapsed = (currentMins - aStart + 1440) % 1440;
+    const bElapsed = (currentMins - bStart + 1440) % 1440;
+    if (aElapsed !== bElapsed) return aElapsed - bElapsed;
+
+    const aGeneral = String(a.name || '').toLowerCase().includes('general') ? 1 : 0;
+    const bGeneral = String(b.name || '').toLowerCase().includes('general') ? 1 : 0;
+    return aGeneral - bGeneral;
+  })[0];
 };
 
 /**
@@ -236,30 +270,7 @@ export const checkIn = async (req, res) => {
     }
 
     if (!shift) {
-      const matchingShifts = findMatchingShifts(currentMins, allShifts, 30);
-      if (matchingShifts.length === 1) {
-        shift = matchingShifts[0];
-      } else if (matchingShifts.length > 1) {
-        const assignedMatch = matchingShifts.filter(s =>
-          (s.assignedInspectors || []).some(id => id.toString() === inspectorId.toString())
-        );
-        if (assignedMatch.length === 1) {
-          shift = assignedMatch[0];
-        } else {
-          return res.status(200).json({
-            success: false,
-            requiresShiftSelection: true,
-            message: 'Multiple shifts are active right now (IST). Please select your shift.',
-            matchingShifts: matchingShifts.map(s => ({
-              _id: s._id,
-              name: s.name,
-              displayName: s.displayName,
-              startTime: s.startTime,
-              endTime: s.endTime
-            }))
-          });
-        }
-      }
+      shift = findShiftByTime(currentMins, allShifts, 30, inspectorId);
     }
 
     // Overtime/Fallback Shift lookup
@@ -332,7 +343,7 @@ export const checkIn = async (req, res) => {
 
       // Calculate diff for status marking
       let diff;
-      if (shift.isNightShift || shiftStartMins > shiftEndMins) {
+      if (shiftStartMins > shiftEndMins) {
         if (currentMins >= shiftStartMins) {
           diff = currentMins - shiftStartMins;
         } else if (currentMins < shiftEndMins) {
@@ -731,7 +742,7 @@ export const getMyStatus = async (req, res) => {
       const istNowForStatus = getISTNow();
       const currentMins = istNowForStatus.getHours() * 60 + istNowForStatus.getMinutes();
       console.log(`getMyStatus - current IST: ${istNowForStatus.toString()}, currentMins: ${currentMins}, shifts found: ${allShifts.length}`);
-      shift = findShiftByTime(currentMins, allShifts, 30);
+      shift = findShiftByTime(currentMins, allShifts, 30, inspectorId);
 
       if (!shift && tenantId) {
         shift = await Shift.findOne({

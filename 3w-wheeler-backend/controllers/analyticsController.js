@@ -2369,7 +2369,394 @@ const runCoalesced = async (key, fn) => {
 
 const buildPerformanceTableCacheKey = ({
   tenantKey, startDate, endDate, formId, queryTenantId, page, limit, timestampMode
-}) => `performance_table_v31_${JSON.stringify({ tenantKey, startDate, endDate, formId, queryTenantId, page, limit, timestampMode })}`;
+}) => `performance_table_v32_${JSON.stringify({ tenantKey, startDate, endDate, formId, queryTenantId, page, limit, timestampMode })}`;
+
+const IGNORED_UNIT_TOKENS = new Set([
+  'TVS', 'SAIFY', 'LMPL', 'SREEDEVI', 'SRIDEVI', 'NAHARS',
+  'OK', 'NO', 'YES', 'NA', 'N/A', 'NONE', '-', 'UNKNOWN',
+  'PASS', 'FAIL', 'REWORK', 'ACCEPTED', 'REJECTED', 'VERIFIED', 'DIRECT OK'
+]);
+
+const normalizeRealUnit = (raw) => {
+  const s = String(raw || '').trim();
+  if (!s || s.length < 3 || s.length > 40) return '';
+  const up = s.toUpperCase();
+  if (IGNORED_UNIT_TOKENS.has(up)) return '';
+  if (!/\d/.test(s)) return '';
+  return s.toLowerCase();
+};
+
+const unwrapAnswerScalar = (val) => {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string' || typeof val === 'number') return String(val).trim();
+  if (typeof val === 'object') {
+    const cand =
+      val.value ??
+      val.chassisNumber ??
+      val.serialNumber ??
+      val.identificationNumber ??
+      val.text ??
+      val.answer ??
+      val.label ??
+      '';
+    if (typeof cand === 'string' || typeof cand === 'number') return String(cand).trim();
+  }
+  return '';
+};
+
+const buildFormChassisQuestionMap = (forms = []) => {
+  const formChassisQuestionMap = {};
+  const allChassisQuestionIdsSet = new Set(['chassis', 'chassis_number', 'identification_number']);
+
+  (forms || []).forEach(f => {
+    const idStr = f.id ? f.id.toString() : '';
+    const mongoIdStr = f._id ? f._id.toString() : '';
+    const fIds = [idStr, mongoIdStr].filter(Boolean);
+    let primaryChassisQId = null;
+    const idQuestionIds = [];
+
+    (f.sections || []).forEach(sec => {
+      (sec.questions || []).forEach(q => {
+        if (!q || !q.id) return;
+        const qTextLow = String(q.text || '').trim().toLowerCase();
+        const qType = q.type || '';
+        const isChassisField =
+          qType === 'chassis' ||
+          qType === 'chassisWithZone' ||
+          qType === 'chassisWithoutZone' ||
+          qTextLow === 'chassis number' ||
+          qTextLow === 'identification number' ||
+          qTextLow === 'id number' ||
+          qTextLow === 'chassis' ||
+          qTextLow === 'chassis / vin' ||
+          qTextLow.includes('chassis number') ||
+          qTextLow.includes('identification number') ||
+          qTextLow.includes('id number') ||
+          qTextLow.includes('registration number');
+
+        if (isChassisField) {
+          if (!primaryChassisQId) primaryChassisQId = q.id;
+          idQuestionIds.push(q.id);
+          allChassisQuestionIdsSet.add(q.id);
+        }
+      });
+    });
+
+    fIds.forEach(fid => {
+      formChassisQuestionMap[fid] = { primaryChassisQId, idQuestionIds };
+    });
+  });
+
+  return {
+    formChassisQuestionMap,
+    allChassisQuestionIds: Array.from(allChassisQuestionIdsSet)
+  };
+};
+
+const inspectResponseAnswers = (answers) => {
+  let hasDefectInAnswers = false;
+  let hasAcceptedAnswer = false;
+  let hasRejectedAnswer = false;
+  let foundStatus = null;
+
+  if (!answers || typeof answers !== 'object') {
+    return { hasDefectInAnswers, hasAcceptedAnswer, hasRejectedAnswer, foundStatus };
+  }
+
+  const answersObj = answers instanceof Map ? Object.fromEntries(answers) : answers;
+  Object.values(answersObj).forEach(ans => {
+    if (ans === null || ans === undefined) return;
+    const isObj = typeof ans === 'object';
+    let s = '';
+    if (isObj && ans.status) {
+      s = String(ans.status).trim();
+    } else if (typeof ans === 'string') {
+      s = ans.trim();
+    }
+    if (!s) return;
+
+    const sl = s.toLowerCase();
+    if (
+      sl === 'rework' ||
+      sl === 'reworked' ||
+      sl === 'rework 1' ||
+      sl === 'rework 2' ||
+      sl.includes('re-rework') ||
+      sl === 'defect' ||
+      sl === 'not ok' ||
+      sl === 'fail' ||
+      (isObj && sl === 'no')
+    ) {
+      hasDefectInAnswers = true;
+    } else if (
+      sl === 'accepted' ||
+      sl === 'rework completed' ||
+      sl === 'verified' ||
+      sl === 'direct ok' ||
+      sl === 'rework accepted' ||
+      (isObj && sl === 'ok')
+    ) {
+      hasAcceptedAnswer = true;
+    } else if (sl === 'rejected' || sl === 'reject') {
+      hasRejectedAnswer = true;
+    } else if (!foundStatus) {
+      foundStatus = s;
+    }
+  });
+
+  return { hasDefectInAnswers, hasAcceptedAnswer, hasRejectedAnswer, foundStatus };
+};
+
+const extractUnitKeyFromDoc = (doc, formCanonicalIdMap, formChassisQuestionMap) => {
+  const rawFormKey = doc.questionId ? doc.questionId.toString() : (doc.formId ? doc.formId.toString() : '');
+  const mappedCanon = formCanonicalIdMap instanceof Map
+    ? formCanonicalIdMap.get(rawFormKey)
+    : (formCanonicalIdMap ? formCanonicalIdMap[rawFormKey] : null);
+  const canonFormKey = mappedCanon || rawFormKey;
+
+  const formMeta = (formChassisQuestionMap && (formChassisQuestionMap[rawFormKey] || formChassisQuestionMap[canonFormKey])) || {};
+  const answersObj = doc.answers instanceof Map ? Object.fromEntries(doc.answers) : (doc.answers && typeof doc.answers === 'object' ? doc.answers : null);
+  const candObj = doc.unitCandidates && typeof doc.unitCandidates === 'object' ? doc.unitCandidates : null;
+
+  const lookupField = (key) => {
+    if (!key) return '';
+    if (candObj && candObj[key] !== undefined && candObj[key] !== null) {
+      const v = unwrapAnswerScalar(candObj[key]);
+      if (v) return v;
+    }
+    if (answersObj && answersObj[key] !== undefined && answersObj[key] !== null) {
+      const v = unwrapAnswerScalar(answersObj[key]);
+      if (v) return v;
+    }
+    return '';
+  };
+
+  let chosenNorm = '';
+  const tryCandidate = (rawVal) => {
+    if (chosenNorm) return;
+    const norm = normalizeRealUnit(rawVal);
+    if (norm) chosenNorm = norm;
+  };
+
+  if (formMeta.primaryChassisQId) {
+    tryCandidate(lookupField(formMeta.primaryChassisQId));
+  }
+  if (!chosenNorm && Array.isArray(formMeta.idQuestionIds)) {
+    for (const qid of formMeta.idQuestionIds) {
+      tryCandidate(lookupField(qid));
+      if (chosenNorm) break;
+    }
+  }
+  if (!chosenNorm) {
+    tryCandidate(lookupField('chassis_number'));
+    tryCandidate(lookupField('chassis'));
+    tryCandidate(lookupField('identification_number'));
+  }
+  if (!chosenNorm && candObj) {
+    for (const val of Object.values(candObj)) {
+      tryCandidate(unwrapAnswerScalar(val));
+      if (chosenNorm) break;
+    }
+  }
+  if (!chosenNorm) {
+    tryCandidate(doc.chassisNumber);
+    tryCandidate(doc.submissionMetadata?.chassisNumber);
+  }
+
+  return chosenNorm
+    ? { isTracked: true, key: `${canonFormKey}::${chosenNorm}`, formKey: canonFormKey, rawFormKey, normUnit: chosenNorm }
+    : { isTracked: false, key: `untracked::${doc._id || doc.id || Math.random()}`, formKey: canonFormKey, rawFormKey, normUnit: '' };
+};
+
+const evaluateResponseStep = (doc) => {
+  const rawStatus = String(doc.status || '').trim();
+  const rawLower = rawStatus.toLowerCase();
+  const hasExplicitDispatchedAt = doc.dispatchedAt !== null && doc.dispatchedAt !== undefined && doc.dispatchedAt !== '';
+  const isDispatched = Boolean(doc.isDispatched || hasExplicitDispatchedAt);
+
+  const ansFlags = (doc.hasDefectInAnswers !== undefined)
+    ? {
+        hasDefectInAnswers: Boolean(doc.hasDefectInAnswers),
+        hasAcceptedAnswer: Boolean(doc.hasAcceptedAnswer),
+        hasRejectedAnswer: Boolean(doc.hasRejectedAnswer),
+        foundStatus: null
+      }
+    : inspectResponseAnswers(doc.answers);
+
+  const rawIsExplicitReworkAccepted = rawLower.includes('rework accept') || rawLower.includes('rework complete');
+  const rawIsRejected = rawLower.includes('reject');
+  const rawIsDefectOrRework =
+    !rawIsExplicitReworkAccepted &&
+    !rawIsRejected &&
+    (rawLower.includes('rework') || rawLower.includes('defect') || rawLower.includes('fail'));
+
+  const reviewIsRejected =
+    !isDispatched &&
+    !rawIsExplicitReworkAccepted &&
+    (doc.biwReview?.status === 'Rejected' ||
+      doc.review?.status === 'Rejected' ||
+      doc.review?.reviewOption === 'Rejected');
+
+  const reviewIsRework =
+    !isDispatched &&
+    !rawIsExplicitReworkAccepted &&
+    (doc.biwReview?.status === 'Reworked' ||
+      doc.review?.status === 'Rework' ||
+      doc.review?.status === 'Reworked' ||
+      doc.review?.reviewOption === 'Rework' ||
+      doc.review?.reviewOption === 'Reworked');
+
+  const stepIsRejected =
+    !isDispatched &&
+    !rawIsExplicitReworkAccepted &&
+    (rawIsRejected ||
+      reviewIsRejected ||
+      (ansFlags.hasRejectedAnswer && !ansFlags.hasDefectInAnswers && (!rawLower || rawLower === 'pending')));
+
+  const stepHasDefectOrRework = rawIsDefectOrRework || ansFlags.hasDefectInAnswers || reviewIsRework;
+  const stepIsReworkLifecycleMarker = stepHasDefectOrRework || stepIsRejected || rawIsExplicitReworkAccepted;
+
+  return {
+    doc,
+    rawStatus,
+    rawLower,
+    isDispatched,
+    rawIsExplicitReworkAccepted,
+    stepIsRejected,
+    stepHasDefectOrRework,
+    stepIsReworkLifecycleMarker
+  };
+};
+
+const pickLatestField = (group, getter) => {
+  for (let i = group.length - 1; i >= 0; i--) {
+    const val = getter(group[i].doc);
+    if (val !== null && val !== undefined && val !== '') return val;
+  }
+  return undefined;
+};
+
+const resolveUnitLifecycleGroups = (docs, { formCanonicalIdMap, formChassisQuestionMap } = {}) => {
+  if (!Array.isArray(docs) || docs.length === 0) return [];
+
+  const sortedDocs = [...docs].sort((a, b) => {
+    const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    if (ta !== tb) return ta - tb;
+    const ida = String(a._id || a.id || '');
+    const idb = String(b._id || b.id || '');
+    return ida.localeCompare(idb);
+  });
+
+  const groups = new Map();
+  sortedDocs.forEach(doc => {
+    const unitInfo = extractUnitKeyFromDoc(doc, formCanonicalIdMap, formChassisQuestionMap);
+    if (!groups.has(unitInfo.key)) {
+      groups.set(unitInfo.key, { unitInfo, steps: [] });
+    }
+    groups.get(unitInfo.key).steps.push(evaluateResponseStep(doc));
+  });
+
+  const resolvedDocs = [];
+
+  groups.forEach(({ unitInfo, steps }) => {
+    const hasAnyReworkLifecycle = steps.some(s => s.stepIsReworkLifecycleMarker);
+
+    // Preserve multiple independent defect-free Direct Ok entries (e.g. batch IDs like TORQUE-ROD-01),
+    // and only collapse tracked units that actually went through a rework/defect/rejected lifecycle.
+    if (!unitInfo.isTracked || steps.length === 1 || !hasAnyReworkLifecycle) {
+      steps.forEach(s => {
+        let canonicalStatus = 'Direct Ok';
+        if (s.isDispatched) {
+          canonicalStatus =
+            s.stepHasDefectOrRework || s.rawIsExplicitReworkAccepted || s.rawLower.includes('rework')
+              ? 'Rework Accepted'
+              : 'Direct Ok';
+        } else if (s.stepIsRejected) {
+          canonicalStatus = 'Rejected';
+        } else if (s.rawIsExplicitReworkAccepted) {
+          canonicalStatus = 'Rework Accepted';
+        } else if (s.stepHasDefectOrRework) {
+          canonicalStatus = 'Rework';
+        } else {
+          canonicalStatus = 'Direct Ok';
+        }
+
+        resolvedDocs.push({
+          ...s.doc,
+          isDispatched: s.isDispatched,
+          _resolvedCanonicalStatus: canonicalStatus,
+          _formKey: unitInfo.formKey,
+          _rawFormKey: unitInfo.rawFormKey,
+          _isCollapsedUnit: false
+        });
+      });
+      return;
+    }
+
+    let hasBeenReworked = false;
+    let finalStepStatus = 'Direct Ok';
+
+    steps.forEach(s => {
+      if (s.rawIsExplicitReworkAccepted) {
+        hasBeenReworked = true;
+        finalStepStatus = 'Rework Accepted';
+      } else if (s.stepIsRejected) {
+        finalStepStatus = 'Rejected';
+      } else if (s.stepHasDefectOrRework) {
+        hasBeenReworked = true;
+        finalStepStatus = 'Rework';
+      } else {
+        finalStepStatus = hasBeenReworked ? 'Rework Accepted' : 'Direct Ok';
+      }
+
+      if (s.isDispatched) {
+        finalStepStatus =
+          s.stepHasDefectOrRework || hasBeenReworked || s.rawIsExplicitReworkAccepted || s.rawLower.includes('rework')
+            ? 'Rework Accepted'
+            : 'Direct Ok';
+      }
+    });
+
+    const latest = steps[steps.length - 1];
+    const anyDispatched = steps.some(s => s.isDispatched);
+    if (anyDispatched) {
+      finalStepStatus =
+        hasBeenReworked || finalStepStatus === 'Rework' || finalStepStatus === 'Rework Accepted'
+          ? 'Rework Accepted'
+          : 'Direct Ok';
+    }
+
+    const mergedBiwReview = pickLatestField(steps, d => (d.biwReview?.status ? d.biwReview : undefined));
+    const mergedReview = pickLatestField(steps, d =>
+      d.review?.status || d.review?.reviewOption ? d.review : undefined
+    );
+    const mergedTvsReview = pickLatestField(steps, d =>
+      d.tvsReview?.status || d.tvsReview?.reviewOption ? d.tvsReview : undefined
+    );
+    const mergedDispatchedAt = pickLatestField(steps, d => (d.isDispatched && d.dispatchedAt ? d.dispatchedAt : undefined));
+    const mergedSubmittedBy = pickLatestField(steps, d => (d.submittedBy ? String(d.submittedBy).trim() : undefined));
+    const mergedCreatedBy = pickLatestField(steps, d => d.createdBy);
+
+    resolvedDocs.push({
+      ...latest.doc,
+      isDispatched: anyDispatched,
+      ...(mergedDispatchedAt !== undefined ? { dispatchedAt: mergedDispatchedAt } : {}),
+      ...(mergedBiwReview !== undefined ? { biwReview: mergedBiwReview } : {}),
+      ...(mergedReview !== undefined ? { review: mergedReview } : {}),
+      ...(mergedTvsReview !== undefined ? { tvsReview: mergedTvsReview } : {}),
+      ...(mergedSubmittedBy !== undefined ? { submittedBy: mergedSubmittedBy } : {}),
+      ...(mergedCreatedBy !== undefined ? { createdBy: mergedCreatedBy } : {}),
+      _resolvedCanonicalStatus: finalStepStatus,
+      _formKey: unitInfo.formKey,
+      _rawFormKey: unitInfo.rawFormKey,
+      _isCollapsedUnit: true,
+      _collapsedCount: steps.length
+    });
+  });
+
+  return resolvedDocs;
+};
 
 const normalizeTimestampMode = (raw) =>
   raw === 'responsive' ? 'responsive' : raw === 'dispatched' ? 'dispatched' : 'standard';
@@ -2627,6 +3014,7 @@ export const getPerformanceTable = async (req, res) => {
     const formTenantMap = new Map();
     const formTitleMap = new Map();
     const formCanonicalIdMap = new Map();
+    const { formChassisQuestionMap } = buildFormChassisQuestionMap(formDocs || []);
     if (formDocs && formDocs.length > 0) {
       formDocs.forEach(f => {
         const tId = f.tenantId ? f.tenantId.toString() : null;
@@ -2682,7 +3070,7 @@ export const getPerformanceTable = async (req, res) => {
     const [totalResponsesInRange, allResponses, aggregatedInspectors] = await Promise.all([
       Response.countDocuments(responseBaseFilter).maxTimeMS(30000),
       Response.find(responseBaseFilter)
-        .select('createdBy submittedBy isDispatched biwReview review tvsReview status chassisNumber questionId createdAt id _id tenantId')
+        .select('createdBy submittedBy isDispatched dispatchedAt biwReview review tvsReview status chassisNumber questionId formId createdAt id _id tenantId answers submissionMetadata responseRanks')
         .limit(50000)
         .maxTimeMS(45000)
         .lean(),
@@ -3212,10 +3600,18 @@ export const getPerformanceTable = async (req, res) => {
 
     // Helper: Determine inspection status (matches getQualitySummary / Pie Chart lifecycle truth & Rule 5D)
     const getInspectionStatus = (response) => {
+      if (response._resolvedCanonicalStatus) {
+        if (response._resolvedCanonicalStatus === 'Rework Accepted') return 'Rework QC Completed';
+        if (response._resolvedCanonicalStatus === 'Rework') return 'Rework QC Pending';
+        if (response._resolvedCanonicalStatus === 'Rejected') return 'Rejected';
+        return 'Direct Ok';
+      }
+
       const rawStatus = String(response.status || '').toLowerCase().trim();
+      const { hasDefectInAnswers, hasAcceptedAnswer, hasRejectedAnswer, foundStatus } = inspectResponseAnswers(response.answers);
       // Rule 5D: Post-Dispatch Status Immutability — dispatched units are always Approved (Direct Ok / Rework QC Completed)
       if (response.isDispatched) {
-        if (rawStatus.includes('rework')) return 'Rework QC Completed';
+        if (rawStatus.includes('rework') || hasDefectInAnswers) return 'Rework QC Completed';
         return 'Direct Ok';
       }
       if (rawStatus && rawStatus !== 'pending') {
@@ -3231,48 +3627,9 @@ export const getPerformanceTable = async (req, res) => {
         }
       }
 
-      let isRework = false;
-      let isAccepted = false;
-      let isRejected = false;
-      let foundStatus = null;
-
-      const answersObj = response.answers instanceof Map ? Object.fromEntries(response.answers) : response.answers;
-
-      if (answersObj) {
-        Object.values(answersObj).forEach(ans => {
-          if (ans === null || ans === undefined) return;
-
-          let s = '';
-          if (typeof ans === 'object' && ans.status) {
-            s = String(ans.status).trim();
-          } else if (typeof ans === 'string') {
-            s = ans.trim();
-          }
-
-          if (!s) return;
-          const sl = s.toLowerCase();
-
-          if (sl === 'rework' || sl === 'reworked' || sl === 'rework 1' || sl === 'rework 2' || sl.includes('re-rework')) {
-            isRework = true;
-          } else if (
-            sl === 'accepted' ||
-            sl === 'rework completed' ||
-            sl === 'verified' ||
-            sl === 'direct ok' ||
-            sl === 'rework accepted'
-          ) {
-            isAccepted = true;
-          } else if (sl === 'rejected' || sl === 'reject') {
-            isRejected = true;
-          } else {
-            foundStatus = s;
-          }
-        });
-      }
-
-      if (isRejected) return 'Rejected';
-      if (isRework) return 'Rework QC Pending';
-      if (isAccepted) return 'Direct Ok';
+      if (hasRejectedAnswer && !hasDefectInAnswers) return 'Rejected';
+      if (hasDefectInAnswers) return 'Rework QC Pending';
+      if (hasAcceptedAnswer) return 'Direct Ok';
 
       if (foundStatus) return foundStatus;
       return 'Direct Ok';
@@ -3413,8 +3770,14 @@ export const getPerformanceTable = async (req, res) => {
       });
     });
 
+    // Deduplicate superseded intermediate rework submissions per (form, unit) lifecycle
+    const unitResolvedResponses = resolveUnitLifecycleGroups(filteredResponses, {
+      formCanonicalIdMap,
+      formChassisQuestionMap
+    });
+
     // Process responses based on form submission accountability (submittedBy).
-    filteredResponses.forEach(response => {
+    unitResolvedResponses.forEach(response => {
       // Normalize whitespace including non-breaking spaces
       const rawSubmittedBy = (response.submittedBy || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
       let matchedUser = null;
@@ -4275,7 +4638,7 @@ export const getQualitySummary = async (req, res) => {
 
     // ─── Cache check (3 minute TTL) ─────────────────────────────────────
     const formKeyForCache = selectedFormIdList.length > 0 ? [...selectedFormIdList].sort().join(',') : 'all';
-    const cacheKey = `quality_summary_v37_${req.user?._id || 'anon'}_${userTenantId || 'superadmin'}_${formKeyForCache}_${startDate || ''}_${endDate || ''}_${queryTenantId || ''}_${timestampMode}`;
+    const cacheKey = `quality_summary_v38_${req.user?._id || 'anon'}_${userTenantId || 'superadmin'}_${formKeyForCache}_${startDate || ''}_${endDate || ''}_${queryTenantId || ''}_${timestampMode}`;
     const shouldBypassCache = req.query.forceNetwork === 'true' || req.query.bypassCache === 'true' || req.headers?.['cache-control'] === 'no-cache';
     if (!shouldBypassCache) {
       const cached = appCache.get(cacheKey);
@@ -4438,6 +4801,17 @@ export const getQualitySummary = async (req, res) => {
       questionMetaMap
     } = formsMeta;
 
+    const {
+      formChassisQuestionMap: qsFormChassisQuestionMap,
+      allChassisQuestionIds
+    } = buildFormChassisQuestionMap(accessibleForms);
+    const qsFormCanonicalIdMap = new Map();
+    accessibleForms.forEach(f => {
+      const canon = f.id || (f._id ? f._id.toString() : null);
+      if (f.id && canon) qsFormCanonicalIdMap.set(f.id, canon);
+      if (f._id && canon) qsFormCanonicalIdMap.set(f._id.toString(), canon);
+    });
+
     // 2b. Compute or retrieve master inspection counts for all accessible forms (cached 5 min)
     const masterCountsKey = `master_form_counts_v22_${userTenantId || 'superadmin'}`;
     let masterFormCounts = appCache.get(masterCountsKey);
@@ -4537,15 +4911,202 @@ export const getQualitySummary = async (req, res) => {
           dispatchedAt: 1,
           createdAt: 1,
           submittedBy: 1,
+          'biwReview.status': 1,
+          'review.status': 1,
+          'review.reviewOption': 1,
+          'review.reviewedAt': 1,
+          'biwReview.reviewedAt': 1,
+          'tvsReview.status': 1,
+          'tvsReview.reviewOption': 1,
+          'tvsReview.reviewedAt': 1,
+          tenantId: 1,
+          createdBy: 1,
+          'submissionMetadata.chassisNumber': 1,
+          _ansEntries: {
+            $cond: [
+              { $eq: [{ $type: '$answers' }, 'object'] },
+              { $objectToArray: '$answers' },
+              []
+            ]
+          }
+        }
+      },
+      {
+        $project: {
+          questionId: 1,
+          formId: 1,
+          chassisNumber: 1,
+          status: 1,
+          isDispatched: 1,
+          dispatchedAt: 1,
+          createdAt: 1,
+          submittedBy: 1,
           biwReview: 1,
           review: 1,
+          tvsReview: 1,
           tenantId: 1,
           createdBy: 1,
           'submissionMetadata.chassisNumber': 1,
           hasDefectInAnswers: {
-            $regexMatch: {
-              input: { $toLower: { $ifNull: ['$status', ''] } },
-              regex: 'rework|rejected|defect|fail'
+            $or: [
+              { $regexMatch: { input: { $toLower: { $ifNull: ['$status', ''] } }, regex: 'rework|rejected|defect|fail' } },
+              {
+                $anyElementTrue: {
+                  $map: {
+                    input: '$_ansEntries',
+                    as: 'el',
+                    in: {
+                      $let: {
+                        vars: {
+                          isObj: { $eq: [{ $type: '$$el.v' }, 'object'] },
+                          st: {
+                            $toLower: {
+                              $trim: {
+                                input: {
+                                  $cond: [
+                                    { $eq: [{ $type: '$$el.v' }, 'string'] },
+                                    '$$el.v',
+                                    {
+                                      $cond: [
+                                        {
+                                          $and: [
+                                            { $eq: [{ $type: '$$el.v' }, 'object'] },
+                                            { $eq: [{ $type: '$$el.v.status' }, 'string'] }
+                                          ]
+                                        },
+                                        '$$el.v.status',
+                                        ''
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
+                        in: {
+                          $or: [
+                            { $in: ['$$st', ['rework', 'reworked', 'rework 1', 'rework 2', 'defect', 'not ok', 'fail']] },
+                            { $regexMatch: { input: '$$st', regex: 're-rework' } },
+                            { $and: ['$$isObj', { $eq: ['$$st', 'no'] }] }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          hasAcceptedAnswer: {
+            $anyElementTrue: {
+              $map: {
+                input: '$_ansEntries',
+                as: 'el',
+                in: {
+                  $let: {
+                    vars: {
+                      isObj: { $eq: [{ $type: '$$el.v' }, 'object'] },
+                      st: {
+                        $toLower: {
+                          $trim: {
+                            input: {
+                              $cond: [
+                                { $eq: [{ $type: '$$el.v' }, 'string'] },
+                                '$$el.v',
+                                {
+                                  $cond: [
+                                    {
+                                      $and: [
+                                        { $eq: [{ $type: '$$el.v' }, 'object'] },
+                                        { $eq: [{ $type: '$$el.v.status' }, 'string'] }
+                                      ]
+                                    },
+                                    '$$el.v.status',
+                                    ''
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    },
+                    in: {
+                      $or: [
+                        { $in: ['$$st', ['accepted', 'rework completed', 'verified', 'direct ok', 'rework accepted']] },
+                        { $and: ['$$isObj', { $eq: ['$$st', 'ok'] }] }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          hasRejectedAnswer: {
+            $anyElementTrue: {
+              $map: {
+                input: '$_ansEntries',
+                as: 'el',
+                in: {
+                  $in: [
+                    {
+                      $toLower: {
+                        $trim: {
+                          input: {
+                            $cond: [
+                              { $eq: [{ $type: '$$el.v' }, 'string'] },
+                              '$$el.v',
+                              {
+                                $cond: [
+                                  {
+                                    $and: [
+                                      { $eq: [{ $type: '$$el.v' }, 'object'] },
+                                      { $eq: [{ $type: '$$el.v.status' }, 'string'] }
+                                    ]
+                                  },
+                                  '$$el.v.status',
+                                  ''
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    ['rejected', 'reject']
+                  ]
+                }
+              }
+            }
+          },
+          unitCandidates: {
+            $arrayToObject: {
+              $map: {
+                input: {
+                  $filter: {
+                    input: '$_ansEntries',
+                    as: 'el',
+                    cond: { $in: ['$$el.k', allChassisQuestionIds] }
+                  }
+                },
+                as: 'el',
+                in: {
+                  k: '$$el.k',
+                  v: {
+                    $cond: [
+                      { $eq: [{ $type: '$$el.v' }, 'object'] },
+                      {
+                        value: '$$el.v.value',
+                        text: '$$el.v.text',
+                        chassisNumber: '$$el.v.chassisNumber',
+                        identificationNumber: '$$el.v.identificationNumber'
+                      },
+                      '$$el.v'
+                    ]
+                  }
+                }
+              }
             }
           }
         }
@@ -5406,12 +5967,22 @@ export const getQualitySummary = async (req, res) => {
                 chassisNumber: 1,
                 status: 1,
                 isDispatched: 1,
+                dispatchedAt: 1,
+                submittedBy: 1,
+                createdBy: 1,
+                tenantId: 1,
                 'biwReview.status': 1,
                 'review.status': 1,
                 'review.reviewOption': 1,
+                'tvsReview.status': 1,
+                'tvsReview.reviewOption': 1,
                 'submissionMetadata.chassisNumber': 1,
                 createdAt: 1,
-                hasDefectInAnswers: 1
+                effectiveTs: effectiveTsDateExpr,
+                hasDefectInAnswers: 1,
+                hasAcceptedAnswer: 1,
+                hasRejectedAnswer: 1,
+                unitCandidates: 1
               }
             }
           ]
@@ -5453,115 +6024,130 @@ export const getQualitySummary = async (req, res) => {
     const seqDocs = agg.seqDocs || [];
     console.log(`[Quality Summary Profiling] unified parallel batch: ${Date.now() - tAggStart}ms, seqDocs: ${seqDocs.length}`);
 
-    // Compute exact computeFastRowStatus + sequential chassis parity (overall and per formId)
+    // Compute exact computeFastRowStatus + sequential chassis parity + rework-lifecycle deduplication (overall and per formId)
     let seqDirectOkTotal = 0;
     let seqReworkAcceptedTotal = 0;
     let seqReworkTotal = 0;
     let seqRejectedTotal = 0;
+    let seqDispatchedTotal = 0;
+    let seqDispatchedApprovedTotal = 0;
+    let seqBiwAcceptTotal = 0;
+    let seqBiwRejectTotal = 0;
+    let seqBiwDefectTotal = 0;
+    let seqBiwReviewedTotal = 0;
+    let seqTvsAcceptTotal = 0;
+    let seqTvsRejectTotal = 0;
+    let seqTvsReworkTotal = 0;
+    let seqTvsReviewedTotal = 0;
+
+    const seqTotalByForm = {};
     const seqDirectOkByForm = {};
     const seqReworkAcceptedByForm = {};
     const seqReworkByForm = {};
     const seqRejectedByForm = {};
-    const IGNORED_UNIT_TOKENS = new Set([
-      'TVS', 'SAIFY', 'LMPL', 'SREEDEVI', 'NAHARS',
-      'OK', 'NO', 'YES', 'NA', 'N/A', 'NONE', '-', 'UNKNOWN',
-      'PASS', 'FAIL', 'REWORK', 'ACCEPTED', 'REJECTED'
-    ]);
-    const normalizeRealUnit = (raw) => {
-      const s = String(raw || '').trim();
-      if (!s || s.length < 3 || s.length > 40) return '';
-      const up = s.toUpperCase();
-      if (IGNORED_UNIT_TOKENS.has(up)) return '';
-      if (!/\d/.test(s)) return '';
-      return s.toLowerCase();
-    };
+    const seqDispatchedByForm = {};
+    const seqDispatchedApprovedByForm = {};
+    const seqBiwAcceptByForm = {};
+    const seqBiwRejectByForm = {};
+    const seqBiwDefectByForm = {};
+    const seqBiwReviewedByForm = {};
+    const seqTvsAcceptByForm = {};
+    const seqTvsRejectByForm = {};
+    const seqTvsReworkByForm = {};
+    const seqTvsReviewedByForm = {};
+    const seqInspectorsByForm = {};
 
-    function extractUnit(d) {
-      let chVal = d.chassisNumber || d.submissionMetadata?.chassisNumber || '';
-      const norm = normalizeRealUnit(chVal);
-      const fKey = d.questionId ? d.questionId.toString() : (d.formId ? d.formId.toString() : '');
-      return norm ? `${fKey}::${norm}` : `untracked::${d.id || d._id}`;
-    }
+    const resolvedSeqUnits = Array.isArray(seqDocs) && seqDocs.length > 0
+      ? resolveUnitLifecycleGroups(seqDocs, {
+          formCanonicalIdMap: qsFormCanonicalIdMap,
+          formChassisQuestionMap: qsFormChassisQuestionMap
+        })
+      : [];
 
-    if (Array.isArray(seqDocs) && seqDocs.length > 0) {
-      const itemGroups = {};
-      seqDocs.forEach(d => {
-        const u = extractUnit(d);
-        if (!itemGroups[u]) itemGroups[u] = [];
-        itemGroups[u].push(d);
-      });
+    if (resolvedSeqUnits.length > 0) {
+      resolvedSeqUnits.forEach(u => {
+        const fKey = u.questionId ? u.questionId.toString() : (u.formId ? u.formId.toString() : '');
+        const normSt = u._resolvedCanonicalStatus || 'Direct Ok';
+        const isApprovedUnit = normSt === 'Direct Ok' || normSt === 'Rework Accepted';
+        const isDispatchedUnit = Boolean(u.isDispatched);
 
-      Object.entries(itemGroups).forEach(([groupId, group]) => {
-        let hasBeenReworked = false;
-        group.forEach(d => {
-          let isRework = Boolean(d.hasDefectInAnswers);
-          let isAccepted = Boolean(d.hasAcceptedAnswer);
-          let isRejected = Boolean(d.hasRejectedAnswer);
+        seqTotalByForm[fKey] = (seqTotalByForm[fKey] || 0) + 1;
+        if (u.submittedBy) {
+          if (!seqInspectorsByForm[fKey]) seqInspectorsByForm[fKey] = new Set();
+          seqInspectorsByForm[fKey].add(u.submittedBy);
+        }
 
-          const rawStatus = (d.status || '').trim();
-          let calculatedStatus = hasBeenReworked ? 'Rework Accepted' : 'Direct Ok';
+        if (normSt === 'Direct Ok') {
+          seqDirectOkTotal++;
+          seqDirectOkByForm[fKey] = (seqDirectOkByForm[fKey] || 0) + 1;
+        } else if (normSt === 'Rework Accepted') {
+          seqReworkAcceptedTotal++;
+          seqReworkAcceptedByForm[fKey] = (seqReworkAcceptedByForm[fKey] || 0) + 1;
+        } else if (normSt === 'Rework') {
+          seqReworkTotal++;
+          seqReworkByForm[fKey] = (seqReworkByForm[fKey] || 0) + 1;
+        } else if (normSt === 'Rejected') {
+          seqRejectedTotal++;
+          seqRejectedByForm[fKey] = (seqRejectedByForm[fKey] || 0) + 1;
+        }
 
-          if (rawStatus === 'Rejected') {
-            calculatedStatus = 'Rejected';
-          } else if (rawStatus === 'Rework Accepted' || rawStatus === 'Rework Completed') {
-            calculatedStatus = 'Rework Accepted';
-          } else if (rawStatus === 'Direct Ok') {
-            calculatedStatus = 'Direct Ok';
-          } else if (rawStatus === 'Accepted') {
-            if (isRework) {
-              hasBeenReworked = true;
-              calculatedStatus = 'Rework';
-            } else if (hasBeenReworked) {
-              calculatedStatus = 'Rework Accepted';
-            } else {
-              calculatedStatus = 'Direct Ok';
-            }
-          } else if (rawStatus.startsWith('Rework')) {
-            hasBeenReworked = true;
-            calculatedStatus = 'Rework';
-          } else if (isRejected) {
-            calculatedStatus = 'Rejected';
-          } else if (isRework) {
-            hasBeenReworked = true;
-            calculatedStatus = 'Rework';
-          } else if (isAccepted) {
-            if (hasBeenReworked) {
-              calculatedStatus = 'Rework Accepted';
-            } else {
-              calculatedStatus = 'Direct Ok';
-            }
+        if (isDispatchedUnit) {
+          seqDispatchedTotal++;
+          seqDispatchedByForm[fKey] = (seqDispatchedByForm[fKey] || 0) + 1;
+          if (isApprovedUnit) {
+            seqDispatchedApprovedTotal++;
+            seqDispatchedApprovedByForm[fKey] = (seqDispatchedApprovedByForm[fKey] || 0) + 1;
           }
+        }
 
-          if (d.isDispatched) {
-            if (isRework || hasBeenReworked || (rawStatus && rawStatus.startsWith('Rework'))) {
-              calculatedStatus = 'Rework Accepted';
-            } else {
-              calculatedStatus = rawStatus === 'Accepted' ? 'Accepted' : 'Direct Ok';
-            }
+        const bSt = u.biwReview?.status;
+        if (bSt === 'Accepted' || bSt === 'Rejected' || bSt === 'Reworked') {
+          seqBiwReviewedTotal++;
+          seqBiwReviewedByForm[fKey] = (seqBiwReviewedByForm[fKey] || 0) + 1;
+          if (bSt === 'Accepted') {
+            seqBiwAcceptTotal++;
+            seqBiwAcceptByForm[fKey] = (seqBiwAcceptByForm[fKey] || 0) + 1;
+          } else if (bSt === 'Rejected') {
+            seqBiwRejectTotal++;
+            seqBiwRejectByForm[fKey] = (seqBiwRejectByForm[fKey] || 0) + 1;
+            seqBiwDefectTotal++;
+            seqBiwDefectByForm[fKey] = (seqBiwDefectByForm[fKey] || 0) + 1;
+          } else if (bSt === 'Reworked') {
+            seqBiwDefectTotal++;
+            seqBiwDefectByForm[fKey] = (seqBiwDefectByForm[fKey] || 0) + 1;
           }
+        }
 
-          const fKey = d.questionId ? d.questionId.toString() : (d.formId ? d.formId.toString() : '');
-          const normSt = calculatedStatus === 'Accepted' ? 'Direct Ok' : calculatedStatus;
-          if (normSt === 'Direct Ok') {
-            seqDirectOkTotal++;
-            seqDirectOkByForm[fKey] = (seqDirectOkByForm[fKey] || 0) + 1;
-          } else if (normSt === 'Rework Accepted') {
-            seqReworkAcceptedTotal++;
-            seqReworkAcceptedByForm[fKey] = (seqReworkAcceptedByForm[fKey] || 0) + 1;
-          } else if (normSt === 'Rework') {
-            seqReworkTotal++;
-            seqReworkByForm[fKey] = (seqReworkByForm[fKey] || 0) + 1;
-          } else if (normSt === 'Rejected') {
-            seqRejectedTotal++;
-            seqRejectedByForm[fKey] = (seqRejectedByForm[fKey] || 0) + 1;
+        if (isDispatchedUnit && isApprovedUnit) {
+          const revObj = (u.tvsReview?.status || u.tvsReview?.reviewOption)
+            ? u.tvsReview
+            : ((u.review?.status || u.review?.reviewOption) ? u.review : null);
+          const tSt = revObj?.reviewOption || revObj?.status;
+          if (tSt === 'Accepted') {
+            seqTvsAcceptTotal++;
+            seqTvsAcceptByForm[fKey] = (seqTvsAcceptByForm[fKey] || 0) + 1;
+            seqTvsReviewedTotal++;
+            seqTvsReviewedByForm[fKey] = (seqTvsReviewedByForm[fKey] || 0) + 1;
+          } else if (tSt === 'Rejected') {
+            seqTvsRejectTotal++;
+            seqTvsRejectByForm[fKey] = (seqTvsRejectByForm[fKey] || 0) + 1;
+            seqTvsReviewedTotal++;
+            seqTvsReviewedByForm[fKey] = (seqTvsReviewedByForm[fKey] || 0) + 1;
+          } else if (tSt === 'Rework' || tSt === 'Reworked') {
+            seqTvsReworkTotal++;
+            seqTvsReworkByForm[fKey] = (seqTvsReworkByForm[fKey] || 0) + 1;
+            seqTvsReviewedTotal++;
+            seqTvsReviewedByForm[fKey] = (seqTvsReviewedByForm[fKey] || 0) + 1;
           }
-        });
+        }
       });
     }
 
     const summary = agg.summary?.[0] || { totalChecked: 0, defectCount: 0, rework1Count: 0 };
-    const totalChecked = summary.totalChecked || 0;
-    const hasSeqParity = Array.isArray(seqDocs) && seqDocs.length > 0;
+    const hasSeqParity = resolvedSeqUnits.length > 0;
+    const totalChecked = hasSeqParity
+      ? (seqDirectOkTotal + seqReworkAcceptedTotal + seqReworkTotal + seqRejectedTotal)
+      : (summary.totalChecked || 0);
     let totalDefects = hasSeqParity ? (seqReworkTotal + seqRejectedTotal) : (summary.defectCount || 0);
     let totalAccepted = Math.max(0, totalChecked - totalDefects);
     const totalRework1 = hasSeqParity ? seqReworkTotal : (summary.rework1Count || 0);
@@ -5572,9 +6158,9 @@ export const getQualitySummary = async (req, res) => {
     const rejectedCount = hasSeqParity ? seqRejectedTotal : (summary.rejectedCount !== undefined ? summary.rejectedCount : Math.max(0, totalDefects - totalRework1));
     const directOkCount = Math.max(0, totalAccepted - reworkAcceptedCount);
 
-    const totalDispatched = summary.dispatchedCount || 0;
+    const totalDispatched = hasSeqParity ? seqDispatchedTotal : (summary.dispatchedCount || 0);
     const pendingDispatch = Math.max(0, (directOkCount + reworkAcceptedCount) - totalDispatched);
-    const totalBiwReviewed = summary.biwReviewedCount || 0;
+    const totalBiwReviewed = hasSeqParity ? seqBiwReviewedTotal : (summary.biwReviewedCount || 0);
     const pendingBiw = Math.max(0, totalDispatched - totalBiwReviewed);
 
     summary.totalChecked = totalChecked;
@@ -5584,6 +6170,9 @@ export const getQualitySummary = async (req, res) => {
     summary.totalDispatched = totalDispatched;
     summary.pendingDispatch = pendingDispatch;
     summary.totalBiwReviewed = totalBiwReviewed;
+    summary.biwAcceptCount = hasSeqParity ? seqBiwAcceptTotal : (summary.biwAcceptCount || 0);
+    summary.biwRejectCount = hasSeqParity ? seqBiwRejectTotal : (summary.biwRejectCount || 0);
+    summary.biwDefectCount = hasSeqParity ? seqBiwDefectTotal : (summary.biwDefectCount || 0);
     summary.pendingBiw = pendingBiw;
     summary.reworkAcceptedCount = reworkAcceptedCount;
     summary.rejectedCount = rejectedCount;
@@ -5594,10 +6183,10 @@ export const getQualitySummary = async (req, res) => {
     summary.biwReviewedRate = totalChecked > 0 ? Math.round((totalBiwReviewed / totalChecked) * 10000) / 100 : 0;
 
     // TVS Review counts
-    let tvsReviewedCount = summary.tvsReviewedCount || 0;
-    let tvsAcceptCount = summary.tvsAcceptCount || 0;
-    let tvsRejectCount = summary.tvsRejectCount || 0;
-    let tvsReworkCount = summary.tvsReworkCount || 0;
+    let tvsReviewedCount = hasSeqParity ? seqTvsReviewedTotal : (summary.tvsReviewedCount || 0);
+    let tvsAcceptCount = hasSeqParity ? seqTvsAcceptTotal : (summary.tvsAcceptCount || 0);
+    let tvsRejectCount = hasSeqParity ? seqTvsRejectTotal : (summary.tvsRejectCount || 0);
+    let tvsReworkCount = hasSeqParity ? seqTvsReworkTotal : (summary.tvsReworkCount || 0);
 
     // Fast-path: Only check separate Review collection if not already captured from responses
     if (tvsReviewedCount === 0) {
@@ -5645,7 +6234,9 @@ export const getQualitySummary = async (req, res) => {
       }
     }
 
-    const totalDispatchedApproved = summary.dispatchedApprovedCount !== undefined ? summary.dispatchedApprovedCount : totalDispatched;
+    const totalDispatchedApproved = hasSeqParity
+      ? seqDispatchedApprovedTotal
+      : (summary.dispatchedApprovedCount !== undefined ? summary.dispatchedApprovedCount : totalDispatched);
     summary.dispatchedApprovedCount = totalDispatchedApproved;
     summary.tvsReviewedCount = tvsReviewedCount;
     summary.tvsAcceptCount = tvsAcceptCount;
@@ -5909,21 +6500,43 @@ export const getQualitySummary = async (req, res) => {
 
       keys.forEach(k => {
         const m = formMetricMap[k];
-        if (m) {
-          tChecked += m.totalChecked || 0;
-          if (hasSeqParity) {
-            const fRw = seqReworkByForm[k] || 0;
-            const fRej = seqRejectedByForm[k] || 0;
-            dCount += fRw + fRej;
-            r1Count += fRw;
-            rejCount += fRej;
-            rwAccepted += seqReworkAcceptedByForm[k] || 0;
-          } else {
-            dCount += m.defectCount || 0;
-            r1Count += m.rework1Count || 0;
-            rwAccepted += Math.max(m.reworkAcceptedCount || 0, seqReworkAcceptedByForm[k] || 0);
-            rejCount += m.rejectedCount || 0;
+        if (hasSeqParity) {
+          tChecked += seqTotalByForm[k] || 0;
+          const fRw = seqReworkByForm[k] || 0;
+          const fRej = seqRejectedByForm[k] || 0;
+          dCount += fRw + fRej;
+          r1Count += fRw;
+          rejCount += fRej;
+          rwAccepted += seqReworkAcceptedByForm[k] || 0;
+          bAccept += seqBiwAcceptByForm[k] || 0;
+          bReject += seqBiwRejectByForm[k] || 0;
+          bDefect += seqBiwDefectByForm[k] || 0;
+          bReviewed += seqBiwReviewedByForm[k] || 0;
+          dDispatched += seqDispatchedByForm[k] || 0;
+          dDispatchedApproved += seqDispatchedApprovedByForm[k] || 0;
+          tvsAccept += seqTvsAcceptByForm[k] || 0;
+          tvsReject += seqTvsRejectByForm[k] || 0;
+          tvsRework += seqTvsReworkByForm[k] || 0;
+          tvsReviewed += seqTvsReviewedByForm[k] || 0;
+          if (seqInspectorsByForm[k]) {
+            seqInspectorsByForm[k].forEach(insp => { if (insp) inspectorSet.add(insp); });
           }
+          if (m) {
+            t30 += m.total30Count || 0;
+            disp30 += m.dispatched30Count || 0;
+            def30 += m.defect30Count || 0;
+            if (m.lastInspectionDate) {
+              if (!lastDate || new Date(m.lastInspectionDate) > new Date(lastDate)) {
+                lastDate = m.lastInspectionDate;
+              }
+            }
+          }
+        } else if (m) {
+          tChecked += m.totalChecked || 0;
+          dCount += m.defectCount || 0;
+          r1Count += m.rework1Count || 0;
+          rwAccepted += Math.max(m.reworkAcceptedCount || 0, seqReworkAcceptedByForm[k] || 0);
+          rejCount += m.rejectedCount || 0;
           bAccept += m.biwAcceptCount || 0;
           bReject += m.biwRejectCount || 0;
           bDefect += m.biwDefectCount || 0;
@@ -5948,7 +6561,7 @@ export const getQualitySummary = async (req, res) => {
         }
       });
 
-      if (dCount === 0) {
+      if (!hasSeqParity && dCount === 0) {
         const formDefectSum = Object.values(defectFormMap).reduce((sum, fMap) => sum + (fMap[f.title] || 0), 0);
         if (formDefectSum > 0) {
           dCount = formDefectSum;
@@ -6026,8 +6639,12 @@ export const getQualitySummary = async (req, res) => {
       const keys = [idStr, mongoIdStr].filter(Boolean);
       let activeCount = 0;
       keys.forEach(k => {
-        const m = formMetricMap[k];
-        if (m) activeCount += m.totalChecked || 0;
+        if (hasSeqParity) {
+          activeCount += seqTotalByForm[k] || 0;
+        } else {
+          const m = formMetricMap[k];
+          if (m) activeCount += m.totalChecked || 0;
+        }
       });
       return {
         id: idStr || mongoIdStr,
@@ -6068,72 +6685,163 @@ export const getQualitySummary = async (req, res) => {
 
     // Aggregate inspector records by name and retain form-wise metrics
     const inspectorAggMap = {};
-    (agg.byInspector || []).forEach(item => {
-      const inspName = typeof item._id === 'object' ? (item._id.inspector || 'Unknown Submitter') : (item._id || 'Unknown Submitter');
-      const formKey = typeof item._id === 'object' ? item._id.formKey : null;
-      const fTitle = formTitleMap[formKey] || formKey || 'Selected Form';
-      const cleanInspLower = inspName.trim().toLowerCase();
-      const resolvedTenant = userTenantMap[cleanInspLower] || (item.tenantId ? tenantMap[item.tenantId.toString()] : '') || '';
+    if (hasSeqParity) {
+      resolvedSeqUnits.forEach(u => {
+        const inspName = String(u.submittedBy || 'Unknown Submitter').trim() || 'Unknown Submitter';
+        const formKey = u.questionId ? u.questionId.toString() : (u.formId ? u.formId.toString() : null);
+        const fTitle = formTitleMap[formKey] || formKey || 'Selected Form';
+        const cleanInspLower = inspName.toLowerCase();
+        const resolvedTenant = userTenantMap[cleanInspLower] || (u.tenantId ? tenantMap[u.tenantId.toString()] : '') || '';
 
-      if (!inspectorAggMap[inspName]) {
-        inspectorAggMap[inspName] = {
-          name: inspName,
-          tenantName: resolvedTenant,
-          totalChecked: 0,
-          defectCount: 0,
-          rework1Count: 0,
-          reworkAcceptedCount: 0,
-          rejectedCount: 0,
-          biwAcceptCount: 0,
-          biwRejectCount: 0,
-          biwDefectCount: 0,
-          biwReviewedCount: 0,
-          tvsAcceptCount: 0,
-          tvsRejectCount: 0,
-          tvsReworkCount: 0,
-          tvsReviewedCount: 0,
-          dispatchedCount: 0,
-          forms: {}
-        };
-      } else if (!inspectorAggMap[inspName].tenantName && resolvedTenant) {
-        inspectorAggMap[inspName].tenantName = resolvedTenant;
-      }
-
-      inspectorAggMap[inspName].totalChecked += item.totalChecked || 0;
-      inspectorAggMap[inspName].defectCount += item.defectCount || 0;
-      inspectorAggMap[inspName].rework1Count += item.rework1Count || 0;
-      inspectorAggMap[inspName].reworkAcceptedCount += item.reworkAcceptedCount || 0;
-      inspectorAggMap[inspName].rejectedCount += item.rejectedCount || 0;
-      inspectorAggMap[inspName].biwAcceptCount += item.biwAcceptCount || 0;
-      inspectorAggMap[inspName].biwRejectCount += item.biwRejectCount || 0;
-      inspectorAggMap[inspName].biwDefectCount += item.biwDefectCount || 0;
-      inspectorAggMap[inspName].biwReviewedCount += item.biwReviewedCount || 0;
-      inspectorAggMap[inspName].tvsAcceptCount += item.tvsAcceptCount || 0;
-      inspectorAggMap[inspName].tvsRejectCount += item.tvsRejectCount || 0;
-      inspectorAggMap[inspName].tvsReworkCount += item.tvsReworkCount || 0;
-      inspectorAggMap[inspName].tvsReviewedCount += item.tvsReviewedCount || 0;
-      inspectorAggMap[inspName].dispatchedCount += item.dispatchedCount || 0;
-
-      if (formKey) {
-        if (!inspectorAggMap[inspName].forms[fTitle]) {
-          inspectorAggMap[inspName].forms[fTitle] = { checked: 0, defects: 0, acceptCount: 0 };
+        if (!inspectorAggMap[inspName]) {
+          inspectorAggMap[inspName] = {
+            name: inspName,
+            tenantName: resolvedTenant,
+            totalChecked: 0,
+            defectCount: 0,
+            rework1Count: 0,
+            reworkAcceptedCount: 0,
+            rejectedCount: 0,
+            biwAcceptCount: 0,
+            biwRejectCount: 0,
+            biwDefectCount: 0,
+            biwReviewedCount: 0,
+            tvsAcceptCount: 0,
+            tvsRejectCount: 0,
+            tvsReworkCount: 0,
+            tvsReviewedCount: 0,
+            dispatchedCount: 0,
+            forms: {}
+          };
+        } else if (!inspectorAggMap[inspName].tenantName && resolvedTenant) {
+          inspectorAggMap[inspName].tenantName = resolvedTenant;
         }
-        inspectorAggMap[inspName].forms[fTitle].checked += item.totalChecked || 0;
-        inspectorAggMap[inspName].forms[fTitle].defects += item.defectCount || 0;
-        inspectorAggMap[inspName].forms[fTitle].acceptCount += Math.max(0, (item.totalChecked || 0) - (item.defectCount || 0));
-      }
-    });
 
-    // Reconcile inspector defect counts with extracted defect units from answers / biwReview
-    Object.keys(inspectorAggMap).forEach(inspName => {
-      const insp = inspectorAggMap[inspName];
-      const extractedDefects = inspectorDefectUnitCount[inspName]
-        ?? (inspectorDefectMap[inspName] ? Object.values(inspectorDefectMap[inspName]).reduce((a, b) => a + b, 0) : 0);
-      if (extractedDefects > 0 && (insp.defectCount === 0 || extractedDefects > insp.defectCount)) {
-        insp.defectCount = Math.min(insp.totalChecked, extractedDefects);
-        insp.rework1Count = Math.max(insp.rework1Count, insp.defectCount);
-      }
-    });
+        const insp = inspectorAggMap[inspName];
+        const normSt = u._resolvedCanonicalStatus || 'Direct Ok';
+        const isApprovedUnit = normSt === 'Direct Ok' || normSt === 'Rework Accepted';
+        const isDefUnit = normSt === 'Rework' || normSt === 'Rejected';
+
+        insp.totalChecked += 1;
+        if (normSt === 'Rework') {
+          insp.defectCount += 1;
+          insp.rework1Count += 1;
+        } else if (normSt === 'Rejected') {
+          insp.defectCount += 1;
+          insp.rejectedCount += 1;
+        } else if (normSt === 'Rework Accepted') {
+          insp.reworkAcceptedCount += 1;
+        }
+        if (u.isDispatched) {
+          insp.dispatchedCount += 1;
+        }
+
+        const bSt = u.biwReview?.status;
+        if (bSt === 'Accepted' || bSt === 'Rejected' || bSt === 'Reworked') {
+          insp.biwReviewedCount += 1;
+          if (bSt === 'Accepted') insp.biwAcceptCount += 1;
+          else if (bSt === 'Rejected') {
+            insp.biwRejectCount += 1;
+            insp.biwDefectCount += 1;
+          } else if (bSt === 'Reworked') {
+            insp.biwDefectCount += 1;
+          }
+        }
+
+        if (u.isDispatched && isApprovedUnit) {
+          const revObj = (u.tvsReview?.status || u.tvsReview?.reviewOption)
+            ? u.tvsReview
+            : ((u.review?.status || u.review?.reviewOption) ? u.review : null);
+          const tSt = revObj?.reviewOption || revObj?.status;
+          if (tSt === 'Accepted') {
+            insp.tvsAcceptCount += 1;
+            insp.tvsReviewedCount += 1;
+          } else if (tSt === 'Rejected') {
+            insp.tvsRejectCount += 1;
+            insp.tvsReviewedCount += 1;
+          } else if (tSt === 'Rework' || tSt === 'Reworked') {
+            insp.tvsReworkCount += 1;
+            insp.tvsReviewedCount += 1;
+          }
+        }
+
+        if (formKey) {
+          if (!insp.forms[fTitle]) {
+            insp.forms[fTitle] = { checked: 0, defects: 0, acceptCount: 0 };
+          }
+          insp.forms[fTitle].checked += 1;
+          if (isDefUnit) insp.forms[fTitle].defects += 1;
+          else insp.forms[fTitle].acceptCount += 1;
+        }
+      });
+    } else {
+      (agg.byInspector || []).forEach(item => {
+        const inspName = typeof item._id === 'object' ? (item._id.inspector || 'Unknown Submitter') : (item._id || 'Unknown Submitter');
+        const formKey = typeof item._id === 'object' ? item._id.formKey : null;
+        const fTitle = formTitleMap[formKey] || formKey || 'Selected Form';
+        const cleanInspLower = inspName.trim().toLowerCase();
+        const resolvedTenant = userTenantMap[cleanInspLower] || (item.tenantId ? tenantMap[item.tenantId.toString()] : '') || '';
+
+        if (!inspectorAggMap[inspName]) {
+          inspectorAggMap[inspName] = {
+            name: inspName,
+            tenantName: resolvedTenant,
+            totalChecked: 0,
+            defectCount: 0,
+            rework1Count: 0,
+            reworkAcceptedCount: 0,
+            rejectedCount: 0,
+            biwAcceptCount: 0,
+            biwRejectCount: 0,
+            biwDefectCount: 0,
+            biwReviewedCount: 0,
+            tvsAcceptCount: 0,
+            tvsRejectCount: 0,
+            tvsReworkCount: 0,
+            tvsReviewedCount: 0,
+            dispatchedCount: 0,
+            forms: {}
+          };
+        } else if (!inspectorAggMap[inspName].tenantName && resolvedTenant) {
+          inspectorAggMap[inspName].tenantName = resolvedTenant;
+        }
+
+        inspectorAggMap[inspName].totalChecked += item.totalChecked || 0;
+        inspectorAggMap[inspName].defectCount += item.defectCount || 0;
+        inspectorAggMap[inspName].rework1Count += item.rework1Count || 0;
+        inspectorAggMap[inspName].reworkAcceptedCount += item.reworkAcceptedCount || 0;
+        inspectorAggMap[inspName].rejectedCount += item.rejectedCount || 0;
+        inspectorAggMap[inspName].biwAcceptCount += item.biwAcceptCount || 0;
+        inspectorAggMap[inspName].biwRejectCount += item.biwRejectCount || 0;
+        inspectorAggMap[inspName].biwDefectCount += item.biwDefectCount || 0;
+        inspectorAggMap[inspName].biwReviewedCount += item.biwReviewedCount || 0;
+        inspectorAggMap[inspName].tvsAcceptCount += item.tvsAcceptCount || 0;
+        inspectorAggMap[inspName].tvsRejectCount += item.tvsRejectCount || 0;
+        inspectorAggMap[inspName].tvsReworkCount += item.tvsReworkCount || 0;
+        inspectorAggMap[inspName].tvsReviewedCount += item.tvsReviewedCount || 0;
+        inspectorAggMap[inspName].dispatchedCount += item.dispatchedCount || 0;
+
+        if (formKey) {
+          if (!inspectorAggMap[inspName].forms[fTitle]) {
+            inspectorAggMap[inspName].forms[fTitle] = { checked: 0, defects: 0, acceptCount: 0 };
+          }
+          inspectorAggMap[inspName].forms[fTitle].checked += item.totalChecked || 0;
+          inspectorAggMap[inspName].forms[fTitle].defects += item.defectCount || 0;
+          inspectorAggMap[inspName].forms[fTitle].acceptCount += Math.max(0, (item.totalChecked || 0) - (item.defectCount || 0));
+        }
+      });
+
+      // Reconcile inspector defect counts with extracted defect units from answers / biwReview
+      Object.keys(inspectorAggMap).forEach(inspName => {
+        const insp = inspectorAggMap[inspName];
+        const extractedDefects = inspectorDefectUnitCount[inspName]
+          ?? (inspectorDefectMap[inspName] ? Object.values(inspectorDefectMap[inspName]).reduce((a, b) => a + b, 0) : 0);
+        if (extractedDefects > 0 && (insp.defectCount === 0 || extractedDefects > insp.defectCount)) {
+          insp.defectCount = Math.min(insp.totalChecked, extractedDefects);
+          insp.rework1Count = Math.max(insp.rework1Count, insp.defectCount);
+        }
+      });
+    }
 
     const inspectorList = Object.values(inspectorAggMap).map(insp => {
       const tChecked = insp.totalChecked;
@@ -6219,32 +6927,68 @@ export const getQualitySummary = async (req, res) => {
 
     // Daily trends array with form-wise numbers
     const dayMap = {};
-    (agg.byDay || []).forEach(d => {
-      const dateStr = d._id?.date || d._id;
-      if (!dateStr || dateStr === '1970-01-01') return;
-      if (!dayMap[dateStr]) {
-        dayMap[dateStr] = {
-          date: dateStr,
-          totalChecked: 0,
-          defectCount: 0,
-          reworkCount: 0,
-          forms: {}
-        };
-      }
-      dayMap[dateStr].totalChecked += d.totalChecked || 0;
-      dayMap[dateStr].defectCount += d.defectCount || 0;
-      dayMap[dateStr].reworkCount += d.reworkCount || 0;
+    if (hasSeqParity) {
+      resolvedSeqUnits.forEach(u => {
+        const dt = u.effectiveTs || u.createdAt;
+        if (!dt) return;
+        const dObj = new Date(dt);
+        if (isNaN(dObj.getTime())) return;
+        const dateStr = dObj.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+        if (!dateStr || dateStr === '1970-01-01') return;
 
-      const fKey = d._id?.formKey;
-      if (fKey) {
-        const fTitle = formTitleMap[fKey] || fKey;
-        if (!dayMap[dateStr].forms[fTitle]) {
-          dayMap[dateStr].forms[fTitle] = { checked: 0, defects: 0 };
+        if (!dayMap[dateStr]) {
+          dayMap[dateStr] = {
+            date: dateStr,
+            totalChecked: 0,
+            defectCount: 0,
+            reworkCount: 0,
+            forms: {}
+          };
         }
-        dayMap[dateStr].forms[fTitle].checked += d.totalChecked || 0;
-        dayMap[dateStr].forms[fTitle].defects += d.defectCount || 0;
-      }
-    });
+        const normSt = u._resolvedCanonicalStatus || 'Direct Ok';
+        const isDefUnit = normSt === 'Rework' || normSt === 'Rejected';
+        dayMap[dateStr].totalChecked += 1;
+        if (isDefUnit) dayMap[dateStr].defectCount += 1;
+        if (normSt === 'Rework') dayMap[dateStr].reworkCount += 1;
+
+        const fKey = u.questionId ? u.questionId.toString() : (u.formId ? u.formId.toString() : null);
+        if (fKey) {
+          const fTitle = formTitleMap[fKey] || fKey;
+          if (!dayMap[dateStr].forms[fTitle]) {
+            dayMap[dateStr].forms[fTitle] = { checked: 0, defects: 0 };
+          }
+          dayMap[dateStr].forms[fTitle].checked += 1;
+          if (isDefUnit) dayMap[dateStr].forms[fTitle].defects += 1;
+        }
+      });
+    } else {
+      (agg.byDay || []).forEach(d => {
+        const dateStr = d._id?.date || d._id;
+        if (!dateStr || dateStr === '1970-01-01') return;
+        if (!dayMap[dateStr]) {
+          dayMap[dateStr] = {
+            date: dateStr,
+            totalChecked: 0,
+            defectCount: 0,
+            reworkCount: 0,
+            forms: {}
+          };
+        }
+        dayMap[dateStr].totalChecked += d.totalChecked || 0;
+        dayMap[dateStr].defectCount += d.defectCount || 0;
+        dayMap[dateStr].reworkCount += d.reworkCount || 0;
+
+        const fKey = d._id?.formKey;
+        if (fKey) {
+          const fTitle = formTitleMap[fKey] || fKey;
+          if (!dayMap[dateStr].forms[fTitle]) {
+            dayMap[dateStr].forms[fTitle] = { checked: 0, defects: 0 };
+          }
+          dayMap[dateStr].forms[fTitle].checked += d.totalChecked || 0;
+          dayMap[dateStr].forms[fTitle].defects += d.defectCount || 0;
+        }
+      });
+    }
 
     const dailyTrends = Object.values(dayMap)
       .sort((a, b) => a.date.localeCompare(b.date))
