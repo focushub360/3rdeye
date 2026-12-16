@@ -1433,6 +1433,17 @@ export const createResponse = async (req, res) => {
       }
       primaryResponse = createdResponses[0];
     } else {
+      if (rangeQuestionKey && chassisRangeList.length === 1 && !responseData.isSectionSubmit) {
+        const singleRangeVal = chassisRangeList[0];
+        if (responseData.answers instanceof Map) {
+          responseData.answers.set(rangeQuestionKey, singleRangeVal);
+        } else if (responseData.answers && typeof responseData.answers === 'object') {
+          responseData.answers[rangeQuestionKey] = singleRangeVal;
+        }
+        if (!responseData.chassisNumber) {
+          responseData.chassisNumber = singleRangeVal;
+        }
+      }
       const response = new Response(responseData);
       await response.save();
       primaryResponse = response;

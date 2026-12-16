@@ -2060,7 +2060,9 @@ class ApiClient {
         identificationNumbers: string[];
       }>(endpoint, { forceNetwork: true });
 
-      const list = response?.data || response?.identificationNumbers || [];
+      const list = Array.isArray(response)
+        ? response
+        : response?.data || response?.identificationNumbers || [];
       return {
         success: true,
         count: list.length,

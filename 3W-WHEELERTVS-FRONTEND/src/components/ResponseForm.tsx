@@ -1215,7 +1215,17 @@ export default function ResponseForm({ onSubmit }: ResponseFormProps) {
               )}
 
             <div className="p-8">
-              <form onSubmit={handleSubmit} className="space-y-12">
+              <form
+                onSubmit={(e) => {
+                  if (!isLastSection) {
+                    e.preventDefault();
+                    handleNext();
+                    return;
+                  }
+                  handleSubmit(e);
+                }}
+                className="space-y-12"
+              >
                 {error && (
                   <div className="p-4 bg-red-50 border border-red-100 rounded-xl flex items-center gap-3 text-red-600 animate-in fade-in slide-in-from-top-2">
                     <AlertCircle className="h-5 w-5 shrink-0" />
@@ -1235,6 +1245,7 @@ export default function ResponseForm({ onSubmit }: ResponseFormProps) {
                       <QuestionRenderer
                         question={question}
                         formId={form.id || (form as any)._id}
+                        formTitle={form.title}
                         tenantSlug={tenantSlug}
                         value={answers[question.id]}
                         trackingValue={answers[`${question.id}_tracking`]}
@@ -1282,6 +1293,7 @@ export default function ResponseForm({ onSubmit }: ResponseFormProps) {
                             <QuestionRenderer
                               question={question}
                               formId={form.id || (form as any)._id}
+                              formTitle={form.title}
                               tenantSlug={tenantSlug}
                               value={answers[question.id]}
                               trackingValue={answers[`${question.id}_tracking`]}
@@ -1328,8 +1340,13 @@ export default function ResponseForm({ onSubmit }: ResponseFormProps) {
                   <div className="ml-auto">
                     {!isLastSection ? (
                       <button
+                        key="next-section-btn"
                         type="button"
-                        onClick={handleNext}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleNext();
+                        }}
                         disabled={submitting}
                         className="px-8 py-3 bg-primary-600 text-white rounded-xl font-black text-[10px] uppercase tracking-[0.2em] hover:bg-primary-700 shadow-lg shadow-primary-600/20 active:scale-95 transition-all disabled:opacity-50"
                       >
@@ -1337,6 +1354,7 @@ export default function ResponseForm({ onSubmit }: ResponseFormProps) {
                       </button>
                     ) : (
                       <button
+                        key="submit-response-btn"
                         type="submit"
                         disabled={submitting}
                         className="flex items-center gap-2 px-10 py-4 bg-emerald-600 text-white rounded-xl font-black text-[10px] uppercase tracking-[0.2em] hover:bg-emerald-700 shadow-xl shadow-emerald-600/20 disabled:opacity-50 active:scale-95 transition-all"
