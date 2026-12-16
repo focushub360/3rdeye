@@ -8108,18 +8108,59 @@ export const getDefectTracker = async (req, res) => {
       ).trim().toLowerCase();
       const biwSt = String(r.biwReview?.status || '').trim().toLowerCase();
       const rSt = String(r.status || '').trim().toLowerCase();
-      const isTvsDef = ['rework', 'rejected', 'defect'].includes(revOpt);
+      const isTvsDef = ['rework', 'reworked', 'rejected', 'defect'].includes(tvsRevOpt) || ['rework', 'rejected', 'defect'].includes(revOpt);
       const isBiwDef = ['reworked', 'rejected', 'rework'].includes(biwSt);
       const isStatusDef = ['rework', 'rework 1', 'rework 2', 'rework accepted', 'rejected', 'defect', 'fail'].includes(rSt);
 
       if (!matchedAnswerDefect && (isTvsDef || isBiwDef || isStatusDef)) {
-        const fallbackName = isTvsDef
-          ? (String(r.review?.remarks || r.review?.defectName || '').trim() || 'TVS Review Defect / Rework')
-          : isBiwDef
-            ? (String(r.biwReview?.remarks || '').trim() || 'BIW Review Defect / Rework')
-            : `${String(r.status || 'Defect')} (Inspection)`;
-        const revPhoto = extractPhotoFromVal(r.review?.photoUrl || r.review?.imageUrl || r.biwReview?.photoUrl);
-        recordDefect(fallbackName, revPhoto);
+        const revPhoto = extractPhotoFromVal(
+          r.review?.evidenceUrl || r.review?.photoUrl || r.review?.imageUrl ||
+          r.tvsReview?.evidenceUrl || r.tvsReview?.photoUrl ||
+          r.biwReview?.evidenceUrl || r.biwReview?.photoUrl || r.biwReview?.imageUrl
+        );
+        const collectReviewFlagged = (revObj) => {
+          if (!revObj) return [];
+          const items = [
+            ...(Array.isArray(revObj.flaggedQuestions) ? revObj.flaggedQuestions : []),
+            ...(Array.isArray(revObj.questionContexts) ? revObj.questionContexts : [])
+          ];
+          const names = [];
+          for (const it of items) {
+            if (!it) continue;
+            const qId = typeof it === 'object' ? (it.questionId || it.id) : String(it);
+            const raw = typeof it === 'object'
+              ? (it.questionText || it.title || it.text || fEntry.qTitleMap[qId] || '')
+              : (fEntry.qTitleMap[qId] || '');
+            const clean = String(raw || '').trim();
+            if (clean && !/^(chassis(\s*number)?|vin|frame(\s*number)?|identification(\s*number)?)$/i.test(clean)) {
+              names.push(clean);
+            }
+          }
+          return names;
+        };
+
+        const flaggedNames = [...new Set([
+          ...(isTvsDef ? [...collectReviewFlagged(r.review), ...collectReviewFlagged(r.tvsReview)] : []),
+          ...(isBiwDef ? collectReviewFlagged(r.biwReview) : [])
+        ])];
+
+        if (flaggedNames.length > 0) {
+          flaggedNames.forEach(name => recordDefect(name, revPhoto));
+        } else {
+          const textRemark = (revObj) => {
+            const raw = String(
+              revObj?.defectName || revObj?.remark || revObj?.remarks || revObj?.reason || ''
+            ).trim();
+            if (!raw || /^(auto-accepted|rework requested for flagged questions)/i.test(raw)) return '';
+            return raw;
+          };
+          const reviewDefectName =
+            (isTvsDef ? (textRemark(r.tvsReview) || textRemark(r.review)) : '') ||
+            (isBiwDef ? textRemark(r.biwReview) : '');
+          if (reviewDefectName) {
+            recordDefect(reviewDefectName, revPhoto);
+          }
+        }
       }
 
       // Track dailyEfficiency using real answer-level + status-level defect detection

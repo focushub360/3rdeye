@@ -1,5 +1,6 @@
 // ShareAnalyticsModal.tsx
 import React, { useState, useEffect } from 'react';
+import { FOCUS_LOGO_DATA_URL, TVS_LOGO_DATA_URL } from '../../utils/pptLogos';
 import {
   X,
   Mail,
@@ -64,10 +65,10 @@ const PptSlidePreviewCard: React.FC<{ slide: PptSlidePreview }> = ({ slide }) =>
     return (
       <div className="w-full max-w-4xl aspect-video bg-[#004A98] rounded-lg shadow-xl relative overflow-hidden flex flex-col justify-center px-12 text-white">
         <div className="absolute top-4 left-5 bg-white rounded-md px-2 py-1 shadow-xs">
-          <img src="/focus-logo.png" alt="Focus Engineering" className="h-11 w-auto object-contain" />
+          <img src={FOCUS_LOGO_DATA_URL} alt="Focus Engineering" className="h-11 w-auto object-contain" />
         </div>
         <div className="absolute top-4 right-5 bg-white rounded-md px-2 py-1 shadow-xs">
-          <img src="/tvs-logo.png" alt="TVS" className="h-11 w-11 object-contain" />
+          <img src={TVS_LOGO_DATA_URL} alt="TVS" className="h-11 w-11 object-contain" />
         </div>
         <div className="text-rose-500 text-2xl font-serif italic font-bold mb-3 text-center">Location :</div>
         {(slide.locations || []).length > 6 ? (
@@ -93,10 +94,10 @@ const PptSlidePreviewCard: React.FC<{ slide: PptSlidePreview }> = ({ slide }) =>
       <div>
         <div className="flex items-center justify-between gap-3 pb-1.5 border-b-2 border-rose-600">
           <div className="flex items-center gap-3 min-w-0">
-            <img src="/tvs-logo.png" alt="TVS" className="h-8 w-8 object-contain shrink-0" />
+            <img src={TVS_LOGO_DATA_URL} alt="TVS" className="h-8 w-8 object-contain shrink-0" />
             <span className="text-sm sm:text-base font-bold text-[#0F2C67] truncate">{slide.title}</span>
           </div>
-          <img src="/focus-logo.png" alt="Focus Engineering" className="h-8 w-auto object-contain shrink-0" />
+          <img src={FOCUS_LOGO_DATA_URL} alt="Focus Engineering" className="h-8 w-auto object-contain shrink-0" />
         </div>
         {slide.kind === 'defect' ? (
           <div className="mt-2 space-y-2">

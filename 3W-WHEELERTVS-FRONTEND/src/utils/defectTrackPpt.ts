@@ -1,4 +1,5 @@
 import PptxGenJS from 'pptxgenjs';
+import { FOCUS_LOGO_DATA_URL, TVS_LOGO_DATA_URL } from './pptLogos';
 import {
   renderDayTrendChartPng,
   renderParetoChartPng,
@@ -39,26 +40,6 @@ export interface PptSlidePreview {
   paretoNote?: string;
 }
 
-const loadPublicImageAsDataUrl = async (url: string): Promise<string | null> => {
-  try {
-    if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
-    const absUrl = url.startsWith('http')
-      ? url
-      : `${window.location.origin}${url.startsWith('/') ? url : `/${url}`}`;
-    const res = await fetch(absUrl);
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    return await new Promise<string | null>((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
-  }
-};
-
 const formatDuplicateChildTitle = (
   rawTitle: string,
   tenantName: string | undefined,
@@ -90,17 +71,10 @@ export async function buildDefectTrackPpt(opts: {
     pptx.title = `Defect Track - ${opts.monthLabel}`;
   }
 
-  const [focusLogoData, tvsLogoData] = pptx
-    ? await Promise.all([
-        loadPublicImageAsDataUrl('/focus-logo.png'),
-        loadPublicImageAsDataUrl('/tvs-logo.png')
-      ])
-    : [null, null];
-
   const getFocusLogoOpts = (pos: { x: number; y: number; w: number; h: number }) =>
-    focusLogoData ? { data: focusLogoData, ...pos } : { path: '/focus-logo.png', ...pos };
+    ({ data: FOCUS_LOGO_DATA_URL, ...pos });
   const getTvsLogoOpts = (pos: { x: number; y: number; w: number; h: number }) =>
-    tvsLogoData ? { data: tvsLogoData, ...pos } : { path: '/tvs-logo.png', ...pos };
+    ({ data: TVS_LOGO_DATA_URL, ...pos });
 
   const slidesMeta: PptSlidePreview[] = [];
   const PPT_SLIDE_ORDER: RegExp[] = [
