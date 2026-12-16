@@ -21,23 +21,16 @@ const formatOtWithDays = (hoursDecimal: number): string => {
   return days > 0 ? `${h}h ${m}m (${days}d)` : `${h}h ${m}m`;
 };
 
-const getOtHours = (rec: any): number => {
-  const hrs = Number(rec?.workingHours || 0);
-  if (hrs <= 0) return 0;
-  const startTime = rec?.shiftStartTime || rec?.shift?.startTime;
-  const endTime = rec?.shiftEndTime || rec?.shift?.endTime;
-  let shiftHours = 8;
-  if (typeof startTime === 'string' && typeof endTime === 'string' && startTime.includes(':') && endTime.includes(':')) {
-    const [sh, sm] = startTime.split(':').map(Number);
-    const [eh, em] = endTime.split(':').map(Number);
-    if (!Number.isNaN(sh) && !Number.isNaN(sm) && !Number.isNaN(eh) && !Number.isNaN(em)) {
-      let sMins = sh * 60 + sm;
-      let eMins = eh * 60 + em;
-      if (eMins <= sMins) eMins += 24 * 60;
-      shiftHours = (eMins - sMins) / 60;
-    }
-  }
-  return Math.max(0, hrs - shiftHours);
+const OT_START_HOURS = 8.5; // 8h 30m threshold before OT starts
+const OT_MAX_HOURS = 11.5; // 11h 30m cap (max 3h 00m accountable OT per record)
+
+/**
+ * Compute accountable overtime hours between 8h 30m and 11h 30m worked (capped at 3h).
+ */
+export const getOtHours = (rec: any): number => {
+  const hrs = Number(rec?.workingHours ?? rec?.hours ?? 0);
+  if (hrs <= OT_START_HOURS) return 0;
+  return Math.min(hrs, OT_MAX_HOURS) - OT_START_HOURS;
 };
 
 const formatDisplayDate = (dateStr: string): string => {

@@ -59,6 +59,71 @@ export interface InviteItem {
   phone?: string;
 }
 
+const PptSlidePreviewCard: React.FC<{ slide: PptSlidePreview }> = ({ slide }) => {
+  if (slide.kind === 'cover') {
+    return (
+      <div className="w-full max-w-4xl aspect-video bg-[#004A98] rounded-lg shadow-xl relative overflow-hidden flex flex-col justify-center px-12 text-white">
+        <div className="absolute top-4 left-5 bg-white rounded-md px-2 py-1 shadow-xs">
+          <img src="/focus-logo.png" alt="Focus Engineering" className="h-11 w-auto object-contain" />
+        </div>
+        <div className="absolute top-4 right-5 bg-white rounded-md px-2 py-1 shadow-xs">
+          <img src="/tvs-logo.png" alt="TVS" className="h-11 w-11 object-contain" />
+        </div>
+        <div className="text-rose-500 text-2xl font-serif italic font-bold mb-3 text-center">Location :</div>
+        {(slide.locations || []).length > 6 ? (
+          <div className="grid grid-cols-2 gap-x-8 gap-y-1.5 text-sm font-serif italic font-bold pb-12">
+            {(slide.locations || []).map((loc, i) => (
+              <div key={i} className="truncate">➢ &nbsp; {loc}</div>
+            ))}
+          </div>
+        ) : (
+          <ul className="space-y-2 text-lg font-serif italic font-bold pl-12 pb-12">
+            {(slide.locations || []).map((loc, i) => (
+              <li key={i}>➢ &nbsp; {loc}</li>
+            ))}
+          </ul>
+        )}
+        <div className="absolute bottom-0 left-0 right-0 h-14 bg-white border-t-[6px] border-rose-600" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full max-w-4xl aspect-video bg-white rounded-lg shadow-xl p-5 flex flex-col justify-between border border-gray-300">
+      <div>
+        <div className="flex items-center justify-between gap-3 pb-1.5 border-b-2 border-rose-600">
+          <div className="flex items-center gap-3 min-w-0">
+            <img src="/tvs-logo.png" alt="TVS" className="h-8 w-8 object-contain shrink-0" />
+            <span className="text-sm sm:text-base font-bold text-[#0F2C67] truncate">{slide.title}</span>
+          </div>
+          <img src="/focus-logo.png" alt="Focus Engineering" className="h-8 w-auto object-contain shrink-0" />
+        </div>
+        {slide.kind === 'defect' ? (
+          <div className="mt-2 space-y-2">
+            <div className="grid grid-cols-12 gap-2 items-start">
+              <div className="col-span-8">
+                {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Day wise Trend" className="w-full h-auto border border-gray-200" />}
+              </div>
+              <div className="col-span-4 border-l border-gray-300 pl-3 pt-1 text-xs text-gray-800 whitespace-pre-line">
+                {slide.paretoNote}
+              </div>
+            </div>
+            {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Top Defect Pareto" className="w-full h-44 object-contain border border-gray-200" />}
+          </div>
+        ) : (
+          <div className="mt-2 space-y-2">
+            {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Unit Efficiency" className="w-full h-44 object-contain" />}
+            {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Inspectors Efficiency" className="w-full h-44 object-contain" />}
+          </div>
+        )}
+      </div>
+      <div className="pt-1 border-t border-[#0F2C67] text-[10px] text-blue-900">
+        Classification: Internal
+      </div>
+    </div>
+  );
+};
+
 /**
  * Generates the complete Responses Tab as an Excel (.xlsx) workbook in Base64 format
  */
@@ -2596,48 +2661,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               {isPpt && slide ? (
                 <>
                   <div className="flex-1 overflow-auto p-6 bg-gray-200 dark:bg-gray-950 flex items-center justify-center">
-                    {slide.kind === 'cover' ? (
-                      <div className="w-full max-w-4xl aspect-video bg-[#004A98] rounded-lg shadow-xl relative overflow-hidden flex flex-col justify-center px-16 text-white">
-                        <div className="absolute top-6 right-10 text-3xl font-black italic tracking-tight">TVS</div>
-                        <div className="text-rose-500 text-2xl font-serif italic font-bold mb-4">Location :</div>
-                        <ul className="space-y-2.5 text-xl font-serif italic font-bold pl-4">
-                          {(slide.locations || []).map((loc, i) => (
-                            <li key={i}>➢ &nbsp; {loc}</li>
-                          ))}
-                        </ul>
-                        <div className="absolute bottom-0 left-0 right-0 h-14 bg-white border-t-[6px] border-rose-600" />
-                      </div>
-                    ) : (
-                      <div className="w-full max-w-4xl aspect-video bg-white rounded-lg shadow-xl p-5 flex flex-col justify-between border border-gray-300">
-                        <div>
-                          <div className="flex items-center gap-3 pb-1.5 border-b-2 border-rose-600">
-                            <span className="text-xl font-black italic text-[#0F2C67]">TVS</span>
-                            <span className="text-sm sm:text-base font-bold text-[#0F2C67]">{slide.title}</span>
-                          </div>
-                          {slide.kind === 'defect' ? (
-                            <div className="mt-2 space-y-2">
-                              <div className="grid grid-cols-12 gap-2 items-start">
-                                <div className="col-span-8">
-                                  {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Day wise Trend" className="w-full h-auto border border-gray-200" />}
-                                </div>
-                                <div className="col-span-4 border-l border-gray-300 pl-3 pt-1 text-xs text-gray-800 whitespace-pre-line">
-                                  {slide.paretoNote}
-                                </div>
-                              </div>
-                              {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Top Defect Pareto" className="w-full h-44 object-contain border border-gray-200" />}
-                            </div>
-                          ) : (
-                            <div className="mt-2 space-y-2">
-                              {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Unit Efficiency" className="w-full h-44 object-contain" />}
-                              {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Inspectors Efficiency" className="w-full h-44 object-contain" />}
-                            </div>
-                          )}
-                        </div>
-                        <div className="pt-1 border-t border-[#0F2C67] text-[10px] text-blue-900">
-                          Classification: Internal
-                        </div>
-                      </div>
-                    )}
+                    <PptSlidePreviewCard slide={slide} />
                   </div>
                   <div className="px-4 py-2.5 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-2 shrink-0">
                     <button
@@ -3061,48 +3085,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
               {/* Active 16:9 Slide Canvas */}
               <div className="flex-1 overflow-auto p-6 bg-gray-200 dark:bg-gray-950 flex items-center justify-center">
-                {slide.kind === 'cover' ? (
-                  <div className="w-full max-w-4xl aspect-video bg-[#004A98] rounded-lg shadow-xl relative overflow-hidden flex flex-col justify-center px-16 text-white">
-                    <div className="absolute top-6 right-10 text-3xl font-black italic tracking-tight">TVS</div>
-                    <div className="text-rose-500 text-2xl font-serif italic font-bold mb-4">Location :</div>
-                    <ul className="space-y-2.5 text-xl font-serif italic font-bold pl-4">
-                      {(slide.locations || []).map((loc, i) => (
-                        <li key={i}>➢ &nbsp; {loc}</li>
-                      ))}
-                    </ul>
-                    <div className="absolute bottom-0 left-0 right-0 h-14 bg-white border-t-[6px] border-rose-600" />
-                  </div>
-                ) : (
-                  <div className="w-full max-w-4xl aspect-video bg-white rounded-lg shadow-xl p-5 flex flex-col justify-between border border-gray-300">
-                    <div>
-                      <div className="flex items-center gap-3 pb-1.5 border-b-2 border-rose-600">
-                        <span className="text-xl font-black italic text-[#0F2C67]">TVS</span>
-                        <span className="text-sm sm:text-base font-bold text-[#0F2C67]">{slide.title}</span>
-                      </div>
-                      {slide.kind === 'defect' ? (
-                        <div className="mt-2 space-y-2">
-                          <div className="grid grid-cols-12 gap-2 items-start">
-                            <div className="col-span-8">
-                              {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Day wise Trend" className="w-full h-auto border border-gray-200" />}
-                            </div>
-                            <div className="col-span-4 border-l border-gray-300 pl-3 pt-1 text-xs text-gray-800 whitespace-pre-line">
-                              {slide.paretoNote}
-                            </div>
-                          </div>
-                          {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Top Defect Pareto" className="w-full h-44 object-contain border border-gray-200" />}
-                        </div>
-                      ) : (
-                        <div className="mt-2 space-y-2">
-                          {slide.topChartDataUrl && <img src={slide.topChartDataUrl} alt="Unit Efficiency" className="w-full h-44 object-contain" />}
-                          {slide.bottomChartDataUrl && <img src={slide.bottomChartDataUrl} alt="Inspectors Efficiency" className="w-full h-44 object-contain" />}
-                        </div>
-                      )}
-                    </div>
-                    <div className="pt-1 border-t border-[#0F2C67] text-[10px] text-blue-900">
-                      Classification: Internal
-                    </div>
-                  </div>
-                )}
+                <PptSlidePreviewCard slide={slide} />
               </div>
 
               {/* Slide Navigation Footer */}

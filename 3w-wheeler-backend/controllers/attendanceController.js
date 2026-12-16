@@ -10,6 +10,7 @@ import XLSX from 'xlsx';
 import smsService from '../services/smsService.js';
 import { v4 as uuidv4 } from 'uuid';
 import appCache from '../utils/cache.js';
+import { hasAllTenantsAttendanceAccess, canUserEditAttendanceTime } from '../utils/attendanceAccess.js';
 
 const clearAttendanceReportCache = () => {
   try {
@@ -1098,7 +1099,7 @@ export const exportAttendance = async (req, res) => {
  */
 const getAccessibleAttendanceTenantIds = async (reqUser) => {
   if (!reqUser) return [];
-  if (reqUser.role === 'superadmin') return null; // null = all tenants
+  if (hasAllTenantsAttendanceAccess(reqUser)) return null; // null = all tenants
   const tenantId = reqUser.tenantId;
   if (!tenantId) return [];
   const idSet = new Set([String(tenantId)]);
@@ -1195,11 +1196,14 @@ export const getAttendance = async (req, res) => {
 export const getAttendanceSummary = async (req, res) => {
   try {
     const today = getISTToday();
-    const tenantId = req.user.tenantId;
-    const query = { tenantId, date: { $gte: today } };
+    const accessibleTenantIds = await getAccessibleAttendanceTenantIds(req.user);
+    const tenantClause = accessibleTenantIds === null
+      ? {}
+      : { tenantId: accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : (accessibleTenantIds[0] || req.user.tenantId) };
+    const query = { ...tenantClause, date: { $gte: today } };
 
     const [totalUsers, present, late, halfDay] = await Promise.all([
-      Attendance.countDocuments({ tenantId, date: { $gte: today } }),
+      Attendance.countDocuments(query),
       Attendance.countDocuments({ ...query, status: 'present' }),
       Attendance.countDocuments({ ...query, status: 'late' }),
       Attendance.countDocuments({ ...query, status: 'half-day' })
@@ -1219,7 +1223,11 @@ export const getAttendanceSummary = async (req, res) => {
  */
 export const getAttendanceUsers = async (req, res) => {
   try {
-    const logs = await Attendance.find({ tenantId: req.user.tenantId })
+    const accessibleTenantIds = await getAccessibleAttendanceTenantIds(req.user);
+    const tenantFilter = accessibleTenantIds === null
+      ? {}
+      : { tenantId: accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : (accessibleTenantIds[0] || req.user.tenantId) };
+    const logs = await Attendance.find(tenantFilter)
       .populate('inspector', 'firstName lastName email')
       .sort({ date: -1 });
     res.json({ success: true, users: logs }); // Old logic returned logs here
@@ -1311,6 +1319,9 @@ export const sendAttendanceOTP = async (req, res) => {
  */
 export const createAttendance = async (req, res) => {
   try {
+    if (!canUserEditAttendanceTime(req.user)) {
+      return res.status(403).json({ success: false, message: 'Not authorized to create attendance records' });
+    }
     const { userId, date, status, checkIn, checkOut, workingHours } = req.body;
     const requesterTenantId = req.user.tenantId;
     const accessibleTenantIds = await getAccessibleAttendanceTenantIds(req.user);
@@ -1471,7 +1482,7 @@ export const getInspectors = async (req, res) => {
       : { tenantId: tenantIds.length > 1 ? { $in: tenantIds } : (tenantIds[0] || req.user.tenantId) };
 
     const tenantFormsMap = new Map();
-    if (reqTenantId && req.user.role !== 'superadmin') {
+    if (reqTenantId && !hasAllTenantsAttendanceAccess(req.user)) {
       const relatedForms = await mongoose.model('Form').find({
         $or: [
           { tenantId: req.user.tenantId },
@@ -1861,6 +1872,12 @@ export const swapResponses = async (req, res) => {
  */
 export const updateAttendanceTime = async (req, res) => {
   try {
+    if (!canUserEditAttendanceTime(req.user)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Not authorized to update attendance records'
+      });
+    }
     const { id } = req.params;
     const { checkIn, checkOut, status, shift } = req.body;
     const tenantId = req.user.tenantId;
@@ -1885,7 +1902,7 @@ export const updateAttendanceTime = async (req, res) => {
       });
     }
 
-    if (req.user.role !== 'superadmin') {
+    if (!hasAllTenantsAttendanceAccess(req.user)) {
       const accessibleTenantIds = await getAccessibleAttendanceTenantIds(req.user);
       const allowedSet = new Set((accessibleTenantIds || []).map((t) => String(t)));
       if (attendance.tenantId && !allowedSet.has(String(attendance.tenantId))) {

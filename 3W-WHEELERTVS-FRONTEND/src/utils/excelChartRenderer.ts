@@ -427,13 +427,28 @@ export function renderUnitEfficiencyChartPng(opts: {
   return canvasToBase64Png(canvas);
 }
 
+export const isTvsBiwFormTitle = (title: string): boolean =>
+  /(?:^|[^a-z0-9])n?60[34](?:[^a-z0-9]|$)/i.test(String(title || '').trim());
+
+export const calcEfficiencyPct = (directOk: number, total: number): number =>
+  total > 0 ? Math.round((directOk / total) * 100) : 0;
+
 export function renderInspectorEfficiencyChartPng(opts: {
   title: string;
-  dailyEfficiency?: Array<{ date: string; total: number; biwDirectOk?: number; directOk?: number }>;
+  dailyEfficiency?: Array<{
+    date: string;
+    total: number;
+    biwDirectOk?: number;
+    tvsBiwDirectOk?: number;
+    tvsBiwRework?: number;
+    tvsBiwRejected?: number;
+    directOk?: number;
+  }>;
   inspectors?: Array<{ name: string; total: number; directOk: number }>;
 }): string {
+  const isTvs = isTvsBiwFormTitle(opts.title);
   const w = 1120;
-  const h = 300;
+  const h = isTvs ? 344 : 300;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -443,33 +458,53 @@ export function renderInspectorEfficiencyChartPng(opts: {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
 
+  const dayList = (opts.dailyEfficiency || []).slice(-18);
+  const padL = isTvs ? 142 : 128;
+  const padR = 44;
+  const padT = 38;
+  const tableRowH = 18;
+  const tableRowCount = isTvs ? 6 : 4;
+  const padB = tableRowH * tableRowCount + 12;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const getOkVal = (d: NonNullable<typeof opts.dailyEfficiency>[number]) =>
+    isTvs ? Number(d.tvsBiwDirectOk ?? d.biwDirectOk ?? 0) : Number(d.biwDirectOk ?? 0);
+
+  const sumTotal = dayList.reduce((s, d) => s + Number(d.total || 0), 0);
+  const sumOk = dayList.reduce((s, d) => s + getOkVal(d), 0);
+  const overallEff = calcEfficiencyPct(sumOk, sumTotal);
+
   ctx.fillStyle = '#374151';
   ctx.font = 'bold 16px Arial';
   ctx.textAlign = 'center';
-  ctx.fillText(`${opts.title} Efficiency %`, w / 2, 22);
+  ctx.fillText(
+    isTvs ? `${opts.title} — TVS BIW Efficiency %` : `${opts.title} Efficiency %`,
+    w / 2,
+    22
+  );
 
-  const dayList = (opts.dailyEfficiency || []).slice(-18);
-  const padL = 128;
-  const padR = 24;
-  const padT = 38;
-  const tableRowH = 18;
-  const padB = tableRowH * 4 + 12;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
+  if (isTvs && dayList.length > 0) {
+    ctx.fillStyle = '#1e3a8a';
+    ctx.font = 'bold 11px Arial';
+    ctx.textAlign = 'right';
+    ctx.fillText(`Overall Efficiency: ${overallEff}% (${sumOk}/${sumTotal})`, w - 14, 21);
+  }
 
   if (dayList.length === 0) {
     ctx.fillStyle = '#6b7280';
     ctx.font = '13px Arial';
+    ctx.textAlign = 'center';
     ctx.fillText('No inspection data in this period', w / 2, padT + plotH / 2);
     return canvasToBase64Png(canvas);
   }
 
-  const maxTotal = Math.max(...dayList.map(d => Math.max(d.total || 0, d.biwDirectOk ?? 0)), 10);
+  const maxTotal = Math.max(...dayList.map(d => Math.max(d.total || 0, getOkVal(d))), 10);
+  const maxPct = Math.max(100, ...dayList.map(d => calcEfficiencyPct(getOkVal(d), Number(d.total || 0))));
 
-  // Subtle horizontal grid lines
+  // Horizontal grid lines + left count axis + right % axis
   ctx.strokeStyle = '#e5e7eb';
   ctx.lineWidth = 1;
-  ctx.fillStyle = '#4b5563';
   ctx.font = '10px Arial';
   for (let i = 0; i <= 5; i++) {
     const y = padT + plotH - (i / 5) * plotH;
@@ -479,40 +514,42 @@ export function renderInspectorEfficiencyChartPng(opts: {
       ctx.lineTo(padL + plotW, y);
       ctx.stroke();
     }
+    ctx.fillStyle = '#4b5563';
     ctx.textAlign = 'right';
     ctx.fillText(String(Math.round((maxTotal * i) / 5)), padL - 6, y + 3);
+    ctx.fillStyle = '#1e3a8a';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${Math.round((maxPct * i) / 5)}%`, padL + plotW + 6, y + 3);
   }
 
   const slotW = plotW / dayList.length;
   const barW = Math.min(20, slotW * 0.28);
 
-  // Draw bars + counts (matching Excel clustered chart + data table style)
+  const linePoints: Array<{ x: number; y: number; pct: number }> = [];
+
+  // Draw bars + counts
   dayList.forEach((d, idx) => {
     const cx = padL + idx * slotW + slotW / 2;
     const totalVal = Number(d.total || 0);
-    const biwOkVal = Number(d.biwDirectOk ?? 0);
-    const effPct = totalVal > 0 ? Math.round((biwOkVal / totalVal) * 100) : 0;
+    const okVal = getOkVal(d);
+    const effPct = calcEfficiencyPct(okVal, totalVal);
 
     const h1 = (totalVal / maxTotal) * plotH;
-    const h2 = (biwOkVal / maxTotal) * plotH;
+    const h2 = (okVal / maxTotal) * plotH;
 
     // Grey Total Inspection bar
-    const x1 = cx - barW - 2;
+    const x1 = cx - barW - 1;
     const y1 = padT + plotH - h1;
     ctx.fillStyle = '#9ca3af';
     ctx.fillRect(x1, y1, barW, h1);
 
-    // Blue BIW Direct ok bar
+    // Blue Direct OK bar
     const x2 = cx + 1;
     const y2 = padT + plotH - h2;
     ctx.fillStyle = '#60a5fa';
     ctx.fillRect(x2, y2, barW, h2);
 
-    // Thin Efficiency % indicator bar beside Blue bar
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(x2 + barW + 2, padT + plotH - 3, Math.max(4, barW * 0.45), 3);
-
-    // Numeric labels cleanly placed
+    // Count labels cleanly placed
     ctx.font = 'bold 9.5px Arial';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#111827';
@@ -521,12 +558,37 @@ export function renderInspectorEfficiencyChartPng(opts: {
     } else {
       ctx.fillText(String(totalVal), x1 + barW / 2, y1 - 4);
     }
-    ctx.fillText(String(biwOkVal), x2 + barW / 2, y2 - 4);
-    ctx.fillStyle = '#1e3a8a';
-    ctx.fillText(`${effPct}%`, x2 + barW + 8, padT + plotH - 7);
+    ctx.fillText(String(okVal), x2 + barW / 2, y2 - 4);
+
+    const ly = padT + plotH - (effPct / maxPct) * plotH;
+    linePoints.push({ x: cx, y: ly, pct: effPct });
   });
 
-  // Excel-style Data Table directly beneath the chart (Date header + 3 rows)
+  // Efficiency % combo line overlay across daily bars
+  if (linePoints.length > 0) {
+    ctx.strokeStyle = '#1e3a8a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    linePoints.forEach((pt, idx) => {
+      if (idx === 0) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
+    });
+    ctx.stroke();
+
+    linePoints.forEach((pt) => {
+      ctx.fillStyle = '#1e3a8a';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#1e3a8a';
+      ctx.font = 'bold 9.5px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${pt.pct}%`, pt.x, Math.max(padT + 10, pt.y - 6));
+    });
+  }
+
+  // Excel-style Data Table directly beneath the chart
   const tableTop = padT + plotH;
   const labelLeft = 10;
   const tableRight = padL + plotW;
@@ -534,8 +596,7 @@ export function renderInspectorEfficiencyChartPng(opts: {
   ctx.strokeStyle = '#d1d5db';
   ctx.lineWidth = 1;
 
-  // Horizontal table borders (top of date row + 4 rows)
-  for (let r = 0; r <= 4; r++) {
+  for (let r = 0; r <= tableRowCount; r++) {
     const y = tableTop + r * tableRowH;
     ctx.beginPath();
     ctx.moveTo(r === 0 ? padL : labelLeft, y);
@@ -543,26 +604,33 @@ export function renderInspectorEfficiencyChartPng(opts: {
     ctx.stroke();
   }
 
-  // Vertical borders (left edge of label column, left edge of data columns, and column dividers)
   ctx.beginPath();
   ctx.moveTo(labelLeft, tableTop + tableRowH);
-  ctx.lineTo(labelLeft, tableTop + 4 * tableRowH);
+  ctx.lineTo(labelLeft, tableTop + tableRowCount * tableRowH);
   ctx.stroke();
 
   for (let i = 0; i <= dayList.length; i++) {
     const x = padL + i * slotW;
     ctx.beginPath();
     ctx.moveTo(x, tableTop);
-    ctx.lineTo(x, tableTop + 4 * tableRowH);
+    ctx.lineTo(x, tableTop + tableRowCount * tableRowH);
     ctx.stroke();
   }
 
-  // Row labels with color swatches
-  const metaRows = [
-    { label: 'Total Inspection', color: '#9ca3af' },
-    { label: 'BIW Direct ok', color: '#60a5fa' },
-    { label: 'Efficiency %', color: '#475569' }
-  ];
+  const metaRows = isTvs
+    ? [
+        { label: 'Total Inspection', color: '#9ca3af' },
+        { label: 'TVS BIW Direct OK', color: '#60a5fa' },
+        { label: 'TVS BIW Rework', color: '#f59e0b' },
+        { label: 'TVS BIW Reject', color: '#dc2626' },
+        { label: 'Efficiency %', color: '#1e3a8a' }
+      ]
+    : [
+        { label: 'Total Inspection', color: '#9ca3af' },
+        { label: 'BIW Direct ok', color: '#60a5fa' },
+        { label: 'Efficiency %', color: '#1e3a8a' }
+      ];
+
   metaRows.forEach((mr, rIdx) => {
     const rowY = tableTop + (rIdx + 1) * tableRowH;
     ctx.fillStyle = mr.color;
@@ -573,12 +641,11 @@ export function renderInspectorEfficiencyChartPng(opts: {
     ctx.fillText(mr.label, labelLeft + 18, rowY + 12.5);
   });
 
-  // Fill date headers & table cell values
   dayList.forEach((d, idx) => {
     const cx = padL + idx * slotW + slotW / 2;
     const totalVal = Number(d.total || 0);
-    const biwOkVal = Number(d.biwDirectOk ?? 0);
-    const effPct = totalVal > 0 ? Math.round((biwOkVal / totalVal) * 100) : 0;
+    const okVal = getOkVal(d);
+    const effPct = calcEfficiencyPct(okVal, totalVal);
 
     ctx.fillStyle = '#374151';
     ctx.font = '9px Arial';
@@ -588,10 +655,21 @@ export function renderInspectorEfficiencyChartPng(opts: {
     ctx.fillStyle = '#111827';
     ctx.font = '9.5px Arial';
     ctx.fillText(String(totalVal), cx, tableTop + tableRowH + 12.5);
-    ctx.fillText(String(biwOkVal), cx, tableTop + tableRowH * 2 + 12.5);
-    ctx.font = 'bold 9.5px Arial';
-    ctx.fillStyle = '#1e3a8a';
-    ctx.fillText(`${effPct}%`, cx, tableTop + tableRowH * 3 + 12.5);
+    ctx.fillText(String(okVal), cx, tableTop + tableRowH * 2 + 12.5);
+
+    if (isTvs) {
+      ctx.fillStyle = '#b45309';
+      ctx.fillText(String(Number(d.tvsBiwRework ?? 0)), cx, tableTop + tableRowH * 3 + 12.5);
+      ctx.fillStyle = '#b91c1c';
+      ctx.fillText(String(Number(d.tvsBiwRejected ?? 0)), cx, tableTop + tableRowH * 4 + 12.5);
+      ctx.font = 'bold 9.5px Arial';
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillText(`${effPct}%`, cx, tableTop + tableRowH * 5 + 12.5);
+    } else {
+      ctx.font = 'bold 9.5px Arial';
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillText(`${effPct}%`, cx, tableTop + tableRowH * 3 + 12.5);
+    }
   });
 
   return canvasToBase64Png(canvas);

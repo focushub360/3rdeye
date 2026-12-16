@@ -5,6 +5,7 @@ import Form from '../models/Form.js';
 import mongoose from 'mongoose';
 import { processAttendanceForReport, generateAttendanceExcel } from '../services/reportService.js';
 import appCache from '../utils/cache.js';
+import { hasAllTenantsAttendanceAccess, canUserEditAttendanceTime } from '../utils/attendanceAccess.js';
 
 const getAssignedTenantIdsForAttendance = async (tenantId) => {
   const idSet = new Set([String(tenantId)]);
@@ -72,8 +73,10 @@ export const getAttendanceReport = async (req, res) => {
     let accessibleTenantIds = null;
     const exprAnd = [];
 
-    if (userRole === 'superadmin') {
-      // Superadmin sees all tenants, no tenant filter
+    const allTenantsAccess = hasAllTenantsAttendanceAccess(req.user);
+
+    if (allTenantsAccess) {
+      // Superadmin and authorized all-tenant attendance logins (e.g. Nishanth) see all tenants
     } else if (tenantId) {
       accessibleTenantIds = await getAssignedTenantIdsForAttendance(tenantId);
       const accessibleStrs = accessibleTenantIds.map((t) => String(t));
@@ -107,7 +110,7 @@ export const getAttendanceReport = async (req, res) => {
         .populate('shift', 'name displayName startTime endTime')
         .sort({ date: -1 })
         .lean(),
-      userRole === 'superadmin'
+      allTenantsAccess
         ? User.find(userFilter).select('firstName lastName username email role tenantId').lean()
         : User.find({
           tenantId: accessibleTenantIds && accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : tenantId,
@@ -151,7 +154,8 @@ export const exportAttendanceReport = async (req, res) => {
     const query = {};
     let accessibleTenantIds = null;
     const exprAnd = [];
-    if (userRole !== 'superadmin' && tenantId) {
+    const allTenantsAccess = hasAllTenantsAttendanceAccess(req.user);
+    if (!allTenantsAccess && tenantId) {
       accessibleTenantIds = await getAssignedTenantIdsForAttendance(tenantId);
       const accessibleStrs = accessibleTenantIds.map((t) => String(t));
       exprAnd.push({ $in: [{ $toString: '$tenantId' }, accessibleStrs] });
@@ -186,7 +190,7 @@ export const exportAttendanceReport = async (req, res) => {
     }
 
     const inspectors = await User.find(
-      userRole === 'superadmin'
+      allTenantsAccess
         ? userFilter
         : {
             tenantId: accessibleTenantIds && accessibleTenantIds.length > 1 ? { $in: accessibleTenantIds } : tenantId,
@@ -205,7 +209,7 @@ export const exportAttendanceReport = async (req, res) => {
 
     // 4. Generate Excel
     const buffer = generateAttendanceExcel(reportData, {
-      tenantName: tenant.companyName || tenant.name,
+      tenantName: allTenantsAccess ? 'All Tenants' : (tenant?.companyName || tenant?.name || 'LMPL'),
       startDate,
       endDate,
       summary: reportData.summary
@@ -266,9 +270,9 @@ export const updateAttendanceTime = async (req, res) => {
 
     // Only superadmin can update attendance times via this endpoint
     // Admin users need granular permission canEditAttendanceTime=true
-    if (req.user.role === 'admin') {
+    if (req.user.role === 'admin' && !canUserEditAttendanceTime(req.user)) {
       const user = await User.findById(req.user._id);
-      if (!user?.granularPermissions?.canEditAttendanceTime) {
+      if (!canUserEditAttendanceTime(user)) {
         return res.status(403).json({
           success: false,
           message: 'Permission denied. Admin does not have "Can Edit Attendance" permission.'

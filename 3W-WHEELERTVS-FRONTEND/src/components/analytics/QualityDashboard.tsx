@@ -2265,9 +2265,14 @@ export const QualityDashboard: React.FC = () => {
             }
           });
         }
+        const metaForm = allAvailableForms.find(
+          (af: any) => af.id === f.id || (af._id && (af._id === f._id || af._id === f.id))
+        );
         return {
           id: f.id,
           title: f.title,
+          tenantName: f.tenantName || metaForm?.tenantName || metaForm?.tenant?.name || '',
+          isChildForm: Boolean(f.isChildForm ?? metaForm?.isChildForm),
           dailyTotals: f.dailyTotals || {},
           topDefects: f.topDefects || [],
           dailyEfficiency: f.dailyEfficiency || [],

@@ -1,6 +1,7 @@
 import Shift from '../models/Shift.js';
 import Attendance from '../models/Attendance.js';
 import User from '../models/User.js';
+import { hasAllTenantsAttendanceAccess } from '../utils/attendanceAccess.js';
 
 const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -135,8 +136,12 @@ export const assignSelfShift = async (req, res) => {
  */
 export const getShifts = async (req, res) => {
   try {
-    const shifts = await Shift.find({ tenantId: req.user.tenantId, isActive: true })
-      .populate('assignedInspectors', 'firstName lastName username email');
+    const query = hasAllTenantsAttendanceAccess(req.user)
+      ? { isActive: true }
+      : { tenantId: req.user.tenantId, isActive: true };
+    const shifts = await Shift.find(query)
+      .populate('assignedInspectors', 'firstName lastName username email')
+      .populate('tenantId', 'name companyName');
     res.json({ success: true, data: shifts });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

@@ -101,6 +101,10 @@ const userSchema = new mongoose.Schema({
       type: Boolean,
       default: false
     },
+    canEditAllTenantsAttendance: {
+      type: Boolean,
+      default: false
+    },
     canEditInvoices: {
       type: Boolean,
       default: false

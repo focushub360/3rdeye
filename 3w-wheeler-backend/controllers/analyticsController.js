@@ -7868,6 +7868,8 @@ export const getDefectTracker = async (req, res) => {
         }
       : (req.user?.tenantId && req.user?.role !== 'superadmin'
           ? {
+              isDeleted: { $ne: true },
+              isActive: { $ne: false },
               $or: [
                 { tenantId: req.user.tenantId },
                 { isGlobal: true },
@@ -7876,10 +7878,11 @@ export const getDefectTracker = async (req, res) => {
                 { 'chassisTenantAssignments.assignedTenants': String(req.user.tenantId) }
               ]
             }
-          : {});
+          : { isDeleted: { $ne: true }, isActive: { $ne: false } });
 
     const forms = await Form.find(formQuery)
-      .select('id _id title sections questions')
+      .select('id _id title tenantId isChildForm sections questions')
+      .populate('tenantId', 'name companyName')
       .lean();
 
     if (!forms || forms.length === 0) {
@@ -7929,6 +7932,8 @@ export const getDefectTracker = async (req, res) => {
         id: fId,
         _id: f._id.toString(),
         title: f.title || 'Unknown Form',
+        tenantName: f.tenantId?.name || f.tenantId?.companyName || '',
+        isChildForm: Boolean(f.isChildForm),
         qTitleMap,
         defectMatrix: new Map(),
         defectsByShiftMap: new Map(),
@@ -8094,6 +8099,13 @@ export const getDefectTracker = async (req, res) => {
       }
 
       const revOpt = String(r.review?.reviewOption || '').trim().toLowerCase();
+      const tvsRevOpt = String(
+        r.tvsReview?.reviewOption ||
+        r.tvsReview?.status ||
+        r.review?.reviewOption ||
+        r.review?.status ||
+        ''
+      ).trim().toLowerCase();
       const biwSt = String(r.biwReview?.status || '').trim().toLowerCase();
       const rSt = String(r.status || '').trim().toLowerCase();
       const isTvsDef = ['rework', 'rejected', 'defect'].includes(revOpt);
@@ -8120,6 +8132,9 @@ export const getDefectTracker = async (req, res) => {
           total: 0,
           dispatched: 0,
           biwDirectOk: 0,
+          tvsBiwDirectOk: 0,
+          tvsBiwRework: 0,
+          tvsBiwRejected: 0,
           rejected: 0,
           reworkCompleted: 0,
           reworkPending: 0,
@@ -8129,6 +8144,9 @@ export const getDefectTracker = async (req, res) => {
       const effCell = fEffMap.get(dateIso);
       effCell.total += 1;
       if (r.isDispatched === true) effCell.dispatched += 1;
+      if (tvsRevOpt === 'accepted') effCell.tvsBiwDirectOk += 1;
+      else if (tvsRevOpt === 'rework' || tvsRevOpt === 'reworked') effCell.tvsBiwRework += 1;
+      else if (tvsRevOpt === 'rejected') effCell.tvsBiwRejected += 1;
       const isRejected = rSt === 'rejected';
       const isReworkCompleted = /rework accept|rework complete/.test(rSt);
       const isReworkOrDef = matchedAnswerDefect || r.hasDefectInAnswers === true || /rework|reject/.test(rSt);
@@ -8152,6 +8170,8 @@ export const getDefectTracker = async (req, res) => {
         id: fEntry.id,
         _id: fEntry._id,
         title: fEntry.title,
+        tenantName: fEntry.tenantName || '',
+        isChildForm: Boolean(fEntry.isChildForm),
         defects,
         defectsByShift,
         dailyTotals: fEntry.dailyTotals,
@@ -8232,6 +8252,9 @@ export const getDefectTracker = async (req, res) => {
           total: 0,
           dispatched: 0,
           biwDirectOk: bRow.biwDirectOk || 0,
+          tvsBiwDirectOk: 0,
+          tvsBiwRework: 0,
+          tvsBiwRejected: 0,
           rejected: 0,
           reworkCompleted: 0,
           reworkPending: 0,
@@ -8401,6 +8424,30 @@ export const getDefectTracker = async (req, res) => {
         B: { inspected: 0, rework: 0, rejected: 0 },
         C: { inspected: 0, rework: 0, rejected: 0 }
       };
+    });
+
+    const PPT_SLIDE_ORDER = [
+      /(?:chassis.*(?:biw.*n604|n604.*biw)|n604.*biw)(?!.*saify)(?!.*paint)/i,
+      /chassis.*n603(?!.*saify)(?!.*paint)/i,
+      /torque\s*rod\s*link\s*assy/i,
+      /pt\s*mount\s*cradd?le\s*assy/i,
+      /rear\s*torque\s*rod\s*assy/i,
+      /bracket\s*intermediate/i,
+      /lb\s*(?:bef|before)\s*paint/i,
+      /(?:lb|la)\s*(?:aft|after)\s*paint/i,
+      /(?:chassis\s*)?n604.*saify/i,
+      /(?:chassis\s*)?n603.*saify/i
+    ];
+    const getFormOrderRank = (title) => {
+      const t = String(title || '').trim();
+      const idx = PPT_SLIDE_ORDER.findIndex(rx => rx.test(t));
+      return idx === -1 ? PPT_SLIDE_ORDER.length : idx;
+    };
+    uniqueForms.sort((a, b) => {
+      const diff = getFormOrderRank(a.title) - getFormOrderRank(b.title);
+      if (diff !== 0) return diff;
+      const cmp = String(a.title || '').localeCompare(String(b.title || ''));
+      return cmp !== 0 ? cmp : String(a.tenantName || '').localeCompare(String(b.tenantName || ''));
     });
 
     const refDate = endDate ? new Date(`${String(endDate).slice(0, 10)}T00:00:00Z`) : new Date();

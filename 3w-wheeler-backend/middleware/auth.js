@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import Role from '../models/Permission.js';
+import { canUserEditAttendanceTime } from '../utils/attendanceAccess.js';
 
 const getJwtSecret = () => {
   const secret = process.env.JWT_SECRET;
@@ -320,7 +321,9 @@ export const checkGranularPermission = (permissionType) => {
     
     // Admin needs to check granularPermissions
     if (user.role === 'admin') {
-      const hasPermission = user.granularPermissions?.[permissionType] === true;
+      const hasPermission = permissionType === 'canEditAttendanceTime'
+        ? canUserEditAttendanceTime(user)
+        : user.granularPermissions?.[permissionType] === true;
       if (!hasPermission) {
         return res.status(403).json({
           success: false,
