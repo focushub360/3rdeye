@@ -7859,6 +7859,16 @@ export const getDefectTracker = async (req, res) => {
       ? String(rawIds).split(',').map(s => s.trim()).filter(Boolean)
       : [];
 
+    const dtCacheKey = `defect_tracker_v1_${req.user?.tenantId || 'all'}_${req.user?.role || 'user'}_${selectedIds.slice().sort().join(',')}_${startDate || ''}_${endDate || ''}_${timestampMode}`;
+    if (req.query.bypassCache !== 'true' && req.query.forceNetwork !== 'true') {
+      const cachedTracker = appCache.get(dtCacheKey);
+      if (cachedTracker) {
+        return res.json(cachedTracker);
+      }
+    }
+
+    const payload = await runCoalesced(`dt:${dtCacheKey}`, async () => {
+
     const formQuery = selectedIds.length > 0
       ? {
           $or: [
@@ -7886,7 +7896,7 @@ export const getDefectTracker = async (req, res) => {
       .lean();
 
     if (!forms || forms.length === 0) {
-      return res.json({ success: true, data: { forms: [], monthLabel: '' } });
+      return { empty: true };
     }
 
     const allFormLookupIds = [];
@@ -8494,13 +8504,21 @@ export const getDefectTracker = async (req, res) => {
     const refDate = endDate ? new Date(`${String(endDate).slice(0, 10)}T00:00:00Z`) : new Date();
     const monthLabel = refDate.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' }).replace(' ', ' - ');
 
-    res.json({
+    const resultPayload = {
       success: true,
       data: {
         forms: uniqueForms,
         monthLabel
       }
+    };
+    appCache.set(dtCacheKey, resultPayload, 180);
+    return resultPayload;
     });
+
+    if (!payload || payload.empty) {
+      return res.json({ success: true, data: { forms: [], monthLabel: '' } });
+    }
+    return res.json(payload);
   } catch (error) {
     console.error('getDefectTracker error:', error);
     res.status(500).json({ success: false, message: 'Failed to generate defect tracker data' });

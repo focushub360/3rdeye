@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import * as XLSX from 'xlsx';
 import Form from '../models/Form.js';
 import AnalyticsInvite from '../models/AnalyticsInvite.js';
+import AutoSendHistory from '../models/AutoSendHistory.js';
 import Tenant from '../models/Tenant.js';
 import { v4 as uuidv4 } from 'uuid';
 import mailService from '../services/mailService.js';
@@ -161,7 +162,8 @@ export const sendAnalyticsInvites = async (req, res) => {
       shareMode = 'excel',
       excelBase64,
       excelFileName,
-      extraAttachments = []
+      extraAttachments = [],
+      backgroundDispatch = false
     } = req.body;
     
     if (!Array.isArray(invites) || invites.length === 0) {
@@ -278,114 +280,29 @@ export const sendAnalyticsInvites = async (req, res) => {
 
     console.log(`[AUTOMAIL] Dispatching analytics invites: ${targetEmailInvites.length} primary recipient(s), ${uniqueCcEmails.length} CC recipient(s), Excel Attached: ${!!excelAttachment}`);
 
-    // Process invites in batches to avoid overloading and timeouts
-    const batchSize = 10;
-    for (let i = 0; i < targetEmailInvites.length; i += batchSize) {
-      const batch = targetEmailInvites.slice(i, i + batchSize);
-      const batchPromises = batch.map(async (inviteData) => {
-        const email = inviteData.email ? inviteData.email.toLowerCase().trim() : null;
-        const { phone } = inviteData;
-        const otp = generateOTP();
-        
-        // Create new invite for each request (allows duplicates)
-        await AnalyticsInvite.create({
-          formId: form.id || form._id.toString(),
-          email,
-          phone, 
-          otp, 
-          expiresAt, 
-          status: 'sent', 
-          tenantId: form.tenantId 
-        });
-
-        // Also ensure any CC emails have an invite record in database for OTP / login access
-        for (const ccEmail of uniqueCcEmails) {
-          if (ccEmail !== email) {
-            await AnalyticsInvite.create({
-              formId: form.id || form._id.toString(),
-              email: ccEmail,
-              otp,
-              expiresAt,
-              status: 'sent',
-              tenantId: form.tenantId
-            }).catch(err => console.warn('Could not store CC invite record:', err.message));
-          }
-        }
-        
-        let emailSent = false;
-        let whatsappSent = false;
-        let smsSent = false;
-        let emailError = null;
-
-        if (channels.includes('email') && email) {
-          // Never include the current recipient in their own CC list
-          const relevantCc = uniqueCcEmails.filter(c => c.toLowerCase() !== email.toLowerCase());
-          console.log(`📧 Attempting automated email to: ${email} with CC: [${relevantCc.join(', ')}]`);
-          // Automated mail dispatch via server mailService (SMTP/MailerSend) directly without Gmail app switching
-          const mailResult = await mailService.sendAnalyticsInvite(
-            email, 
-            form.title, 
-            inviteLink, 
-            otp, 
-            tenant?.name || '3W Inspection', 
-            customMessage, 
-            false, 
-            pdfAttachment, 
-            includeLink, 
-            relevantCc,
-            excelAttachment,
-            parsedExtraAttachments
-          );
-          emailSent = mailResult.success;
-          if (!emailSent) {
-            emailError = mailResult.error;
-            console.error(`❌ Automated email failed for ${email}:`, emailError);
-          }
-        }
-        
-        if (channels.includes('whatsapp') && phone) {
-          console.log(`📱 Attempting WhatsApp to: ${phone}`);
-          const waResult = await WhatsAppService.sendAnalyticsInvite(phone, form.title, inviteLink, null, tenant?.name || '3W Inspection', email, customMessage, false, includeLink);
-          whatsappSent = waResult.success;
-          if (!whatsappSent) {
-            console.error(`❌ WhatsApp failed for ${phone}:`, waResult.error);
-          }
-        }
-
-        if (channels.includes('sms') && phone) {
-          console.log(`💬 Attempting SMS to: ${phone}`);
-          const smsResult = await smsService.sendFormInvite(phone, form.title, inviteLink, tenant?.name || '3W Inspection');
-          smsSent = smsResult.success;
-          if (!smsSent) {
-            console.error(`❌ SMS failed for ${phone}:`, smsResult.error);
-          }
-        }
-        
-        return { 
-          email, 
-          phone,
-          status: (emailSent || whatsappSent || smsSent) ? 'sent' : 'failed',
-          emailSent,
-          whatsappSent,
-          smsSent,
-          deliveryReport: {
-            email: emailSent ? 'success' : (channels.includes('email') && email ? 'failed' : 'skipped'),
-            emailError: emailError,
-            whatsapp: whatsappSent ? 'success' : (channels.includes('whatsapp') && phone ? 'failed' : 'skipped'),
-            sms: smsSent ? 'success' : (channels.includes('sms') && phone ? 'failed' : 'skipped')
-          }
-        };
+    // Pre-insert AnalyticsInvite records in 1 bulk DB call instead of sequential loops
+    const canonicalFormId = form.id || form._id.toString();
+    const inviteDocsToInsert = [];
+    const primaryOtpMap = new Map();
+    for (const inv of targetEmailInvites) {
+      const em = inv.email ? inv.email.toLowerCase().trim() : null;
+      const otp = generateOTP();
+      primaryOtpMap.set(inv, { email: em, otp });
+      inviteDocsToInsert.push({
+        formId: canonicalFormId,
+        email: em,
+        phone: inv.phone,
+        otp,
+        expiresAt,
+        status: 'sent',
+        tenantId: form.tenantId
       });
-
-      const batchResults = await Promise.all(batchPromises);
-      results.push(...batchResults.filter(r => r !== null));
     }
-
-    // Register invites for CC recipients so they also have valid login access
+    const primaryEmailSet = new Set(targetEmailInvites.map(i => i.email?.toLowerCase().trim()).filter(Boolean));
     for (const ccEmail of uniqueCcEmails) {
-      try {
-        await AnalyticsInvite.create({
-          formId: form.id,
+      if (!primaryEmailSet.has(ccEmail)) {
+        inviteDocsToInsert.push({
+          formId: canonicalFormId,
           email: ccEmail,
           phone: '',
           otp: generateOTP(),
@@ -393,10 +310,150 @@ export const sendAnalyticsInvites = async (req, res) => {
           status: 'sent',
           tenantId: form.tenantId
         });
-      } catch (ccErr) {
-        console.warn('Failed to record CC invite record:', ccErr.message);
       }
     }
+    if (inviteDocsToInsert.length > 0) {
+      await AnalyticsInvite.insertMany(inviteDocsToInsert, { ordered: false }).catch(err =>
+        console.warn('Could not bulk store analytics invites:', err.message)
+      );
+    }
+
+    const dispatchAllInvites = async () => {
+      const dispatchResults = [];
+      const historyDocs = [];
+      const batchSize = 10;
+      for (let i = 0; i < targetEmailInvites.length; i += batchSize) {
+        const batch = targetEmailInvites.slice(i, i + batchSize);
+        const batchPromises = batch.map(async (inviteData, batchIdx) => {
+          const meta = primaryOtpMap.get(inviteData) || { email: inviteData.email ? inviteData.email.toLowerCase().trim() : null, otp: generateOTP() };
+          const email = meta.email;
+          const otp = meta.otp;
+          const { phone } = inviteData;
+          const isFirstPrimary = (i + batchIdx) === 0;
+
+          let emailSent = false;
+          let whatsappSent = false;
+          let smsSent = false;
+          let emailError = null;
+
+          if (channels.includes('email') && email) {
+            const relevantCc = isFirstPrimary
+              ? uniqueCcEmails.filter(c => c.toLowerCase() !== email.toLowerCase())
+              : [];
+            console.log(`📧 Attempting automated email to: ${email} with CC: [${relevantCc.join(', ')}]`);
+            const mailResult = await mailService.sendAnalyticsInvite(
+              email,
+              form.title,
+              inviteLink,
+              otp,
+              tenant?.name || '3W Inspection',
+              customMessage,
+              false,
+              pdfAttachment,
+              includeLink,
+              relevantCc,
+              excelAttachment,
+              parsedExtraAttachments
+            );
+            emailSent = mailResult.success;
+            if (!emailSent) {
+              emailError = mailResult.error;
+              console.error(`❌ Automated email failed for ${email}:`, emailError);
+            }
+            historyDocs.push({
+              formId: canonicalFormId,
+              formTitle: form.title || 'Report Mail',
+              tenantId: form.tenantId,
+              type: 'email',
+              recipient: email,
+              status: emailSent ? 'success' : 'failed',
+              errorMessage: emailError || '',
+              details: { includePdf, includeLink, error: emailError || undefined }
+            });
+          }
+
+          if (channels.includes('whatsapp') && phone) {
+            console.log(`📱 Attempting WhatsApp to: ${phone}`);
+            const waResult = await WhatsAppService.sendAnalyticsInvite(phone, form.title, inviteLink, null, tenant?.name || '3W Inspection', email, customMessage, false, includeLink);
+            whatsappSent = waResult.success;
+            if (!whatsappSent) {
+              console.error(`❌ WhatsApp failed for ${phone}:`, waResult.error);
+            }
+            historyDocs.push({
+              formId: canonicalFormId,
+              formTitle: form.title || 'Report Mail',
+              tenantId: form.tenantId,
+              type: 'whatsapp',
+              recipient: phone,
+              status: whatsappSent ? 'success' : 'failed',
+              errorMessage: waResult.error || '',
+              details: { includePdf, includeLink, error: waResult.error || undefined }
+            });
+          }
+
+          if (channels.includes('sms') && phone) {
+            console.log(`💬 Attempting SMS to: ${phone}`);
+            const smsResult = await smsService.sendFormInvite(phone, form.title, inviteLink, tenant?.name || '3W Inspection');
+            smsSent = smsResult.success;
+            if (!smsSent) {
+              console.error(`❌ SMS failed for ${phone}:`, smsResult.error);
+            }
+          }
+
+          return {
+            email,
+            phone,
+            status: (emailSent || whatsappSent || smsSent) ? 'sent' : 'failed',
+            emailSent,
+            whatsappSent,
+            smsSent,
+            deliveryReport: {
+              email: emailSent ? 'success' : (channels.includes('email') && email ? 'failed' : 'skipped'),
+              emailError: emailError,
+              whatsapp: whatsappSent ? 'success' : (channels.includes('whatsapp') && phone ? 'failed' : 'skipped'),
+              sms: smsSent ? 'success' : (channels.includes('sms') && phone ? 'failed' : 'skipped')
+            }
+          };
+        });
+
+        const batchResults = await Promise.all(batchPromises);
+        dispatchResults.push(...batchResults.filter(r => r !== null));
+      }
+      if (historyDocs.length > 0) {
+        await AutoSendHistory.insertMany(historyDocs, { ordered: false }).catch(err =>
+          console.warn('Could not log manual dispatch history:', err.message)
+        );
+      }
+      return dispatchResults;
+    };
+
+    if (backgroundDispatch === true) {
+      setImmediate(() => {
+        dispatchAllInvites()
+          .then((bgRes) => console.log(`[AUTOMAIL BG] Dispatched ${bgRes.filter(r => r.status === 'sent').length}/${bgRes.length} recipient(s) for form ${canonicalFormId}`))
+          .catch((bgErr) => console.error(`[AUTOMAIL BG] Dispatch error for form ${canonicalFormId}:`, bgErr));
+      });
+      return res.json({
+        success: true,
+        queued: true,
+        sent: targetEmailInvites.length,
+        failed: 0,
+        allSuccessful: true,
+        primarySent: targetEmailInvites.length,
+        ccCount: uniqueCcEmails.length,
+        data: {
+          sent: targetEmailInvites.length,
+          failed: 0,
+          allSuccessful: true,
+          queued: true,
+          details: []
+        },
+        message: `Dispatching to ${targetEmailInvites.length} recipient${targetEmailInvites.length === 1 ? '' : 's'} in the background (with ${uniqueCcEmails.length} CC copy${uniqueCcEmails.length === 1 ? '' : 'ies'}).`
+      });
+    }
+
+    const syncResults = await dispatchAllInvites();
+    results.push(...syncResults);
     
     const sentCount = results.filter(r => r.status === 'sent').length;
     const allSuccessful = results.length > 0 && results.every(r => 

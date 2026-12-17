@@ -1062,17 +1062,20 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       if (reportTemplates && reportTemplates.length > 0) {
         const chosen = reportTemplates.filter(t => selectedTemplateIds.includes(t.id));
         const targets = chosen.length > 0 ? chosen : [reportTemplates[0]];
-        const generatedList: Array<{ id: string; base64: string; fileName: string }> = [];
-        for (let i = 0; i < targets.length; i++) {
-          setSendingStep(`Building ${targets[i].label} (${i + 1}/${targets.length})...`);
-          const tStart = performance.now();
-          const generated = await targets[i].generate({ previewOnly: false });
-          const sizeKb = generated?.base64 ? Math.round((generated.base64.length * 0.75) / 1024) : 0;
-          console.log(`📄 Built ${targets[i].label} in ${Math.round(performance.now() - tStart)}ms (${sizeKb} KB)`);
-          if (generated.base64) {
-            generatedList.push({ id: targets[i].id, base64: generated.base64, fileName: generated.fileName });
-          }
-        }
+        let builtCount = 0;
+        setSendingStep(`Building ${targets.length} report(s) in parallel (0/${targets.length})...`);
+        const builtResults = await Promise.all(
+          targets.map(async (tpl) => {
+            const tStart = performance.now();
+            const generated = await tpl.generate({ previewOnly: false });
+            builtCount++;
+            setSendingStep(`Building ${targets.length} report(s) (${builtCount}/${targets.length})...`);
+            const sizeKb = generated?.base64 ? Math.round((generated.base64.length * 0.75) / 1024) : 0;
+            console.log(`📄 Built ${tpl.label} in ${Math.round(performance.now() - tStart)}ms (${sizeKb} KB)`);
+            return { id: tpl.id, base64: generated?.base64 || '', fileName: generated?.fileName || '' };
+          })
+        );
+        const generatedList = builtResults.filter(g => Boolean(g.base64));
 
         const excelParts = generatedList.filter(g => g.fileName.toLowerCase().endsWith('.xlsx'));
         const otherParts = generatedList.filter(g => !g.fileName.toLowerCase().endsWith('.xlsx'));
@@ -1160,7 +1163,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         reportTemplates && reportTemplates.length > 0 ? 'excel' : shareMode,
         excelBase64,
         excelFileName,
-        extraAttachments
+        extraAttachments,
+        true
       );
 
       console.log('📥 Send Analytics Invites API Response:', result);

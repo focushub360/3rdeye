@@ -1740,6 +1740,53 @@ export const QualityDashboard: React.FC = () => {
     return `${titles.slice(0, 2).join(' + ')} + ${titles.length - 2} more`;
   }, [selectedFormIds, allAvailableForms]);
 
+  const reportFetchCoalesceRef = React.useRef<Map<string, { ts: number; promise: Promise<any> }>>(new Map());
+  const coalescedReportFetch = React.useCallback(<T,>(key: string, fetcher: () => Promise<T>): Promise<T> => {
+    const now = Date.now();
+    const existing = reportFetchCoalesceRef.current.get(key);
+    if (existing && now - existing.ts < 8000) {
+      return existing.promise as Promise<T>;
+    }
+    const promise = fetcher().catch((err) => {
+      reportFetchCoalesceRef.current.delete(key);
+      throw err;
+    });
+    reportFetchCoalesceRef.current.set(key, { ts: now, promise });
+    return promise;
+  }, []);
+
+  const fetchSharedPerfTable = React.useCallback((params: { startDate?: string; endDate?: string; formIds?: string[]; timestampMode?: any; limit?: number }) => {
+    const key = `pt:${params.startDate || ''}:${params.endDate || ''}:${(params.formIds || []).join(',')}:${params.timestampMode || 'standard'}:${params.limit || 500}`;
+    return coalescedReportFetch(key, () => apiClient.getPerformanceTable(params));
+  }, [coalescedReportFetch]);
+
+  const fetchSharedDefectTracker = React.useCallback((params: { startDate?: string; endDate?: string; formIds?: string[]; timestampMode?: any }) => {
+    const key = `dt:${params.startDate || ''}:${params.endDate || ''}:${(params.formIds || []).join(',')}:${params.timestampMode || 'standard'}`;
+    return coalescedReportFetch(key, () => apiClient.getDefectTracker(params));
+  }, [coalescedReportFetch]);
+
+  // Silently pre-warm report API data the moment the Mail Excel modal opens so clicking Send is fast
+  React.useEffect(() => {
+    if (!showMailModal || !data) return;
+    const now = new Date();
+    const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const cycleStart = fmt(new Date(now.getFullYear(), now.getMonth() - 1, 24));
+    const cycleEnd = fmt(new Date(now.getFullYear(), now.getMonth(), 24));
+    const fIds = selectedFormIds.length > 0 ? selectedFormIds : undefined;
+    const timer = setTimeout(() => {
+      Promise.allSettled([
+        fetchSharedPerfTable({ startDate, endDate, formIds: fIds, timestampMode, limit: 500 }),
+        fetchSharedDefectTracker({ startDate, endDate, formIds: fIds, timestampMode }),
+        fetchSharedPerfTable({ startDate: cycleStart, endDate: cycleEnd, formIds: fIds, timestampMode, limit: 500 }),
+        coalescedReportFetch(
+          `qs:${cycleStart}:${cycleEnd}:${selectedFormIds.join(',')}:${timestampMode}`,
+          () => apiClient.getQualitySummary({ startDate: cycleStart, endDate: cycleEnd, formIds: fIds, timestampMode })
+        )
+      ]);
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [showMailModal, startDate, endDate, selectedFormIds.join(','), timestampMode]);
+
   const buildCombinedExcelInput = async () => {
     if (!data) return null;
 
@@ -1747,14 +1794,14 @@ export const QualityDashboard: React.FC = () => {
     let defectTrackerForms: any[] = [];
     try {
       const [ptRes, dtRes]: any[] = await Promise.all([
-        apiClient.getPerformanceTable({
+        fetchSharedPerfTable({
           startDate,
           endDate,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
           timestampMode,
           limit: 500
         }),
-        apiClient.getDefectTracker({
+        fetchSharedDefectTracker({
           startDate,
           endDate,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
@@ -1859,11 +1906,12 @@ export const QualityDashboard: React.FC = () => {
     try {
       const [hrRes, insRes, ptRes]: any[] = await Promise.all([
         apiClient.getHRAttendanceReport({ startDate: effStart, endDate: effEnd }).catch(() => null),
-        apiClient.getInspectors().catch(() => null),
-        apiClient.getPerformanceTable({
+        coalescedReportFetch('inspectors', () => apiClient.getInspectors()).catch(() => null),
+        fetchSharedPerfTable({
           startDate: effStart,
           endDate: effEnd,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          timestampMode,
           limit: 500
         }).catch(() => null)
       ]);
@@ -1901,7 +1949,7 @@ export const QualityDashboard: React.FC = () => {
 
     try {
       const [res, ptRes]: any[] = await Promise.all([
-        apiClient.getDefectTracker({
+        fetchSharedDefectTracker({
           startDate,
           endDate,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
@@ -1909,7 +1957,7 @@ export const QualityDashboard: React.FC = () => {
         }),
         opts?.previewOnly
           ? Promise.resolve(null)
-          : apiClient.getPerformanceTable({
+          : fetchSharedPerfTable({
             startDate,
             endDate,
             formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
@@ -2008,19 +2056,22 @@ export const QualityDashboard: React.FC = () => {
 
     try {
       const [ptRes, qsRes]: any[] = await Promise.all([
-        apiClient.getPerformanceTable({
+        fetchSharedPerfTable({
           startDate: cycleStart,
           endDate: cycleEnd,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
           timestampMode,
           limit: 500
         }),
-        apiClient.getQualitySummary({
-          startDate: cycleStart,
-          endDate: cycleEnd,
-          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
-          timestampMode
-        }).catch(() => null)
+        coalescedReportFetch(
+          `qs:${cycleStart}:${cycleEnd}:${selectedFormIds.join(',')}:${timestampMode}`,
+          () => apiClient.getQualitySummary({
+            startDate: cycleStart,
+            endDate: cycleEnd,
+            formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+            timestampMode
+          })
+        ).catch(() => null)
       ]);
 
       const rawUsers = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
@@ -2054,13 +2105,13 @@ export const QualityDashboard: React.FC = () => {
 
     try {
       const [trackerRes, ptRes]: any[] = await Promise.all([
-        apiClient.getDefectTracker({
+        fetchSharedDefectTracker({
           startDate,
           endDate,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
           timestampMode
         }).catch(() => null),
-        apiClient.getPerformanceTable({
+        fetchSharedPerfTable({
           startDate,
           endDate,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,

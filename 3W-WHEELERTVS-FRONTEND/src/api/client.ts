@@ -3575,6 +3575,7 @@ class ApiClient {
     excelBase64?: string,
     excelFileName?: string,
     extraAttachments?: Array<{ base64: string; fileName: string }>,
+    backgroundDispatch: boolean = false,
   ) {
     console.log('📤 [API] sendAnalyticsInvites called with:', {
       formId,
@@ -3610,6 +3611,7 @@ class ApiClient {
           excelBase64,
           excelFileName,
           extraAttachments,
+          backgroundDispatch,
         }),
       });
 

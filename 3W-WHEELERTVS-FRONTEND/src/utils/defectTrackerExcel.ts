@@ -3,6 +3,7 @@ import * as ExcelJSNS from 'exceljs';
 import type * as ExcelJSTypes from 'exceljs';
 import {
   renderDonutChartPng,
+  renderParetoChartPng,
   renderUnitEfficiencyChartPng,
   renderInspectorEfficiencyChartPng
 } from './excelChartRenderer';

@@ -598,7 +598,7 @@ async function fetchImageAsBase64(url: string): Promise<{ base64: string; extens
     }
     const fetchUrl = toOptimizedPhotoFetchUrl(url);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 1500);
     let blob: Blob;
     let contentType = '';
     try {
@@ -702,13 +702,14 @@ export async function buildDailyReportBase64WithPhotos(
     }
   }
 
-  // Embed compressed defect photo thumbnails with a strict 8s total photo-fetch budget
-  const maxPhotos = opts?.maxEmbeddedPhotos ?? 35;
+  // Embed compressed defect photo thumbnails with a strict 3.5s budget & URL deduplication
+  const maxPhotos = opts?.maxEmbeddedPhotos ?? 20;
   const toFetch = placements.slice(0, maxPhotos);
   const remaining = placements.slice(maxPhotos);
+  const urlCache = new Map<string, Promise<{ base64: string; extension: 'png' | 'jpeg' } | null>>();
+  const deadline = Date.now() + 3500;
   const fetched: Array<{ sheetName: string; row1Based: number; photoUrl: string; img: { base64: string; extension: 'png' | 'jpeg' } | null }> = [];
   const BATCH_SIZE = 12;
-  const deadline = Date.now() + 8000;
   for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
     if (Date.now() > deadline) {
       for (const rest of toFetch.slice(i)) fetched.push({ ...rest, img: null });
@@ -716,10 +717,14 @@ export async function buildDailyReportBase64WithPhotos(
     }
     const chunk = toFetch.slice(i, i + BATCH_SIZE);
     const res = await Promise.all(
-      chunk.map(async (p) => ({
-        ...p,
-        img: await fetchImageAsBase64(p.photoUrl)
-      }))
+      chunk.map(async (p) => {
+        let imgPromise = urlCache.get(p.photoUrl);
+        if (!imgPromise) {
+          imgPromise = fetchImageAsBase64(p.photoUrl);
+          urlCache.set(p.photoUrl, imgPromise);
+        }
+        return { ...p, img: await imgPromise };
+      })
     );
     fetched.push(...res);
   }
