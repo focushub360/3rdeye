@@ -234,7 +234,7 @@ const buildScheduledAttendanceBuffer = async (tenantId, dateWindow) => {
       if (rec) {
         const wHrs = Number(rec.workingHours || (rec.workingMinutes ? rec.workingMinutes / 60 : 0) || 0);
         hrs += wHrs;
-        ot += wHrs > 8.5 ? Math.min(wHrs, 11.5) - 8.5 : 0;
+        ot += wHrs > 11 ? wHrs - 8 : 0;
         const sName = rec.shiftName || rec.shift?.displayName || rec.shift?.name;
         if (sName && sName !== 'No shift') shiftCounts[sName] = (shiftCounts[sName] || 0) + 1;
 

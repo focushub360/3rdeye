@@ -21,16 +21,15 @@ const formatOtWithDays = (hoursDecimal: number): string => {
   return days > 0 ? `${h}h ${m}m (${days}d)` : `${h}h ${m}m`;
 };
 
-const OT_START_HOURS = 8.5; // 8h 30m threshold before OT starts
-const OT_MAX_HOURS = 11.5; // 11h 30m cap (max 3h 00m accountable OT per record)
+const OT_THRESHOLD_HOURS = 11; // Must exceed 11h to qualify for OT
+const OT_BASE_DEDUCTION_HOURS = 8; // Deduct 8h base shift once > 11h
 
 /**
- * Compute accountable overtime hours between 8h 30m and 11h 30m worked (capped at 3h).
+ * Compute OT hours: 0 if workingHours <= 11, else workingHours - 8.
  */
 export const getOtHours = (rec: any): number => {
   const hrs = Number(rec?.workingHours ?? rec?.hours ?? 0);
-  if (hrs <= OT_START_HOURS) return 0;
-  return Math.min(hrs, OT_MAX_HOURS) - OT_START_HOURS;
+  return hrs > OT_THRESHOLD_HOURS ? hrs - OT_BASE_DEDUCTION_HOURS : 0;
 };
 
 const formatDisplayDate = (dateStr: string): string => {
