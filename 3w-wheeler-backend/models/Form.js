@@ -275,7 +275,15 @@ const FormSchema = new mongoose.Schema({
     nextScheduledTime: Date,
     scheduleTime: { type: String, default: '09:00' },
     frequency: { type: String, enum: ['daily', 'weekly', 'monthly', 'hourly'], default: 'daily' },
-    dateWindow: { type: String, enum: ['today', 'yesterday', 'last7', 'last30'], default: 'yesterday' },
+    dateWindow: {
+      type: String,
+      enum: ['today', 'yesterday', 'last7', 'last30', 'last60', 'last90', 'this_month', 'last_month', 'cycle_24', 'single_day', 'custom', 'all'],
+      default: 'yesterday'
+    },
+    reportWindow: { type: String, default: 'yesterday' },
+    customStartDate: { type: String, default: '' },
+    customEndDate: { type: String, default: '' },
+    timestampMode: { type: String, enum: ['standard', 'responsive', 'dispatched'], default: 'standard' },
     includeExcel: { type: Boolean, default: true },
     customMessage: { type: String, default: '' },
     formIds: [{ type: String }]

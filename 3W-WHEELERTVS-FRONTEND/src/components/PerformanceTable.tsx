@@ -1123,9 +1123,9 @@ const PerformanceTable = ({
               setPerfInspectorSummary(parsed.inspectorSummary || []);
               setActiveUserNames(new Set(parsed.activeUserNames || []));
               setPerformanceTableLoading(false);
-              // Always revalidate in background if cache is older than 30s so updates appear time-to-time
-              if (cacheAge > 30000) {
-                loadPerformanceData(false, true);
+              // Revalidate in background once if cache is older than 30s (force=true bypasses cache so it never recurses)
+              if (!isBackground && cacheAge > 30000) {
+                loadPerformanceData(true, true);
               }
               return;
             }

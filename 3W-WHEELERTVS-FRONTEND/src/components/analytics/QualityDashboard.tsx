@@ -42,6 +42,8 @@ import { buildDailyReportWorkbook, buildDailyReportBase64WithPhotos } from '../.
 import { buildDefectTrackerWorkbook, buildDefectTrackerBase64WithCharts } from '../../utils/defectTrackerExcel';
 import { buildDefectTrackPpt } from '../../utils/defectTrackPpt';
 import { buildAttendanceReportWorkbook } from '../../utils/attendanceReportExcel';
+import { buildPerformanceCycleExcelBase64 } from '../../utils/performanceCycleExcel';
+import { mapDashboardRangeToModal, mapModalRangeToDashboard } from '../../utils/timeWindowHelper';
 
 ChartJS.register(ArcElement, ChartTooltip, ChartLegend);
 
@@ -2022,129 +2024,19 @@ export const QualityDashboard: React.FC = () => {
         }).catch(() => null)
       ]);
 
-      const users: any[] = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
-      const dayEntries: any[] = qsRes?.data?.dailyReviewEntries || qsRes?.dailyReviewEntries || data?.dailyReviewEntries || [];
+      const rawUsers = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
+      const users: any[] = Array.isArray(rawUsers) ? rawUsers : [];
+      const rawEntries = qsRes?.data?.dailyReviewEntries || qsRes?.dailyReviewEntries || data?.dailyReviewEntries || [];
+      const dayEntries: any[] = Array.isArray(rawEntries) ? rawEntries : [];
 
-      const wb = XLSX.utils.book_new();
-
-      // Sheet 1: Performance Table (24th prev month to 24th current month)
-      let sumChecked = 0, sumDir = 0, sumRewAcc = 0, sumRewPend = 0, sumRej = 0, sumDisp = 0;
-      let sumBiwRev = 0, sumBiwAcc = 0, sumBiwRej = 0, sumBiwRew = 0;
-      let sumTvsRev = 0, sumTvsAcc = 0, sumTvsRej = 0, sumTvsRew = 0;
-      const ptDataRows: any[][] = [];
-      users.forEach((u: any) => {
-        const chk = u.totalChecked ?? u.totalSubmitted ?? 0;
-        const dir = u.directOk ?? u.accepted ?? 0;
-        const ra = u.reworkAccepted ?? 0;
-        const rp = u.reworkPending ?? 0;
-        const rej = u.rejected ?? 0;
-        const disp = u.dispatched ?? 0;
-        const bRev = u.biwTotalReviewed ?? ((u.biwAccepted || 0) + (u.biwRejected || 0) + (u.biwReworked || 0));
-        const bAcc = u.biwAccepted ?? 0;
-        const bRej = u.biwRejected ?? 0;
-        const bRew = u.biwReworked ?? 0;
-        const tRev = u.tvsTotalReviewed ?? ((u.tvsAccepted || 0) + (u.tvsRejected || 0) + (u.tvsReworked || 0));
-        const tAcc = u.tvsAccepted ?? 0;
-        const tRej = u.tvsRejected ?? 0;
-        const tRew = u.tvsReworked ?? 0;
-        sumChecked += chk; sumDir += dir; sumRewAcc += ra; sumRewPend += rp; sumRej += rej; sumDisp += disp;
-        sumBiwRev += bRev; sumBiwAcc += bAcc; sumBiwRej += bRej; sumBiwRew += bRew;
-        sumTvsRev += tRev; sumTvsAcc += tAcc; sumTvsRej += tRej; sumTvsRew += tRew;
-        ptDataRows.push([
-          u.name || u.username || 'Unknown',
-          u.tenantName || u.plantName || '',
-          chk, dir, ra, rp, rej, disp,
-          bRev, bAcc, bRej, bRew,
-          tRev, tAcc, tRej, tRew,
-          u.performanceScore != null ? `${u.performanceScore}%` : '-'
-        ]);
+      return await buildPerformanceCycleExcelBase64({
+        cycleStart,
+        cycleEnd,
+        fileName,
+        users,
+        dayEntries,
+        previewOnly: opts?.previewOnly
       });
-
-      const ptRows: any[][] = [
-        [`Performance Table & Dashboard (${cycleStart} to ${cycleEnd})`],
-        ['Total Staff', users.length, 'Total Checked', sumChecked, 'Direct Ok', sumDir, 'Dispatched', sumDisp, 'BIW Reviewed', sumBiwRev, 'TVS Reviewed', sumTvsRev],
-        [],
-        [
-          'Inspector / User', 'Plant / Tenant', 'Total Checked', 'Direct Ok', 'Rework Accepted', 'Rework Pending',
-          'Rejected', 'Dispatched', 'BIW Reviewed', 'BIW Accepted', 'BIW Rejected', 'BIW Reworked',
-          'TVS Reviewed', 'TVS Accepted', 'TVS Rejected', 'TVS Reworked', 'Score %'
-        ],
-        ...ptDataRows,
-        [
-          'TOTAL', `${users.length} Staff`, sumChecked, sumDir, sumRewAcc, sumRewPend, sumRej, sumDisp,
-          sumBiwRev, sumBiwAcc, sumBiwRej, sumBiwRew, sumTvsRev, sumTvsAcc, sumTvsRej, sumTvsRew,
-          sumChecked > 0 ? `${Math.round((sumDir / sumChecked) * 100)}%` : '-'
-        ]
-      ];
-      const wsPt = XLSX.utils.aoa_to_sheet(ptRows);
-      wsPt['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 16 } }];
-      wsPt['!cols'] = [{ wch: 24 }, { wch: 16 }, ...Array(15).fill({ wch: 15 })];
-      const styleBanner = { font: { bold: true, sz: 12, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '1E3A8A' } }, alignment: { horizontal: 'left', vertical: 'center' } };
-      const styleSubBold = { font: { bold: true, sz: 10, color: { rgb: '1E293B' } }, fill: { fgColor: { rgb: 'E0E7FF' } }, alignment: { horizontal: 'center', vertical: 'center' } };
-      const styleHdr = { font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '334155' } }, alignment: { horizontal: 'center', vertical: 'center', wrapText: true } };
-      const styleTot = { font: { bold: true, sz: 10, color: { rgb: '0F172A' } }, fill: { fgColor: { rgb: 'FEF08A' } }, alignment: { horizontal: 'center', vertical: 'center' } };
-      for (let c = 0; c <= 16; c++) {
-        const c0 = XLSX.utils.encode_cell({ r: 0, c }); if (wsPt[c0]) wsPt[c0].s = styleBanner;
-        const c1 = XLSX.utils.encode_cell({ r: 1, c }); if (wsPt[c1]) wsPt[c1].s = styleSubBold;
-        const c3 = XLSX.utils.encode_cell({ r: 3, c }); if (wsPt[c3]) wsPt[c3].s = styleHdr;
-        const cLast = XLSX.utils.encode_cell({ r: ptRows.length - 1, c }); if (wsPt[cLast]) wsPt[cLast].s = styleTot;
-      }
-      XLSX.utils.book_append_sheet(wb, wsPt, 'Performance Table');
-
-      // Sheet 2: Day-Wise Contribution
-      const dwRows: any[][] = [
-        [`Day-Wise BIW & TVS Contribution (${cycleStart} to ${cycleEnd})`],
-        [],
-        ['Date', 'Form / Tenant', 'BIW Entered', 'BIW Acc', 'BIW Rej', 'BIW Rew', 'TVS Entered', 'TVS Acc', 'TVS Rej', 'TVS Rew', 'Total']
-      ];
-      let dwBiwEnt = 0, dwBiwAcc = 0, dwBiwRej = 0, dwBiwRew = 0, dwTvsEnt = 0, dwTvsAcc = 0, dwTvsRej = 0, dwTvsRew = 0;
-      dayEntries.forEach((d: any) => {
-        const dateLabel = d.date || d._id || '';
-        const biwEnt = d.biwEntered ?? d.biwCount ?? 0;
-        const biwAcc = d.biwAccepted ?? 0;
-        const biwRej = d.biwRejected ?? 0;
-        const biwRew = d.biwReworked ?? 0;
-        const tvsEnt = d.tvsEntered ?? d.tvsCount ?? 0;
-        const tvsAcc = d.tvsAccepted ?? 0;
-        const tvsRej = d.tvsRejected ?? 0;
-        const tvsRew = d.tvsReworked ?? 0;
-        dwBiwEnt += biwEnt; dwBiwAcc += biwAcc; dwBiwRej += biwRej; dwBiwRew += biwRew;
-        dwTvsEnt += tvsEnt; dwTvsAcc += tvsAcc; dwTvsRej += tvsRej; dwTvsRew += tvsRew;
-        dwRows.push([
-          dateLabel,
-          d.formTitle || d.tenantName || 'All',
-          biwEnt,
-          biwAcc,
-          biwRej,
-          biwRew,
-          tvsEnt,
-          tvsAcc,
-          tvsRej,
-          tvsRew,
-          biwEnt + tvsEnt
-        ]);
-      });
-      dwRows.push([
-        'TOTAL', `${dayEntries.length} Days`,
-        dwBiwEnt, dwBiwAcc, dwBiwRej, dwBiwRew,
-        dwTvsEnt, dwTvsAcc, dwTvsRej, dwTvsRew,
-        dwBiwEnt + dwTvsEnt
-      ]);
-      const wsDw = XLSX.utils.aoa_to_sheet(dwRows);
-      wsDw['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 10 } }];
-      wsDw['!cols'] = [{ wch: 16 }, { wch: 26 }, ...Array(9).fill({ wch: 13 })];
-      for (let c = 0; c <= 10; c++) {
-        const c0 = XLSX.utils.encode_cell({ r: 0, c }); if (wsDw[c0]) wsDw[c0].s = styleBanner;
-        const c2 = XLSX.utils.encode_cell({ r: 2, c }); if (wsDw[c2]) wsDw[c2].s = styleHdr;
-        const cLast = XLSX.utils.encode_cell({ r: dwRows.length - 1, c }); if (wsDw[cLast]) wsDw[cLast].s = styleTot;
-      }
-      XLSX.utils.book_append_sheet(wb, wsDw, 'Day-Wise Contribution');
-
-      if (opts?.previewOnly) {
-        return { base64: '', fileName, wb };
-      }
-      const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
-      return { base64, fileName, wb };
     } catch (err) {
       console.error('Failed to generate Performance & Day-Wise Excel:', err);
       return { base64: '', fileName };
@@ -5994,14 +5886,7 @@ export const QualityDashboard: React.FC = () => {
         formId={selectedFormIds[0] || data?.formsSummary?.[0]?.id || allAvailableForms?.[0]?.id || ''}
         formIds={selectedFormIds}
         availableForms={allAvailableForms.length > 0 ? allAvailableForms : (data?.formsSummary || [])}
-        initialTimeRange={
-          dateRange === '1d' ? 'today' :
-          dateRange === 'yesterday' ? 'yesterday' :
-          dateRange === '7d' ? 'last7' :
-          dateRange === '30d' ? 'last30' :
-          dateRange === 'custom' && customStartDate && customStartDate === customEndDate ? 'single_day' :
-          dateRange === 'custom' ? 'custom' : 'all'
-        }
+        initialTimeRange={mapDashboardRangeToModal(dateRange, customStartDate, customEndDate)}
         initialStartDate={customStartDate}
         initialEndDate={customEndDate}
         formTitle={combinedReportTitle}
@@ -6010,20 +5895,16 @@ export const QualityDashboard: React.FC = () => {
         onTimestampModeChange={(mode) => setTimestampMode(mode)}
         onFilterChange={(fids, timeRange, startD, endD) => {
           setSelectedFormIds(fids);
-          if (timeRange === 'today') setDateRange('1d');
-          else if (timeRange === 'yesterday') setDateRange('yesterday');
-          else if (timeRange === 'last7') setDateRange('7d');
-          else if (timeRange === 'last30') setDateRange('30d');
-          else if (timeRange === 'all') setDateRange('all');
-          else if (timeRange === 'single_day') {
+          if (timeRange === 'single_day') {
             const d = startD || endD;
             if (d) { setCustomStartDate(d); setCustomEndDate(d); }
             setDateRange('custom');
-          }
-          else if (timeRange === 'custom') {
+          } else if (timeRange === 'custom') {
             if (startD) setCustomStartDate(startD);
             if (endD) setCustomEndDate(endD);
             setDateRange('custom');
+          } else {
+            setDateRange(mapModalRangeToDashboard(timeRange as any));
           }
         }}
         customExcelGenerator={generateCombinedExcelBase64}

@@ -205,12 +205,18 @@ export const sendAnalyticsInvites = async (req, res) => {
       }
     }
 
+    const decodeBase64Attachment = (b64Str) => {
+      const s = String(b64Str || '');
+      const raw = s.includes(',') ? s.split(',')[1] : s;
+      return Buffer.from(raw.replace(/\s+/g, ''), 'base64');
+    };
+
     // Handle Excel attachment if excelBase64 is provided
     let excelAttachment = null;
     if (excelBase64 && channels.includes('email') && includeExcel) {
       try {
         console.log(`📊 Processing Excel base64 attachment... Length: ${excelBase64.length}`);
-        const excelBuffer = Buffer.from(excelBase64, 'base64');
+        const excelBuffer = decodeBase64Attachment(excelBase64);
         if (excelBuffer && excelBuffer.length > 0) {
           const safeTitle = (form.title || 'Responses').replace(/[^a-zA-Z0-9_-]/g, '_');
           const finalName = excelFileName || `${safeTitle}_Responses_${new Date().toISOString().slice(0, 10)}.xlsx`;
@@ -234,7 +240,7 @@ export const sendAnalyticsInvites = async (req, res) => {
       for (const att of extraAttachments) {
         if (att?.base64 && att?.fileName) {
           try {
-            const buf = Buffer.from(att.base64, 'base64');
+            const buf = decodeBase64Attachment(att.base64);
             if (buf.length > 0) {
               parsedExtraAttachments.push({
                 filename: att.fileName,

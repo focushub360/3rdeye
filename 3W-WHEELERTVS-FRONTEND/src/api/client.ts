@@ -1218,6 +1218,10 @@ class ApiClient {
     return this.get<any>(`/forms/${formId}/autosend/overview?limit=${limit}`);
   }
 
+  async runAutoSendNow(formId: string) {
+    return this.post<any>(`/forms/${formId}/autosend/run-now`, {});
+  }
+
   // Child Form Management (Parent-Child Relationships)
   async linkChildForm(parentFormId: string, childFormId: string) {
     const res = await this.request<{ parentForm: any; childForm: any }>(

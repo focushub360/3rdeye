@@ -2,7 +2,6 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import cron from 'node-cron';
-import XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 import PptxGenJS from 'pptxgenjs';
 import Form from '../models/Form.js';
@@ -46,7 +45,29 @@ export const computeNextISTRun = (scheduleTime = '09:00', fromDate = new Date(),
   return new Date(candidateUtcMs + stepDays * 24 * 60 * 60 * 1000);
 };
 
-const getWindowBoundsUTC = (dateWindow = 'yesterday') => {
+const parseIstYmdBoundsUTC = (startIso, endIso) => {
+  const IST_OFFSET_MS = 330 * 60 * 1000;
+  const parseYmd = (str) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || '').trim());
+    if (!m) return null;
+    return { y: Number(m[1]), mo: Number(m[2]) - 1, d: Number(m[3]) };
+  };
+  const s = parseYmd(startIso);
+  const e = parseYmd(endIso || startIso);
+  if (!s || !e) return null;
+  const start = new Date(Date.UTC(s.y, s.mo, s.d, 0, 0, 0, 0) - IST_OFFSET_MS);
+  const end = new Date(Date.UTC(e.y, e.mo, e.d, 23, 59, 59, 999) - IST_OFFSET_MS);
+  const fmt = (p) => `${String(p.d).padStart(2, '0')}-${String(p.mo + 1).padStart(2, '0')}-${p.y}`;
+  const sFmt = fmt(s);
+  const eFmt = fmt(e);
+  return {
+    start,
+    end,
+    label: sFmt === eFmt ? sFmt : `${sFmt} to ${eFmt}`
+  };
+};
+
+const getWindowBoundsUTC = (dateWindow = 'yesterday', customStartDate = '', customEndDate = '') => {
   const IST_OFFSET_MS = 330 * 60 * 1000;
   const nowIst = new Date(Date.now() + IST_OFFSET_MS);
   const y = nowIst.getUTCFullYear();
@@ -55,28 +76,115 @@ const getWindowBoundsUTC = (dateWindow = 'yesterday') => {
 
   const endTodayUtc = new Date(Date.UTC(y, m, d, 23, 59, 59, 999) - IST_OFFSET_MS);
   const startTodayUtc = new Date(Date.UTC(y, m, d, 0, 0, 0, 0) - IST_OFFSET_MS);
+  const fmtIst = (utcDate) => {
+    const ist = new Date(utcDate.getTime() + IST_OFFSET_MS);
+    return `${String(ist.getUTCDate()).padStart(2, '0')}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}-${ist.getUTCFullYear()}`;
+  };
+  const makeRange = (startUtc, endUtc) => {
+    const sLbl = fmtIst(startUtc);
+    const eLbl = fmtIst(endUtc);
+    return { start: startUtc, end: endUtc, label: sLbl === eLbl ? sLbl : `${sLbl} to ${eLbl}` };
+  };
 
   if (dateWindow === 'today') {
-    return { start: startTodayUtc, end: endTodayUtc, label: `${String(d).padStart(2, '0')}-${String(m + 1).padStart(2, '0')}-${y}` };
+    return makeRange(startTodayUtc, endTodayUtc);
   }
   if (dateWindow === 'last7') {
-    const start = new Date(startTodayUtc.getTime() - 6 * 24 * 60 * 60 * 1000);
-    return { start, end: endTodayUtc, label: 'Last 7 Days' };
+    const start = new Date(startTodayUtc.getTime() - 7 * 24 * 60 * 60 * 1000);
+    return makeRange(start, endTodayUtc);
   }
   if (dateWindow === 'last30') {
-    const start = new Date(startTodayUtc.getTime() - 29 * 24 * 60 * 60 * 1000);
-    return { start, end: endTodayUtc, label: 'Last 30 Days' };
+    const start = new Date(startTodayUtc.getTime() - 30 * 24 * 60 * 60 * 1000);
+    return makeRange(start, endTodayUtc);
+  }
+  if (dateWindow === 'last60') {
+    const start = new Date(startTodayUtc.getTime() - 60 * 24 * 60 * 60 * 1000);
+    return makeRange(start, endTodayUtc);
+  }
+  if (dateWindow === 'last90') {
+    const start = new Date(startTodayUtc.getTime() - 90 * 24 * 60 * 60 * 1000);
+    return makeRange(start, endTodayUtc);
+  }
+  if (dateWindow === 'this_month') {
+    const start = new Date(Date.UTC(y, m, 1, 0, 0, 0, 0) - IST_OFFSET_MS);
+    return makeRange(start, endTodayUtc);
+  }
+  if (dateWindow === 'last_month') {
+    const start = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0, 0) - IST_OFFSET_MS);
+    const end = new Date(Date.UTC(y, m, 0, 23, 59, 59, 999) - IST_OFFSET_MS);
+    return makeRange(start, end);
+  }
+  if (dateWindow === 'cycle_24') {
+    const start = d <= 24
+      ? new Date(Date.UTC(y, m - 1, 24, 0, 0, 0, 0) - IST_OFFSET_MS)
+      : new Date(Date.UTC(y, m, 24, 0, 0, 0, 0) - IST_OFFSET_MS);
+    return makeRange(start, endTodayUtc);
+  }
+  if ((dateWindow === 'custom' || dateWindow === 'single_day') && customStartDate) {
+    const customBounds = parseIstYmdBoundsUTC(
+      customStartDate,
+      dateWindow === 'single_day' ? customStartDate : (customEndDate || customStartDate)
+    );
+    if (customBounds) return customBounds;
+  }
+  if (dateWindow === 'all') {
+    const start = new Date(Date.UTC(2020, 0, 1, 0, 0, 0, 0) - IST_OFFSET_MS);
+    return { start, end: endTodayUtc, label: 'All Time' };
   }
   // Default: yesterday
   const startYest = new Date(startTodayUtc.getTime() - 24 * 60 * 60 * 1000);
   const endYest = new Date(startTodayUtc.getTime() - 1);
-  const yIst = new Date(startYest.getTime() + IST_OFFSET_MS);
-  const yLabel = `${String(yIst.getUTCDate()).padStart(2, '0')}-${String(yIst.getUTCMonth() + 1).padStart(2, '0')}-${yIst.getUTCFullYear()}`;
-  return { start: startYest, end: endYest, label: yLabel };
+  return makeRange(startYest, endYest);
 };
 
-const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow) => {
-  const { start, end, label } = getWindowBoundsUTC(dateWindow);
+const fetchResponsesForWindow = async (fIds, start, end, timestampMode = 'standard', selectFields = '') => {
+  const baseCond = {
+    $or: [{ questionId: { $in: fIds } }, { formId: { $in: fIds } }],
+    isSectionSubmit: { $ne: true }
+  };
+  if (timestampMode === 'dispatched') {
+    baseCond.isDispatched = true;
+    baseCond.dispatchedAt = { $gte: start, $lte: end };
+  } else if (timestampMode === 'responsive') {
+    baseCond.$and = [{
+      $or: [
+        { 'tvsReview.reviewedAt': { $gte: start, $lte: end } },
+        { 'review.reviewedAt': { $gte: start, $lte: end } },
+        { 'biwReview.reviewedAt': { $gte: start, $lte: end } }
+      ]
+    }];
+  } else {
+    baseCond.createdAt = { $gte: start, $lte: end };
+  }
+
+  const resps = await Response.find(baseCond)
+    .select(`${selectFields} dispatchedAt tvsReview review biwReview`.trim())
+    .lean();
+
+  if (timestampMode !== 'responsive') {
+    return resps.map(r => ({
+      ...r,
+      _effectiveAt: timestampMode === 'dispatched' ? (r.dispatchedAt || r.createdAt) : r.createdAt
+    }));
+  }
+
+  const startMs = start.getTime();
+  const endMs = end.getTime();
+  return resps
+    .map(r => {
+      const times = [r.tvsReview?.reviewedAt, r.review?.reviewedAt, r.biwReview?.reviewedAt]
+        .map(dt => (dt ? new Date(dt).getTime() : NaN))
+        .filter(t => !Number.isNaN(t));
+      if (times.length === 0) return null;
+      const latestMs = Math.max(...times);
+      if (latestMs < startMs || latestMs > endMs) return null;
+      return { ...r, _effectiveAt: new Date(latestMs) };
+    })
+    .filter(Boolean);
+};
+
+const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, customStartDate = '', customEndDate = '', timestampMode = 'standard') => {
+  const { start, end, label } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
   const hasExplicitIds = Array.isArray(targetFormIds) && targetFormIds.length > 0;
 
   const formQuery = hasExplicitIds
@@ -97,21 +205,46 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow) => {
 
   const forms = await Form.find(formQuery).select('id _id title').lean();
 
-  const wb = XLSX.utils.book_new();
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Focus 3rd Eye';
+  wb.created = new Date();
   const usedSheetNames = new Set(['summary']);
-  const summaryRows = [
-    [`Daily Inspection Summary (${label})`],
-    [],
-    ['Location / Form', 'Total Inspection', 'Direct Ok', 'Rework', 'Rejected', 'Dispatched']
+  const wsSum = wb.addWorksheet('Summary');
+  wsSum.columns = [
+    { width: 32 },
+    { width: 18 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 }
   ];
+  wsSum.mergeCells('A1:F1');
+  const titleCell = wsSum.getCell('A1');
+  titleCell.value = `Daily Inspection Summary (${label})`;
+  titleCell.font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+  titleCell.alignment = { horizontal: 'left', vertical: 'center' };
+  wsSum.getRow(1).height = 24;
+
+  const sumHdr = wsSum.getRow(3);
+  ['Location / Form', 'Total Inspection', 'Direct Ok', 'Rework', 'Rejected', 'Dispatched'].forEach((h, i) => {
+    const c = sumHdr.getCell(i + 1);
+    c.value = h;
+    c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
+    c.alignment = { horizontal: i === 0 ? 'left' : 'center', vertical: 'center' };
+  });
+  let sumRowIdx = 4;
 
   for (const f of forms) {
     const fIds = [f.id, f._id?.toString()].filter(Boolean);
-    const resps = await Response.find({
-      $or: [{ questionId: { $in: fIds } }, { formId: { $in: fIds } }],
-      isSectionSubmit: { $ne: true },
-      createdAt: { $gte: start, $lte: end }
-    }).select('status hasDefectInAnswers isDispatched submittedBy createdAt').lean();
+    const resps = await fetchResponsesForWindow(
+      fIds,
+      start,
+      end,
+      timestampMode,
+      'status hasDefectInAnswers isDispatched submittedBy createdAt'
+    );
 
     let directOk = 0, rework = 0, rejected = 0, dispatched = 0;
     const byInspector = new Map();
@@ -136,19 +269,13 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow) => {
       if (r.isDispatched) row.dispatched++;
     }
 
-    summaryRows.push([f.title, resps.length, directOk, rework, rejected, dispatched]);
+    const sr = wsSum.getRow(sumRowIdx++);
+    [f.title, resps.length, directOk, rework, rejected, dispatched].forEach((val, idx) => {
+      const cell = sr.getCell(idx + 1);
+      cell.value = val;
+      cell.alignment = { horizontal: idx === 0 ? 'left' : 'center', vertical: 'center' };
+    });
 
-    const formRows = [
-      [`Part name: ${f.title}`, '', '', '', `Date: ${label}`],
-      [],
-      ['QC Inspector', 'Total Inspection', 'Direct Ok', 'Rework', 'Rejected', 'Dispatched']
-    ];
-    for (const [insp, st] of byInspector.entries()) {
-      if (st.total > 0) {
-        formRows.push([insp, st.total, st.directOk, st.rework, st.rejected, st.dispatched]);
-      }
-    }
-    const wsForm = XLSX.utils.aoa_to_sheet(formRows);
     let cleanName = String(f.title || 'Form').replace(/[\\/?*[\]:]/g, '-').trim().slice(0, 31) || 'Form';
     let sufIdx = 2;
     while (usedSheetNames.has(cleanName.toLowerCase())) {
@@ -156,21 +283,59 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow) => {
       cleanName = cleanName.slice(0, 31 - suf.length) + suf;
     }
     usedSheetNames.add(cleanName.toLowerCase());
-    XLSX.utils.book_append_sheet(wb, wsForm, cleanName);
+    const wsForm = wb.addWorksheet(cleanName);
+    wsForm.columns = [
+      { width: 28 },
+      { width: 18 },
+      { width: 14 },
+      { width: 14 },
+      { width: 14 },
+      { width: 14 }
+    ];
+    wsForm.mergeCells('A1:D1');
+    wsForm.getCell('A1').value = `Part name: ${f.title}`;
+    wsForm.getCell('A1').font = { bold: true, size: 11 };
+    wsForm.mergeCells('E1:F1');
+    wsForm.getCell('E1').value = `Date: ${label}`;
+    wsForm.getCell('E1').font = { bold: true, size: 11 };
+
+    const fHdr = wsForm.getRow(3);
+    ['QC Inspector', 'Total Inspection', 'Direct Ok', 'Rework', 'Rejected', 'Dispatched'].forEach((h, i) => {
+      const c = fHdr.getCell(i + 1);
+      c.value = h;
+      c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
+      c.alignment = { horizontal: i === 0 ? 'left' : 'center', vertical: 'center' };
+    });
+    let fRowIdx = 4;
+    for (const [insp, st] of byInspector.entries()) {
+      if (st.total > 0) {
+        const fr = wsForm.getRow(fRowIdx++);
+        [insp, st.total, st.directOk, st.rework, st.rejected, st.dispatched].forEach((val, idx) => {
+          const cell = fr.getCell(idx + 1);
+          cell.value = val;
+          cell.alignment = { horizontal: idx === 0 ? 'left' : 'center', vertical: 'center' };
+        });
+      }
+    }
   }
 
-  const wsSum = XLSX.utils.aoa_to_sheet(summaryRows);
-  XLSX.utils.book_append_sheet(wb, wsSum, 'Summary');
-  // Move Summary sheet to front
-  wb.SheetNames.unshift(wb.SheetNames.pop());
-
-  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const rawBuf = await wb.xlsx.writeBuffer();
+  const buf = Buffer.from(rawBuf);
   const fileName = `Daily_Report_${label.replace(/\s+/g, '_')}.xlsx`;
-  return { filename: fileName, content: buf };
+  return {
+    filename: fileName,
+    content: buf,
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  };
 };
 
-const buildScheduledAttendanceBuffer = async (tenantId, dateWindow) => {
-  const { start, end, label } = getWindowBoundsUTC(dateWindow);
+const buildScheduledAttendanceBuffer = async (tenantId, dateWindow, customStartDate = '', customEndDate = '') => {
+  const { start: rawStart, end, label } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
+  const MAX_CAL_DAYS_MS = 62 * 24 * 60 * 60 * 1000;
+  const start = end.getTime() - rawStart.getTime() > MAX_CAL_DAYS_MS
+    ? new Date(end.getTime() - 30 * 24 * 60 * 60 * 1000)
+    : rawStart;
   const IST_OFFSET_MS = 330 * 60 * 1000;
   const users = await User.find({
     tenantId,
@@ -309,8 +474,8 @@ const fetchPhotoBase64 = async (url) => {
   }
 };
 
-const collectFormDefectData = async (form, targetFormIds, dateWindow) => {
-  const { start, end, label } = getWindowBoundsUTC(dateWindow);
+const collectFormDefectData = async (form, targetFormIds, dateWindow, customStartDate = '', customEndDate = '', timestampMode = 'standard') => {
+  const { start, end, label } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
   const hasExplicitIds = Array.isArray(targetFormIds) && targetFormIds.length > 0;
   const formQuery = hasExplicitIds
     ? {
@@ -363,11 +528,13 @@ const collectFormDefectData = async (form, targetFormIds, dateWindow) => {
     addQs(f.followUpQuestions);
 
     const fIds = [f.id, f._id?.toString()].filter(Boolean);
-    const resps = await Response.find({
-      $or: [{ questionId: { $in: fIds } }, { formId: { $in: fIds } }],
-      isSectionSubmit: { $ne: true },
-      createdAt: { $gte: start, $lte: end }
-    }).select('answers status hasDefectInAnswers isDispatched createdAt review tvsReview biwReview').lean();
+    const resps = await fetchResponsesForWindow(
+      fIds,
+      start,
+      end,
+      timestampMode,
+      'answers status hasDefectInAnswers isDispatched createdAt'
+    );
 
     const defectMap = new Map();
     const dailyTotals = {};
@@ -375,7 +542,7 @@ const collectFormDefectData = async (form, targetFormIds, dateWindow) => {
     const dailyEffMap = new Map();
 
     for (const r of resps) {
-      const ist = new Date(new Date(r.createdAt).getTime() + IST_OFFSET_MS);
+      const ist = new Date(new Date(r._effectiveAt || r.createdAt).getTime() + IST_OFFSET_MS);
       const day = ist.getUTCDate();
       const dateStr = `${String(day).padStart(2, '0')}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}-${ist.getUTCFullYear()}`;
       if (!dailyEffMap.has(dateStr)) {
@@ -469,8 +636,8 @@ const collectFormDefectData = async (form, targetFormIds, dateWindow) => {
   return { label, forms: results };
 };
 
-const buildScheduledDefectTrackerBuffer = async (form, targetFormIds, dateWindow) => {
-  const { label, forms } = await collectFormDefectData(form, targetFormIds, dateWindow);
+const buildScheduledDefectTrackerBuffer = async (form, targetFormIds, dateWindow, customStartDate = '', customEndDate = '', timestampMode = 'standard') => {
+  const { label, forms } = await collectFormDefectData(form, targetFormIds, dateWindow, customStartDate, customEndDate, timestampMode);
   const wb = new ExcelJS.Workbook();
   const usedNames = new Set();
   const dayCols = Array.from({ length: 31 }, (_, i) => i + 1);
@@ -589,8 +756,8 @@ const readPublicLogoDataUrl = (fileName) => {
   }
 };
 
-const buildScheduledDefectPptBuffer = async (form, targetFormIds, dateWindow, tenantName) => {
-  const { label, forms } = await collectFormDefectData(form, targetFormIds, dateWindow);
+const buildScheduledDefectPptBuffer = async (form, targetFormIds, dateWindow, tenantName, customStartDate = '', customEndDate = '', timestampMode = 'standard') => {
+  const { label, forms } = await collectFormDefectData(form, targetFormIds, dateWindow, customStartDate, customEndDate, timestampMode);
   const pptx = new PptxGenJS();
   pptx.layout = 'LAYOUT_WIDE';
 
@@ -694,6 +861,8 @@ const buildScheduledDefectPptBuffer = async (form, targetFormIds, dateWindow, te
   };
 };
 
+const runningAutoSendForms = new Set();
+
 export const initAutoSendJob = () => {
   // Check every minute in IST so time-wise schedules (e.g. 09:00, 18:30) fire on time
   cron.schedule('* * * * *', async () => {
@@ -711,7 +880,19 @@ export const initAutoSendJob = () => {
       }
 
       for (const form of formsToProcess) {
-        await processAutoSend(form);
+        const lockKey = String(form._id || form.id);
+        if (runningAutoSendForms.has(lockKey)) {
+          console.log(`[AUTOSEND] Skipping ${lockKey} (previous run still in progress)`);
+          continue;
+        }
+        runningAutoSendForms.add(lockKey);
+        try {
+          await processAutoSend(form);
+        } catch (formErr) {
+          console.error(`[AUTOSEND] Error processing form ${form.id || lockKey}:`, formErr);
+        } finally {
+          runningAutoSendForms.delete(lockKey);
+        }
       }
     } catch (error) {
       console.error('[AUTOSEND] Error in cron job:', error);
@@ -719,7 +900,8 @@ export const initAutoSendJob = () => {
   }, { timezone: 'Asia/Kolkata' });
 };
 
-export const processAutoSend = async (form) => {
+export const processAutoSend = async (form, options = {}) => {
+  const { isManualRun = false } = options;
   const { autoSendConfig, id: formId, tenantId } = form;
   const {
     recipients = [],
@@ -728,12 +910,16 @@ export const processAutoSend = async (form) => {
     includeExcel = true,
     customMessage = '',
     dateWindow = 'yesterday',
+    customStartDate = '',
+    customEndDate = '',
+    timestampMode = 'standard',
     formIds = [],
     scheduleTime = '09:00',
     frequency = 'daily'
   } = autoSendConfig;
 
-  console.log(`[AUTOSEND] Processing form ${formId} for ${recipients.length} recipients`);
+  const { label: dataRangeLabel } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
+  console.log(`[AUTOSEND] Processing form ${formId} for ${recipients.length} recipients (${dateWindow}: ${dataRangeLabel})`);
 
   const tenant = await Tenant.findById(tenantId);
   const tenantName = tenant ? (tenant.companyName || tenant.name) : 'Focus Engineering';
@@ -742,24 +928,24 @@ export const processAutoSend = async (form) => {
   const extraAttachments = [];
   if (includeExcel !== false) {
     try {
-      excelAttachment = await buildScheduledExcelBuffer(form, formIds, dateWindow);
+      excelAttachment = await buildScheduledExcelBuffer(form, formIds, dateWindow, customStartDate, customEndDate, timestampMode);
     } catch (excelErr) {
       console.error(`[AUTOSEND] Failed to generate Daily Report Excel for form ${formId}:`, excelErr);
     }
     try {
-      const trackerAtt = await buildScheduledDefectTrackerBuffer(form, formIds, dateWindow);
+      const trackerAtt = await buildScheduledDefectTrackerBuffer(form, formIds, dateWindow, customStartDate, customEndDate, timestampMode);
       if (trackerAtt) extraAttachments.push(trackerAtt);
     } catch (trackerErr) {
       console.error(`[AUTOSEND] Failed to generate Defect Tracker Excel for form ${formId}:`, trackerErr);
     }
     try {
-      const pptAtt = await buildScheduledDefectPptBuffer(form, formIds, dateWindow, tenantName);
+      const pptAtt = await buildScheduledDefectPptBuffer(form, formIds, dateWindow, tenantName, customStartDate, customEndDate, timestampMode);
       if (pptAtt) extraAttachments.push(pptAtt);
     } catch (pptErr) {
       console.error(`[AUTOSEND] Failed to generate Defect Track PPT for form ${formId}:`, pptErr);
     }
     try {
-      const attAttachment = await buildScheduledAttendanceBuffer(tenantId, dateWindow);
+      const attAttachment = await buildScheduledAttendanceBuffer(tenantId, dateWindow, customStartDate, customEndDate);
       if (attAttachment) extraAttachments.push(attAttachment);
     } catch (attErr) {
       console.error(`[AUTOSEND] Failed to generate Attendance Excel for form ${formId}:`, attErr);
@@ -775,7 +961,7 @@ export const processAutoSend = async (form) => {
         <html>
           <body>
             <h1>Analytics Summary: ${form.title}</h1>
-            <p>Date: ${new Date().toLocaleDateString()}</p>
+            <p>Period: ${dataRangeLabel}</p>
             <p>This is an automated report for ${form.title}.</p>
             <p>Please visit the dashboard for full details.</p>
           </body>
@@ -797,74 +983,120 @@ export const processAutoSend = async (form) => {
   const singleBaseUrl = baseUrl.split(',')[0].trim();
   const formattedBaseUrl = singleBaseUrl.endsWith('/') ? singleBaseUrl : `${singleBaseUrl}/`;
   const inviteLink = `${formattedBaseUrl}forms/${formId}/analytics/login`;
-  const ccEmails = recipients.filter(r => r.type === 'email_cc').map(r => r.value);
-  const primaryEmails = recipients.filter(r => r.type === 'email');
+  const ccEmails = [...new Set(recipients.filter(r => r.type === 'email_cc' && r.value).map(r => String(r.value).trim()))];
+  const primaryEmails = recipients.filter(r => r.type === 'email' && r.value);
+  const effectiveMessage = customMessage?.trim()
+    ? `${customMessage.trim()} (Period: ${dataRangeLabel})`
+    : `Automated inspection report (${dataRangeLabel}). Please review the attached report(s).`;
+
+  let sentCount = 0;
+  let failedCount = 0;
+  let ccSentWithPrimary = false;
+  let primaryEmailSucceeded = false;
+  let primaryEmailError = '';
 
   for (const recipient of recipients) {
     try {
       if (recipient.type === 'email') {
-        await mailService.sendAnalyticsInvite(
+        const ccToAttach = !ccSentWithPrimary ? ccEmails : [];
+        const sendRes = await mailService.sendAnalyticsInvite(
           recipient.value,
           form.title,
           inviteLink,
           null, // otp
           tenantName,
-          customMessage || 'Please review the inspection responses report.',
+          effectiveMessage,
           false, // isOTPRequest
           pdfAttachment,
           includeLink,
-          ccEmails,
+          ccToAttach,
           excelAttachment,
           extraAttachments
         );
+        if (sendRes && sendRes.success === false) {
+          throw new Error(sendRes.error || 'Email delivery failed');
+        }
+        ccSentWithPrimary = true;
+        primaryEmailSucceeded = true;
+        sentCount++;
       } else if (recipient.type === 'whatsapp') {
-        await whatsappService.sendAnalyticsInvite(
+        const waRes = await whatsappService.sendAnalyticsInvite(
           recipient.value,
           form.title,
           inviteLink,
           null, // otp
           tenantName,
           recipient.value, // email placeholder
-          "Automated daily analytics report.",
+          `Automated analytics report (${dataRangeLabel}).`,
           false, // isOTPRequest
           includeLink
         );
+        if (waRes && waRes.success === false) {
+          throw new Error(waRes.error || 'WhatsApp delivery failed');
+        }
+        sentCount++;
       } else if (recipient.type === 'email_cc') {
         if (primaryEmails.length === 0) {
-          throw new Error("Cannot send CC without a primary email recipient (To)");
+          throw new Error('Cannot send CC without a primary email recipient (To)');
         }
+        if (!primaryEmailSucceeded) {
+          throw new Error(primaryEmailError || 'Primary email delivery did not succeed');
+        }
+        sentCount++;
       }
-      // Log success
       await AutoSendHistory.create({
         formId,
+        formTitle: form.title || 'Untitled Form',
         tenantId,
         type: recipient.type,
         recipient: recipient.value,
+        reportWindow: dateWindow,
+        dataRangeLabel,
         status: 'success',
         details: { includePdf, includeLink }
       });
-
     } catch (error) {
+      failedCount++;
+      if (recipient.type === 'email' && !primaryEmailError) {
+        primaryEmailError = error.message;
+      }
       console.error(`[AUTOSEND] Failed to send to ${recipient.value}:`, error);
-      
-      // Log failure
       await AutoSendHistory.create({
         formId,
+        formTitle: form.title || 'Untitled Form',
         tenantId,
         type: recipient.type,
         recipient: recipient.value,
+        reportWindow: dateWindow,
+        dataRangeLabel,
         status: 'failed',
-        details: { 
-          includePdf, 
+        errorMessage: error.message,
+        details: {
+          includePdf,
           includeLink,
-          error: error.message 
+          error: error.message
         }
       });
     }
   }
 
-  // Update lastSent and nextScheduledTime (next occurrence of scheduleTime IST)
-  form.autoSendConfig.lastSent = new Date();
-  form.autoSendConfig.nextScheduledTime = computeNextISTRun(scheduleTime, new Date(Date.now() + 60_000), frequency);
+  // Always advance nextScheduledTime after scheduled run so failed email doesn't loop every minute;
+  // for manual "Send Now" runs, preserve future scheduled time if still ahead.
+  if (sentCount > 0) {
+    form.autoSendConfig.lastSent = new Date();
+  }
+  const existingNext = form.autoSendConfig.nextScheduledTime ? new Date(form.autoSendConfig.nextScheduledTime) : null;
+  if (!isManualRun || !existingNext || existingNext.getTime() <= Date.now()) {
+    form.autoSendConfig.nextScheduledTime = computeNextISTRun(scheduleTime, new Date(Date.now() + 60_000), frequency);
+  }
   await form.save();
+
+  const attachmentsCount = (excelAttachment ? 1 : 0) + extraAttachments.length + (pdfAttachment ? 1 : 0);
+  return {
+    success: sentCount > 0 && failedCount === 0,
+    sentCount,
+    failedCount,
+    attachmentsCount,
+    label: dataRangeLabel
+  };
 };

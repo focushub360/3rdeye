@@ -37,7 +37,8 @@ import {
   getAutoSendConfig,
   getAutoSendHistory,
   deleteAutoSendConfig,
-  getAutoSendOverview
+  getAutoSendOverview,
+  runAutoSendNow
 } from '../controllers/autoSendController.js';
 import {
   authenticate,
@@ -159,6 +160,7 @@ router.get('/:id/autosend/config', getAutoSendConfig);
 router.delete('/:id/autosend/config', deleteAutoSendConfig);
 router.get('/:id/autosend/history', getAutoSendHistory);
 router.get('/:id/autosend/overview', getAutoSendOverview);
+router.post('/:id/autosend/run-now', runAutoSendNow);
 
 // Form invite routes
 router.use('/:formId/invites', formInviteRoutes);

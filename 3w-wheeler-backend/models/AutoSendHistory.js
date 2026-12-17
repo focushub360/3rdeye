@@ -6,6 +6,10 @@ const autoSendHistorySchema = new mongoose.Schema({
     required: true,
     index: true
   },
+  formTitle: {
+    type: String,
+    default: ''
+  },
   tenantId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Tenant',
@@ -13,17 +17,29 @@ const autoSendHistorySchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['email', 'whatsapp'],
+    enum: ['email', 'email_cc', 'whatsapp'],
     required: true
   },
   recipient: {
     type: String,
     required: true
   },
+  reportWindow: {
+    type: String,
+    default: ''
+  },
+  dataRangeLabel: {
+    type: String,
+    default: ''
+  },
   status: {
     type: String,
     enum: ['success', 'failed'],
     required: true
+  },
+  errorMessage: {
+    type: String,
+    default: ''
   },
   details: {
     includePdf: Boolean,
