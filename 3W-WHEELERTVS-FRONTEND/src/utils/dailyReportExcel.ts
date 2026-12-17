@@ -537,26 +537,95 @@ const uint8ToBase64 = (bytes: Uint8Array): string => {
   return btoa(binary);
 };
 
+async function compressToJpegThumbnail(
+  blobOrDataUrl: Blob | string,
+  maxW = 220,
+  maxH = 150,
+  quality = 0.62
+): Promise<{ base64: string; extension: 'jpeg' } | null> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return null;
+  let objectUrl: string | null = null;
+  try {
+    const srcUrl = typeof blobOrDataUrl === 'string'
+      ? blobOrDataUrl
+      : (objectUrl = URL.createObjectURL(blobOrDataUrl));
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const t = setTimeout(() => reject(new Error('Image decode timeout')), 2500);
+      el.crossOrigin = 'anonymous';
+      el.onload = () => { clearTimeout(t); resolve(el); };
+      el.onerror = () => { clearTimeout(t); reject(new Error('Image decode failed')); };
+      el.src = srcUrl;
+    });
+    const ratio = Math.min(maxW / Math.max(1, img.width), maxH / Math.max(1, img.height), 1);
+    const w = Math.max(1, Math.round(img.width * ratio));
+    const h = Math.max(1, Math.round(img.height * ratio));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    const b64 = dataUrl.split(',')[1];
+    return b64 ? { base64: b64, extension: 'jpeg' } : null;
+  } catch {
+    return null;
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function toOptimizedPhotoFetchUrl(url: string): string {
+  // Ask Cloudinary CDN to serve a lightweight 240x180 JPEG thumbnail instead of multi-MB camera originals
+  if (/^https?:\/\/res\.cloudinary\.com\/.+\/image\/upload\//i.test(url) && !url.includes('/upload/w_')) {
+    return url.replace('/image/upload/', '/image/upload/w_240,h_180,c_limit,q_60,f_jpg/');
+  }
+  return url;
+}
+
 async function fetchImageAsBase64(url: string): Promise<{ base64: string; extension: 'png' | 'jpeg' } | null> {
   try {
     if (!url) return null;
     if (url.startsWith('data:image/')) {
+      const compressed = await compressToJpegThumbnail(url);
+      if (compressed) return compressed;
       const ext = url.startsWith('data:image/png') ? 'png' : 'jpeg';
       const b64 = url.split(',')[1];
       return b64 ? { base64: b64, extension: ext } : null;
     }
-    const resp = await fetch(url);
-    if (!resp.ok) return null;
-    const contentType = resp.headers.get('content-type') || '';
+    const fetchUrl = toOptimizedPhotoFetchUrl(url);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    let blob: Blob;
+    let contentType = '';
+    try {
+      const resp = await fetch(fetchUrl, { signal: controller.signal });
+      if (!resp.ok) return null;
+      contentType = resp.headers.get('content-type') || '';
+      blob = await resp.blob();
+    } finally {
+      clearTimeout(timer);
+    }
+    const compressed = await compressToJpegThumbnail(blob);
+    if (compressed) return compressed;
+    // Skip raw oversized (>250KB) uncompressed fallbacks so emails stay within attachment limits
+    if (blob.size > 250 * 1024) return null;
+    contentType = contentType || blob.type || '';
     const ext: 'png' | 'jpeg' = contentType.includes('png') || url.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
-    const buf = new Uint8Array(await resp.arrayBuffer());
+    const buf = new Uint8Array(await blob.arrayBuffer());
     return { base64: uint8ToBase64(buf), extension: ext };
   } catch {
     return null;
   }
 }
 
-export async function buildDailyReportBase64WithPhotos(input: DailyReportInput): Promise<{ base64: string; wb: any }> {
+export async function buildDailyReportBase64WithPhotos(
+  input: DailyReportInput,
+  opts?: { maxEmbeddedPhotos?: number }
+): Promise<{ base64: string; wb: any }> {
   const xlsxWb = buildDailyReportWorkbook(input);
   const placements: Array<{ sheetName: string; row1Based: number; photoUrl: string }> =
     (xlsxWb as any).__photoPlacements || [];
@@ -633,13 +702,30 @@ export async function buildDailyReportBase64WithPhotos(input: DailyReportInput):
     }
   }
 
-  // Embed defect photos in parallel
-  const fetched = await Promise.all(
-    placements.map(async (p) => ({
-      ...p,
-      img: await fetchImageAsBase64(p.photoUrl)
-    }))
-  );
+  // Embed compressed defect photo thumbnails with a strict 8s total photo-fetch budget
+  const maxPhotos = opts?.maxEmbeddedPhotos ?? 35;
+  const toFetch = placements.slice(0, maxPhotos);
+  const remaining = placements.slice(maxPhotos);
+  const fetched: Array<{ sheetName: string; row1Based: number; photoUrl: string; img: { base64: string; extension: 'png' | 'jpeg' } | null }> = [];
+  const BATCH_SIZE = 12;
+  const deadline = Date.now() + 8000;
+  for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
+    if (Date.now() > deadline) {
+      for (const rest of toFetch.slice(i)) fetched.push({ ...rest, img: null });
+      break;
+    }
+    const chunk = toFetch.slice(i, i + BATCH_SIZE);
+    const res = await Promise.all(
+      chunk.map(async (p) => ({
+        ...p,
+        img: await fetchImageAsBase64(p.photoUrl)
+      }))
+    );
+    fetched.push(...res);
+  }
+  for (const r of remaining) {
+    fetched.push({ ...r, img: null });
+  }
 
   for (const item of fetched) {
     const ws = wb.getWorksheet(item.sheetName);

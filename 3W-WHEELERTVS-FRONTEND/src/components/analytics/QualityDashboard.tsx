@@ -1752,8 +1752,7 @@ export const QualityDashboard: React.FC = () => {
           endDate,
           formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
           timestampMode,
-          limit: 500,
-          bypassCache: true
+          limit: 500
         }),
         apiClient.getDefectTracker({
           startDate,

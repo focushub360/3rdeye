@@ -52,8 +52,15 @@ export const errorHandler = (err, req, res, next) => {
     });
   }
 
+  if (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413) {
+    return res.status(413).json({
+      success: false,
+      message: 'Report attachments exceed the server upload size limit. Please select fewer reports or a shorter date range.'
+    });
+  }
+
   // Default error
-  res.status(err.statusCode || 500).json({
+  res.status(err.statusCode || err.status || 500).json({
     success: false,
     message: err.message || 'Internal Server Error'
   });

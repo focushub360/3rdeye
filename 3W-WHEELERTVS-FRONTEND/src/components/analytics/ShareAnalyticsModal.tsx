@@ -1065,7 +1065,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         const generatedList: Array<{ id: string; base64: string; fileName: string }> = [];
         for (let i = 0; i < targets.length; i++) {
           setSendingStep(`Building ${targets[i].label} (${i + 1}/${targets.length})...`);
+          const tStart = performance.now();
           const generated = await targets[i].generate({ previewOnly: false });
+          const sizeKb = generated?.base64 ? Math.round((generated.base64.length * 0.75) / 1024) : 0;
+          console.log(`📄 Built ${targets[i].label} in ${Math.round(performance.now() - tStart)}ms (${sizeKb} KB)`);
           if (generated.base64) {
             generatedList.push({ id: targets[i].id, base64: generated.base64, fileName: generated.fileName });
           }
@@ -1119,6 +1122,30 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         console.log(`📊 Generated Excel Base64: ${excelFileName} (length: ${excelBase64.length})`);
       }
 
+      const estimateBytes = (b64: string) => Math.ceil((b64.length * 3) / 4);
+      const totalAttachBytes =
+        estimateBytes(excelBase64) +
+        extraAttachments.reduce((sum, a) => sum + estimateBytes(a.base64), 0);
+      console.log(
+        `📦 Total email attachment payload: ${(totalAttachBytes / (1024 * 1024)).toFixed(2)} MB across ${
+          (excelBase64 ? 1 : 0) + extraAttachments.length
+        } file(s)`
+      );
+      if (totalAttachBytes > 24 * 1024 * 1024 && reportTemplates?.some(t => t.id === 'daily_report') && selectedTemplateIds.includes('daily_report')) {
+        // Fallback Daily Report to compact preview workbook (clickable photo URLs) so SMTP/MailerSend 25MB limit isn't exceeded
+        const dailyTpl = reportTemplates.find(t => t.id === 'daily_report');
+        const compactDaily = dailyTpl ? await dailyTpl.generate({ previewOnly: true }) : null;
+        if (compactDaily?.wb) {
+          const compactB64 = XLSX.write(compactDaily.wb, { bookType: 'xlsx', type: 'base64' });
+          if (excelFileName === compactDaily.fileName) {
+            excelBase64 = compactB64;
+          } else {
+            const idx = extraAttachments.findIndex(a => a.fileName === compactDaily.fileName);
+            if (idx >= 0) extraAttachments[idx].base64 = compactB64;
+          }
+        }
+      }
+
       setSendingStep('Dispatching automated email via server...');
       await new Promise(r => setTimeout(r, 40));
 
@@ -1161,7 +1188,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           onClose();
         }, 2400);
       } else {
-        showToast(`Delivery finished: ${sent} sent, ${failed} failed. Check server mail logs.`, 'error');
+        showToast(result.message || `Delivery finished: ${sent} sent, ${failed} failed. Check server mail logs.`, 'error');
       }
     } catch (error: any) {
       console.error('❌ Error sending invites:', error);
