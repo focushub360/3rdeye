@@ -1792,22 +1792,37 @@ export const QualityDashboard: React.FC = () => {
 
     let performanceUsers: any[] = [];
     let defectTrackerForms: any[] = [];
+    let liveData: any = data;
     try {
-      const [ptRes, dtRes]: any[] = await Promise.all([
+      const fIds = selectedFormIds.length > 0 ? selectedFormIds : undefined;
+      const [ptRes, dtRes, qsRes]: any[] = await Promise.all([
         fetchSharedPerfTable({
           startDate,
           endDate,
-          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          formIds: fIds,
           timestampMode,
           limit: 500
         }),
         fetchSharedDefectTracker({
           startDate,
           endDate,
-          formIds: selectedFormIds.length > 0 ? selectedFormIds : undefined,
+          formIds: fIds,
           timestampMode
-        }).catch(() => null)
+        }).catch(() => null),
+        coalescedReportFetch(
+          `qs:${startDate || ''}:${endDate || ''}:${selectedFormIds.join(',')}:${timestampMode}`,
+          () => apiClient.getQualitySummary({
+            startDate,
+            endDate,
+            formIds: fIds,
+            timestampMode
+          })
+        ).catch(() => null)
       ]);
+      const freshQs = (qsRes?.data?.summary) ? qsRes.data : (qsRes?.summary && qsRes?.formsSummary ? qsRes : (qsRes?.data || null));
+      if (freshQs && freshQs.summary) {
+        liveData = freshQs;
+      }
       performanceUsers = ptRes?.data?.users || ptRes?.users || ptRes?.data || [];
       if (!Array.isArray(performanceUsers)) performanceUsers = [];
       defectTrackerForms = dtRes?.data?.forms || [];
@@ -1818,12 +1833,12 @@ export const QualityDashboard: React.FC = () => {
 
     const selectedSet = new Set(selectedFormIds.map(id => String(id).trim()));
     const filteredFormsSummary = selectedSet.size > 0
-      ? (data.formsSummary || []).filter(f => selectedSet.has(String(f.id)) || selectedSet.has(String(f._id)))
-      : (data.formsSummary || []);
+      ? (liveData.formsSummary || []).filter((f: any) => selectedSet.has(String(f.id)) || selectedSet.has(String(f._id)))
+      : (liveData.formsSummary || []);
 
     const filteredRawResponses = selectedSet.size > 0
-      ? (data.rawResponses || []).filter((r: any) => !r.formId || selectedSet.has(String(r.formId)) || filteredFormsSummary.some(f => f.title === r.formTitle))
-      : (data.rawResponses || []);
+      ? (liveData.rawResponses || []).filter((r: any) => !r.formId || selectedSet.has(String(r.formId)) || filteredFormsSummary.some((f: any) => f.title === r.formTitle))
+      : (liveData.rawResponses || []);
 
     const fmtDmy = (iso: string) => iso.split('-').reverse().join('-');
     const dateLabel = dateRange === 'all'
@@ -1833,10 +1848,10 @@ export const QualityDashboard: React.FC = () => {
         : new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
 
     const inputPayload = {
-      summary: data.summary,
+      summary: liveData.summary,
       formsSummary: filteredFormsSummary,
-      inspectors: data.inspectors || [],
-      defectBreakdown: data.defectBreakdown || [],
+      inspectors: liveData.inspectors || [],
+      defectBreakdown: liveData.defectBreakdown || [],
       rawResponses: filteredRawResponses,
       performanceUsers,
       defectTrackerForms,

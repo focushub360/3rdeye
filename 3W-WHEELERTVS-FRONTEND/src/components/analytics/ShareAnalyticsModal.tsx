@@ -1520,7 +1520,9 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300">
                 {localResponses.length > 0
                   ? `${filteredLocalResponses.length} / ${localResponses.length} records`
-                  : `${analyticsData?.totalChecked ?? analyticsData?.totalSubmissions ?? 0} records`}
+                  : filterTimeRange === 'month_wise' && Object.keys(monthHeatmapCounts).length > 0
+                    ? `${(selectedMonths.length > 0 ? selectedMonths : [getMonthBoundsIso(filterStartDate).monthIso]).reduce((acc, ym) => acc + (monthHeatmapCounts[ym] || 0), 0)} records`
+                    : `${analyticsData?.totalChecked ?? analyticsData?.totalSubmissions ?? 0} records`}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -2104,7 +2106,11 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
               <div className="px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center justify-between gap-2 text-xs text-emerald-900 dark:text-emerald-100">
                 <span>
-                  <strong>Live Scope:</strong> {analyticsData?.totalChecked ?? responsesCount} inspection records included across selected form(s) &amp; date range.
+                  <strong>Live Scope:</strong> {
+                    filterTimeRange === 'month_wise' && Object.keys(monthHeatmapCounts).length > 0
+                      ? (selectedMonths.length > 0 ? selectedMonths : [getMonthBoundsIso(filterStartDate).monthIso]).reduce((acc, ym) => acc + (monthHeatmapCounts[ym] || 0), 0)
+                      : (analyticsData?.totalChecked ?? responsesCount)
+                  } inspection records included across selected form(s) &amp; date range.
                 </span>
                 <span className="font-bold text-emerald-700 dark:text-emerald-300 shrink-0">
                   {selectedTemplateIds.length} file{selectedTemplateIds.length === 1 ? '' : 's'} attached
