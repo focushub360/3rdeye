@@ -995,7 +995,15 @@ export const processAutoSend = async (form, options = {}) => {
   let primaryEmailSucceeded = false;
   let primaryEmailError = '';
 
-  for (const recipient of recipients) {
+  // Process primary emails first, then WhatsApp, and evaluate email_cc LAST
+  // so CC status always reflects whether a primary email with CC attached succeeded.
+  const orderedRecipients = [
+    ...recipients.filter(r => r.type === 'email'),
+    ...recipients.filter(r => r.type !== 'email' && r.type !== 'email_cc'),
+    ...recipients.filter(r => r.type === 'email_cc')
+  ];
+
+  for (const recipient of orderedRecipients) {
     try {
       if (recipient.type === 'email') {
         const ccToAttach = !ccSentWithPrimary ? ccEmails : [];

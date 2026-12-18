@@ -69,21 +69,19 @@ class MailService {
       };
     }
 
-    // ─── Pool: DISABLED for Office 365 (it drops idle pooled connections) ────
-    // Pool is only beneficial for high-volume Gmail / generic SMTP setups.
-    const usePool = !isOutlook;
-
+    this.transportConfig = transportConfig;
+    this.usePool = !isOutlook;
     this.fromAddress = `"${process.env.SMTP_SENDER_NAME || '3W-WHEELER'}" <${process.env.SMTP_USER}>`;
 
     this.transporter = nodemailer.createTransport({
       ...transportConfig,
 
       // Pooling — off for Outlook to prevent idle-drop failures
-      pool:           usePool,
-      maxConnections: usePool ? 5   : undefined,
-      maxMessages:    usePool ? 100 : undefined,
-      rateDelta:      usePool ? 1000 : undefined,
-      rateLimit:      usePool ? 5   : undefined,
+      pool:           this.usePool,
+      maxConnections: this.usePool ? 5   : undefined,
+      maxMessages:    this.usePool ? 100 : undefined,
+      rateDelta:      this.usePool ? 1000 : undefined,
+      rateLimit:      this.usePool ? 5   : undefined,
 
       // Timeouts
       connectionTimeout: 30_000,
@@ -99,7 +97,7 @@ class MailService {
       mode:    this.useMailerSend ? 'MailerSend' : 'SMTP',
       host:    isGmail ? 'gmail (service)' : transportConfig.host,
       user:    process.env.SMTP_USER,
-      pool:    usePool,
+      pool:    this.usePool,
       outlook: isOutlook,
     });
   }
@@ -131,10 +129,41 @@ class MailService {
   // ─── Internal SMTP send (with safe error logging) ─────────────────────────
 
   async _sendViaSMTP(mailOptions) {
-    const result = await this.transporter.sendMail(mailOptions);
-    // Never log the full subject/body — it may contain OTPs or sensitive data
-    console.log('✅ Email sent via SMTP. MessageId:', result.messageId, '| To:', mailOptions.to, mailOptions.cc ? `| CC: ${mailOptions.cc}` : '');
-    return { success: true, messageId: result.messageId };
+    const isTransientSocketErr = (err) => {
+      const msg = String(err?.message || '').toLowerCase();
+      const code = String(err?.code || '').toUpperCase();
+      return (
+        msg.includes('connection closed') ||
+        msg.includes('socket') ||
+        msg.includes('greeting never received') ||
+        ['ECONNECTION', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ESOCKET'].includes(code)
+      );
+    };
+
+    try {
+      const result = await this.transporter.sendMail(mailOptions);
+      // Never log the full subject/body — it may contain OTPs or sensitive data
+      console.log('✅ Email sent via SMTP. MessageId:', result.messageId, '| To:', mailOptions.to, mailOptions.cc ? `| CC: ${mailOptions.cc}` : '');
+      return { success: true, messageId: result.messageId };
+    } catch (err) {
+      if (!isTransientSocketErr(err)) throw err;
+      console.warn('⚠️ SMTP transient socket error, retrying on fresh connection:', err.message);
+      const freshTransporter = nodemailer.createTransport({
+        ...this.transportConfig,
+        pool: false,
+        connectionTimeout: 30_000,
+        greetingTimeout:   30_000,
+        socketTimeout:     45_000,
+        dnsTimeout:        10_000,
+      });
+      try {
+        const retryResult = await freshTransporter.sendMail(mailOptions);
+        console.log('✅ Email sent via SMTP retry. MessageId:', retryResult.messageId, '| To:', mailOptions.to, mailOptions.cc ? `| CC: ${mailOptions.cc}` : '');
+        return { success: true, messageId: retryResult.messageId };
+      } finally {
+        try { freshTransporter.close(); } catch { /* ignore */ }
+      }
+    }
   }
 
   // ─── Test connection ──────────────────────────────────────────────────────
