@@ -134,9 +134,10 @@ export function getISTTimeWindowBounds(
     startIso = firstPrev.toISOString().slice(0, 10);
     endIso = lastPrev.toISOString().slice(0, 10);
   } else if (period === 'month_wise') {
-    const mb = getMonthBoundsIso(customStart || customEnd);
-    startIso = mb.startIso;
-    endIso = mb.endIso;
+    const mbStart = getMonthBoundsIso(customStart || customEnd);
+    const mbEnd = getMonthBoundsIso(customEnd || customStart);
+    startIso = mbStart.startIso <= mbEnd.startIso ? mbStart.startIso : mbEnd.startIso;
+    endIso = mbStart.endIso >= mbEnd.endIso ? mbStart.endIso : mbEnd.endIso;
   } else if (period === 'cycle_24') {
     const cycleStart = dy <= 24
       ? new Date(Date.UTC(yr, mo - 2, 24))

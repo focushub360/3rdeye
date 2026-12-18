@@ -5949,7 +5949,7 @@ export const QualityDashboard: React.FC = () => {
             const d = startD || endD;
             if (d) { setCustomStartDate(d); setCustomEndDate(d); }
             setDateRange('custom');
-          } else if (timeRange === 'custom') {
+          } else if (timeRange === 'custom' || timeRange === 'month_wise') {
             if (startD) setCustomStartDate(startD);
             if (endD) setCustomEndDate(endD);
             setDateRange('custom');

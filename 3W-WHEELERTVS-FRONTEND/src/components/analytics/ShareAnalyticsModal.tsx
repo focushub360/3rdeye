@@ -731,6 +731,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   const [heatmapCounts, setHeatmapCounts] = useState<Record<string, number>>({});
   const [monthHeatmapCounts, setMonthHeatmapCounts] = useState<Record<string, number>>({});
   const [monthHeatmapLoading, setMonthHeatmapLoading] = useState(false);
+  const [combineMonthsMode, setCombineMonthsMode] = useState(false);
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
 
   useEffect(() => {
     if (timestampMode) setFilterTimestampMode(timestampMode);
@@ -884,6 +886,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           if (istDay < cut) return false;
         } else if (filterTimeRange === 'single_day') {
           if (filterStartDate && istDay !== filterStartDate) return false;
+        } else if (filterTimeRange === 'month_wise' && selectedMonths.length > 1) {
+          if (!selectedMonths.includes(istDay.slice(0, 7))) return false;
         } else if (filterTimeRange === 'custom') {
           if (filterStartDate && istDay < filterStartDate) return false;
           if (filterEndDate && istDay > filterEndDate) return false;
@@ -893,7 +897,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       }
       return true;
     });
-  }, [localResponses, filterFormIds, filterTimeRange, filterStartDate, filterEndDate, filterTimestampMode]);
+  }, [localResponses, filterFormIds, filterTimeRange, filterStartDate, filterEndDate, filterTimestampMode, selectedMonths]);
   const [localForm, setLocalForm] = useState<any>(formSchema);
 
   // Sync props or fetch if missing
@@ -1628,6 +1632,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                       onFilterChange?.(filterFormIds, 'single_day', targetDay, targetDay);
                     } else if (val === 'month_wise') {
                       const mb = getMonthBoundsIso(filterStartDate);
+                      setSelectedMonths([mb.monthIso]);
                       setFilterStartDate(mb.startIso);
                       setFilterEndDate(mb.endIso);
                       setAutoMailCustomStart(mb.startIso);
@@ -1760,12 +1765,13 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               const currentMonthIso = todayIst.slice(0, 7);
               const mb = getMonthBoundsIso(filterStartDate);
               const [mYr, mMo] = mb.monthIso.split('-').map(Number);
+              const activeMonths = selectedMonths.length > 0 ? selectedMonths : [mb.monthIso];
+              const lastDayNum = Number(mb.endIso.slice(8, 10));
               const monthLabel = new Date(Date.UTC(mYr, mMo - 1, 1)).toLocaleDateString('en-US', {
                 month: 'long',
                 year: 'numeric',
                 timeZone: 'UTC',
               });
-              const lastDayNum = Number(mb.endIso.slice(8, 10));
               const yearPrefix = `${mYr}-`;
               const yearMax = Math.max(
                 1,
@@ -1775,26 +1781,49 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               );
               const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-              const applyMonth = (nextMonthIso: string) => {
-                const nextMb = getMonthBoundsIso(nextMonthIso);
+              const applyMonths = (nextMonthsList: string[]) => {
+                const sorted = Array.from(new Set(nextMonthsList)).sort();
+                const firstMb = getMonthBoundsIso(sorted[0]);
+                const lastMb = getMonthBoundsIso(sorted[sorted.length - 1]);
+                setSelectedMonths(sorted);
                 setUnifiedPreview(null);
-                setFilterStartDate(nextMb.startIso);
-                setFilterEndDate(nextMb.endIso);
+                setFilterStartDate(firstMb.startIso);
+                setFilterEndDate(lastMb.endIso);
                 setAutoMailWindow('month_wise');
-                setAutoMailCustomStart(nextMb.startIso);
-                setAutoMailCustomEnd(nextMb.endIso);
-                onFilterChange?.(filterFormIds, 'custom', nextMb.startIso, nextMb.endIso);
-                onFilterChange?.(filterFormIds, 'month_wise', nextMb.startIso, nextMb.endIso);
+                setAutoMailCustomStart(firstMb.startIso);
+                setAutoMailCustomEnd(lastMb.endIso);
+                onFilterChange?.(filterFormIds, 'custom', firstMb.startIso, lastMb.endIso);
+                onFilterChange?.(filterFormIds, 'month_wise', firstMb.startIso, lastMb.endIso);
               };
+
+              const handleMonthTileClick = (ym: string, isMultiKey: boolean) => {
+                if (combineMonthsMode || isMultiKey) {
+                  if (!combineMonthsMode) setCombineMonthsMode(true);
+                  const exists = activeMonths.includes(ym);
+                  if (exists && activeMonths.length === 1) return;
+                  const next = exists
+                    ? activeMonths.filter(m => m !== ym)
+                    : [...activeMonths, ym];
+                  applyMonths(next);
+                } else {
+                  applyMonths([ym]);
+                }
+              };
+
               const shiftMonth = (delta: number) => {
                 const d = new Date(Date.UTC(mYr, mMo - 1 + delta, 1));
-                applyMonth(d.toISOString().slice(0, 7));
+                applyMonths([d.toISOString().slice(0, 7)]);
               };
+
+              const combinedTotal = activeMonths.reduce((acc, ym) => acc + (monthHeatmapCounts[ym] || 0), 0);
+              const summaryLabel = activeMonths.length > 1
+                ? `Combined (${activeMonths.length} months: ${activeMonths.map(m => MONTH_NAMES[Number(m.slice(5, 7)) - 1] + ' ' + m.slice(2, 4)).join(', ')} • ${combinedTotal.toLocaleString()})`
+                : `${monthLabel}: 1st to ${lastDayNum}`;
 
               return (
                 <div className="p-3 rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-white/95 dark:bg-gray-900/80 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => shiftMonth(-12)}
@@ -1807,7 +1836,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                         type="month"
                         value={mb.monthIso}
                         onChange={(e) => {
-                          if (e.target.value) applyMonth(e.target.value);
+                          if (e.target.value) applyMonths([e.target.value]);
                         }}
                         className="px-3 py-1 text-xs font-semibold border border-indigo-300 dark:border-indigo-700 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
                       />
@@ -1819,8 +1848,26 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                       >
                         {mYr + 1} ▶
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextMode = !combineMonthsMode;
+                          setCombineMonthsMode(nextMode);
+                          if (!nextMode && activeMonths.length > 1) {
+                            applyMonths([activeMonths[activeMonths.length - 1]]);
+                          }
+                        }}
+                        title="Toggle multi-month selection to combine multiple months"
+                        className={`px-2.5 py-1 text-[11px] font-bold rounded-xl border transition-all cursor-pointer ${
+                          combineMonthsMode
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                            : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800'
+                        }`}
+                      >
+                        {combineMonthsMode ? '✓ Combine Months ON' : '+ Combine Months'}
+                      </button>
                       <span className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300 ml-1">
-                        {monthLabel}: 1st to {lastDayNum}
+                        {summaryLabel}
                         {monthHeatmapLoading && ' (loading...)'}
                       </span>
                     </div>
@@ -1833,7 +1880,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
                     {MONTH_NAMES.map((mName, idx) => {
                       const ym = `${mYr}-${String(idx + 1).padStart(2, '0')}`;
-                      const isSelected = ym === mb.monthIso;
+                      const isSelected = activeMonths.includes(ym);
                       const isFuture = ym > currentMonthIso;
                       const cnt = monthHeatmapCounts[ym] || 0;
                       let heatClass = 'bg-gray-50 dark:bg-gray-900 text-gray-400 border-gray-200 dark:border-gray-800';
@@ -1850,8 +1897,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                         <button
                           key={ym}
                           type="button"
-                          title={`${mName} ${mYr}: ${cnt.toLocaleString()} inspections`}
-                          onClick={() => applyMonth(ym)}
+                          title={`${mName} ${mYr}: ${cnt.toLocaleString()} inspections (Ctrl+click or use Combine Months to select multiple)`}
+                          onClick={(e) => handleMonthTileClick(ym, e.ctrlKey || e.metaKey || e.shiftKey)}
                           className={`py-1.5 px-2 rounded-lg text-center border transition-all cursor-pointer ${heatClass} ${
                             isSelected ? 'ring-2 ring-indigo-600 ring-offset-1 shadow-xs' : ''
                           }`}
