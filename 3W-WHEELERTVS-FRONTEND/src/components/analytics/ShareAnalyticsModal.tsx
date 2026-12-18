@@ -30,6 +30,7 @@ import {
   TIME_PERIOD_OPTIONS,
   type TimePeriodKey,
   getISTTimeWindowBounds,
+  getMonthBoundsIso,
   formatWindowSummary
 } from '../../utils/timeWindowHelper';
 
@@ -728,6 +729,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
   const [modalFormsList, setModalFormsList] = useState<Array<{ id: string; title: string }>>([]);
   const [heatmapCounts, setHeatmapCounts] = useState<Record<string, number>>({});
+  const [monthHeatmapCounts, setMonthHeatmapCounts] = useState<Record<string, number>>({});
+  const [monthHeatmapLoading, setMonthHeatmapLoading] = useState(false);
 
   useEffect(() => {
     if (timestampMode) setFilterTimestampMode(timestampMode);
@@ -769,6 +772,54 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
     });
     return () => { cancelled = true; };
   }, [isOpen, filterTimeRange, filterStartDate?.slice(0, 7), filterFormIds.join(','), filterTimestampMode]);
+
+  useEffect(() => {
+    if (!isOpen || filterTimeRange !== 'month_wise') return;
+    const mb = getMonthBoundsIso(filterStartDate);
+    const yr = mb.monthIso.slice(0, 4);
+
+    // Instant local seed from already-loaded responses so UI never flashes 0
+    const localSeed: Record<string, number> = {};
+    (localResponses || []).forEach((r: any) => {
+      if (filterFormIds.length > 0) {
+        const fid = String(r.formId || '');
+        const qid = String(r.questionId || '');
+        if (!filterFormIds.includes(fid) && !filterFormIds.includes(qid)) return;
+      }
+      const rawTs = filterTimestampMode === 'dispatched'
+        ? r.dispatchedAt
+        : filterTimestampMode === 'responsive'
+          ? (r.biwReview?.reviewedAt || r.updatedAt || r.submittedAt || r.createdAt)
+          : (r.submittedAt || r.createdAt);
+      if (!rawTs) return;
+      const d = new Date(rawTs);
+      if (isNaN(d.getTime())) return;
+      const ym = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7);
+      if (ym.startsWith(`${yr}-`)) {
+        localSeed[ym] = (localSeed[ym] || 0) + 1;
+      }
+    });
+    if (Object.keys(localSeed).length > 0) {
+      setMonthHeatmapCounts(prev => ({ ...prev, ...localSeed }));
+    }
+
+    let cancelled = false;
+    setMonthHeatmapLoading(true);
+    apiClient.getMonthlyCounts({
+      year: yr,
+      formIds: filterFormIds.length > 0 ? filterFormIds : undefined,
+      timestampMode: filterTimestampMode
+    }).then((res: any) => {
+      if (cancelled) return;
+      const counts = res?.data?.counts || res?.counts || {};
+      setMonthHeatmapCounts(counts);
+    }).catch(() => {
+      if (!cancelled && Object.keys(localSeed).length === 0) setMonthHeatmapCounts({});
+    }).finally(() => {
+      setMonthHeatmapLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [isOpen, filterTimeRange, filterStartDate?.slice(0, 4), filterFormIds.join(','), filterTimestampMode, localResponses.length]);
 
   const availableFormsList = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -1575,6 +1626,13 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                       setAutoMailCustomStart(targetDay);
                       setAutoMailCustomEnd(targetDay);
                       onFilterChange?.(filterFormIds, 'single_day', targetDay, targetDay);
+                    } else if (val === 'month_wise') {
+                      const mb = getMonthBoundsIso(filterStartDate);
+                      setFilterStartDate(mb.startIso);
+                      setFilterEndDate(mb.endIso);
+                      setAutoMailCustomStart(mb.startIso);
+                      setAutoMailCustomEnd(mb.endIso);
+                      onFilterChange?.(filterFormIds, 'month_wise', mb.startIso, mb.endIso);
                     } else if (val === 'custom') {
                       const bounds = getISTTimeWindowBounds('custom', filterStartDate, filterEndDate);
                       setFilterStartDate(bounds.startIso);
@@ -1690,6 +1748,118 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                             }`}
                         >
                           {dNum}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+            {filterTimeRange === 'month_wise' && (() => {
+              const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+              const currentMonthIso = todayIst.slice(0, 7);
+              const mb = getMonthBoundsIso(filterStartDate);
+              const [mYr, mMo] = mb.monthIso.split('-').map(Number);
+              const monthLabel = new Date(Date.UTC(mYr, mMo - 1, 1)).toLocaleDateString('en-US', {
+                month: 'long',
+                year: 'numeric',
+                timeZone: 'UTC',
+              });
+              const lastDayNum = Number(mb.endIso.slice(8, 10));
+              const yearPrefix = `${mYr}-`;
+              const yearMax = Math.max(
+                1,
+                ...Object.entries(monthHeatmapCounts)
+                  .filter(([k]) => k.startsWith(yearPrefix))
+                  .map(([, v]) => v)
+              );
+              const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+              const applyMonth = (nextMonthIso: string) => {
+                const nextMb = getMonthBoundsIso(nextMonthIso);
+                setUnifiedPreview(null);
+                setFilterStartDate(nextMb.startIso);
+                setFilterEndDate(nextMb.endIso);
+                setAutoMailWindow('month_wise');
+                setAutoMailCustomStart(nextMb.startIso);
+                setAutoMailCustomEnd(nextMb.endIso);
+                onFilterChange?.(filterFormIds, 'custom', nextMb.startIso, nextMb.endIso);
+                onFilterChange?.(filterFormIds, 'month_wise', nextMb.startIso, nextMb.endIso);
+              };
+              const shiftMonth = (delta: number) => {
+                const d = new Date(Date.UTC(mYr, mMo - 1 + delta, 1));
+                applyMonth(d.toISOString().slice(0, 7));
+              };
+
+              return (
+                <div className="p-3 rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-white/95 dark:bg-gray-900/80 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => shiftMonth(-12)}
+                        title="Previous Year"
+                        className="px-2 py-1 text-xs font-bold rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200"
+                      >
+                        ◀ {mYr - 1}
+                      </button>
+                      <input
+                        type="month"
+                        value={mb.monthIso}
+                        onChange={(e) => {
+                          if (e.target.value) applyMonth(e.target.value);
+                        }}
+                        className="px-3 py-1 text-xs font-semibold border border-indigo-300 dark:border-indigo-700 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => shiftMonth(12)}
+                        title="Next Year"
+                        className="px-2 py-1 text-xs font-bold rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200"
+                      >
+                        {mYr + 1} ▶
+                      </button>
+                      <span className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300 ml-1">
+                        {monthLabel}: 1st to {lastDayNum}
+                        {monthHeatmapLoading && ' (loading...)'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 text-[10px] font-semibold text-gray-600 dark:text-gray-400">
+                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-red-200 border border-red-400 inline-block" /> No Data (0)</span>
+                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-200 border border-emerald-400 inline-block" /> Mid</span>
+                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-700 border border-emerald-800 inline-block" /> Large</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
+                    {MONTH_NAMES.map((mName, idx) => {
+                      const ym = `${mYr}-${String(idx + 1).padStart(2, '0')}`;
+                      const isSelected = ym === mb.monthIso;
+                      const isFuture = ym > currentMonthIso;
+                      const cnt = monthHeatmapCounts[ym] || 0;
+                      let heatClass = 'bg-gray-50 dark:bg-gray-900 text-gray-400 border-gray-200 dark:border-gray-800';
+                      if (!isFuture) {
+                        if (cnt <= 0) {
+                          heatClass = 'bg-red-100 text-red-800 border-red-300 hover:bg-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800';
+                        } else if (cnt >= yearMax * 0.5) {
+                          heatClass = 'bg-emerald-700 text-white border-emerald-800 hover:bg-emerald-800';
+                        } else {
+                          heatClass = 'bg-emerald-100 text-emerald-900 border-emerald-300 hover:bg-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-700';
+                        }
+                      }
+                      return (
+                        <button
+                          key={ym}
+                          type="button"
+                          title={`${mName} ${mYr}: ${cnt.toLocaleString()} inspections`}
+                          onClick={() => applyMonth(ym)}
+                          className={`py-1.5 px-2 rounded-lg text-center border transition-all cursor-pointer ${heatClass} ${
+                            isSelected ? 'ring-2 ring-indigo-600 ring-offset-1 shadow-xs' : ''
+                          }`}
+                        >
+                          <div className="text-[11px] font-bold leading-tight">{mName}</div>
+                          <div className="text-[10px] opacity-90 font-semibold leading-tight">
+                            {isFuture ? '—' : cnt.toLocaleString()}
+                          </div>
                         </button>
                       );
                     })}
@@ -2480,6 +2650,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                         const d = autoMailCustomStart || filterStartDate || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
                         setAutoMailCustomStart(d);
                         setAutoMailCustomEnd(d);
+                      } else if (nextWin === 'month_wise') {
+                        const mb = getMonthBoundsIso(autoMailCustomStart || filterStartDate);
+                        setAutoMailCustomStart(mb.startIso);
+                        setAutoMailCustomEnd(mb.endIso);
                       } else if (nextWin === 'custom') {
                         const b = getISTTimeWindowBounds('custom', autoMailCustomStart || filterStartDate, autoMailCustomEnd || filterEndDate);
                         setAutoMailCustomStart(b.startIso);
@@ -2514,6 +2688,28 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {autoMailWindow === 'month_wise' && (() => {
+                const mb = getMonthBoundsIso(autoMailCustomStart || filterStartDate);
+                return (
+                  <div>
+                    <label className="block text-[10px] font-semibold text-gray-500 dark:text-gray-400 mb-0.5">
+                      Auto-Mail Target Month (1st to {mb.endIso.slice(8, 10)})
+                    </label>
+                    <input
+                      type="month"
+                      value={mb.monthIso}
+                      onChange={(e) => {
+                        if (!e.target.value) return;
+                        const nextMb = getMonthBoundsIso(e.target.value);
+                        setAutoMailCustomStart(nextMb.startIso);
+                        setAutoMailCustomEnd(nextMb.endIso);
+                      }}
+                      className="w-full sm:w-56 px-3 py-1.5 text-xs border border-indigo-200 dark:border-indigo-800 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                    />
+                  </div>
+                );
+              })()}
 
               {(autoMailWindow === 'custom' || autoMailWindow === 'single_day') && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2553,7 +2749,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                 const filterBounds = getISTTimeWindowBounds(filterTimeRange, filterStartDate, filterEndDate);
                 const differsFromFilter = (
                   autoMailWindow !== filterTimeRange ||
-                  ((filterTimeRange === 'custom' || filterTimeRange === 'single_day') &&
+                  ((filterTimeRange === 'custom' || filterTimeRange === 'single_day' || filterTimeRange === 'month_wise') &&
                     (autoMailCustomStart !== filterStartDate || autoMailCustomEnd !== filterEndDate)) ||
                   autoMailTimestampMode !== filterTimestampMode
                 );

@@ -586,7 +586,7 @@ function toOptimizedPhotoFetchUrl(url: string): string {
   return url;
 }
 
-async function fetchImageAsBase64(url: string): Promise<{ base64: string; extension: 'png' | 'jpeg' } | null> {
+export async function fetchImageAsBase64(url: string): Promise<{ base64: string; extension: 'png' | 'jpeg' } | null> {
   try {
     if (!url) return null;
     if (url.startsWith('data:image/')) {

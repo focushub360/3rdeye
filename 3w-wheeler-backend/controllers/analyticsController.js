@@ -8524,3 +8524,117 @@ export const getDefectTracker = async (req, res) => {
     res.status(500).json({ success: false, message: 'Failed to generate defect tracker data' });
   }
 };
+
+/**
+ * GET /api/analytics/monthly-counts
+ * Fast MongoDB aggregation returning inspection counts per YYYY-MM (IST) for a given year.
+ */
+export const getMonthlyCounts = async (req, res) => {
+  try {
+    const { formIds, formId, year } = req.query;
+    const timestampMode = normalizeTimestampMode(req.query.timestampMode);
+    const targetYear = String(year || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 4)).slice(0, 4);
+    const rawIds = formIds || formId;
+    const selectedIds = rawIds && rawIds !== 'all'
+      ? String(rawIds).split(',').map(s => s.trim()).filter(Boolean)
+      : [];
+
+    const cacheKey = `monthly_counts_v1_${req.user?.tenantId || 'all'}_${req.user?.role || 'user'}_${selectedIds.slice().sort().join(',')}_${targetYear}_${timestampMode}`;
+    if (req.query.bypassCache !== 'true' && req.query.forceNetwork !== 'true') {
+      const cached = appCache.get(cacheKey);
+      if (cached) return res.json(cached);
+    }
+
+    const formQuery = selectedIds.length > 0
+      ? {
+          $or: [
+            { id: { $in: selectedIds } },
+            { _id: { $in: selectedIds.filter(id => mongoose.Types.ObjectId.isValid(id)) } }
+          ]
+        }
+      : (req.user?.tenantId && req.user?.role !== 'superadmin'
+          ? {
+              isDeleted: { $ne: true },
+              isActive: { $ne: false },
+              $or: [
+                { tenantId: req.user.tenantId },
+                { isGlobal: true },
+                { sharedWithTenants: req.user.tenantId },
+                { 'chassisTenantAssignments.assignedTenants': req.user.tenantId }
+              ]
+            }
+          : { isDeleted: { $ne: true }, isActive: { $ne: false } });
+
+    const forms = await Form.find(formQuery).select('_id id').lean();
+    if (!forms.length) {
+      return res.json({ success: true, data: { year: targetYear, counts: {} } });
+    }
+
+    const allFormLookupIds = [];
+    forms.forEach(f => {
+      if (f.id) allFormLookupIds.push(f.id);
+      if (f._id) {
+        allFormLookupIds.push(f._id);
+        allFormLookupIds.push(String(f._id));
+      }
+    });
+
+    const safeDate = (field) => ({ $convert: { input: field, to: 'date', onError: null, onNull: null } });
+    let tsExpr;
+    if (timestampMode === 'dispatched') {
+      tsExpr = safeDate('$dispatchedAt');
+    } else if (timestampMode === 'responsive') {
+      tsExpr = {
+        $ifNull: [
+          safeDate('$biwReview.reviewedAt'),
+          { $ifNull: [safeDate('$updatedAt'), { $ifNull: [safeDate('$submittedAt'), safeDate('$createdAt')] }] }
+        ]
+      };
+    } else {
+      tsExpr = { $ifNull: [safeDate('$submittedAt'), safeDate('$createdAt')] };
+    }
+
+    const yearStartUtc = new Date(`${targetYear}-01-01T00:00:00+05:30`);
+    const yearEndUtc = new Date(`${targetYear}-12-31T23:59:59.999+05:30`);
+
+    const agg = await Response.aggregate([
+      {
+        $match: {
+          isSectionSubmit: { $ne: true },
+          $or: [
+            { questionId: { $in: allFormLookupIds } },
+            { formId: { $in: allFormLookupIds } }
+          ]
+        }
+      },
+      {
+        $addFields: {
+          _effTs: tsExpr
+        }
+      },
+      {
+        $match: {
+          _effTs: { $gte: yearStartUtc, $lte: yearEndUtc }
+        }
+      },
+      {
+        $group: {
+          _id: { $dateToString: { format: '%Y-%m', date: '$_effTs', timezone: '+05:30' } },
+          count: { $sum: 1 }
+        }
+      }
+    ]);
+
+    const counts = {};
+    agg.forEach(row => {
+      if (row?._id) counts[row._id] = row.count;
+    });
+
+    const result = { success: true, data: { year: targetYear, counts } };
+    appCache.set(cacheKey, result, 60);
+    return res.json(result);
+  } catch (error) {
+    console.error('getMonthlyCounts error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to fetch monthly counts' });
+  }
+};

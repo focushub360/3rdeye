@@ -1,6 +1,16 @@
 import type { Question, FollowUpQuestion } from "../types";
 import * as XLSX from "xlsx-js-style";
 import JSZip from "jszip";
+import * as ExcelJSNS from "exceljs";
+import type * as ExcelJSTypes from "exceljs";
+import { apiClient } from "../api/client";
+
+const ExcelJS: typeof ExcelJSTypes =
+  (ExcelJSNS as any)?.Workbook
+    ? (ExcelJSNS as any)
+    : (ExcelJSNS as any)?.default?.Workbook
+      ? (ExcelJSNS as any).default
+      : (window as any).ExcelJS;
 
 const { utils, write } = XLSX;
 
@@ -1450,6 +1460,29 @@ function mapHeadersToQuestionIds(
       return;
     }
 
+    const suffixMatch = cleanH.match(/^(.+?)(?:\s*-\s*evidence(?:\s*photo)?|__evidence|\s*-\s*remark|__remark)$/i);
+    if (suffixMatch) {
+      const baseH = suffixMatch[1].trim();
+      const isEvidenceSuffix = /evidence/i.test(cleanH.slice(baseH.length));
+      const normBase = normalize(baseH);
+      const matchedQ = allQs.find((q) => {
+        const qId = q.id || (q as any)._id;
+        const qText = q.text || q.label || "";
+        return (
+          qId === baseH ||
+          normalize(qId) === normBase ||
+          normalize(qText) === normBase ||
+          (normBase && normBase.includes(normalize(qText))) ||
+          (normalize(qText).length > 3 && normBase.startsWith(normalize(qText)))
+        );
+      });
+      if (matchedQ) {
+        const qId = matchedQ.id || (matchedQ as any)._id;
+        colMap[colIndex] = isEvidenceSuffix ? `${qId}__evidence` : `${qId}__remark`;
+        return;
+      }
+    }
+
     const exactQ = allQs.find(
       (q) => q.id === cleanH || (q as any)._id === cleanH
     );
@@ -1526,6 +1559,7 @@ export async function parseAnswerWorkbook(
 
   let colMap: Record<number, string>;
   let dataRows: any[][];
+  let headerRowCount: number;
 
   if (isTemplateFormat) {
     colMap = {};
@@ -1533,24 +1567,59 @@ export async function parseAnswerWorkbook(
       if (id) colMap[colIdx] = String(id).trim();
     });
     dataRows = rawData.slice(2);
+    headerRowCount = 2;
   } else {
     colMap = mapHeadersToQuestionIds(row0, form);
     dataRows = rawData.slice(1);
+    headerRowCount = 1;
   }
 
   console.log(`📋 Column Mapping:`, colMap);
   console.log(`📊 Found ${dataRows.length} data rows to process.`);
 
+  // Extract any embedded worksheet images via ExcelJS (keyed by "rowIdx:colIdx" 0-based)
+  const embeddedImagesByCell = new Map<string, number>();
+  let ejWorkbookForImages: any = null;
+  if (ExcelJS) {
+    try {
+      const ejWb = new ExcelJS.Workbook();
+      await ejWb.xlsx.load(buffer);
+      const ejWs = ejWb.worksheets[0];
+      if (ejWs && typeof ejWs.getImages === "function") {
+        const imgs = ejWs.getImages();
+        if (imgs && imgs.length > 0) {
+          ejWorkbookForImages = ejWb;
+          imgs.forEach((img: any) => {
+            const tl = img?.range?.tl;
+            if (!tl) return;
+            const r = typeof tl.nativeRow === "number" ? tl.nativeRow : Math.floor(tl.row ?? 0);
+            const c = typeof tl.nativeCol === "number" ? tl.nativeCol : Math.floor(tl.col ?? 0);
+            const key = `${r}:${c}`;
+            if (!embeddedImagesByCell.has(key)) {
+              embeddedImagesByCell.set(key, Number(img.imageId));
+            }
+          });
+        }
+      }
+    } catch (imgErr) {
+      console.warn("Could not inspect embedded Excel images:", imgErr);
+    }
+  }
+  const uploadedEmbeddedCache = new Map<number, string>();
+
   const responses: any[] = [];
   const totalRows = dataRows.length;
 
-  dataRows.forEach((row, rowIndex) => {
+  for (let rowIndex = 0; rowIndex < dataRows.length; rowIndex++) {
+    const row = dataRows[rowIndex];
     onProgress?.(rowIndex, totalRows, `Processing row ${rowIndex + 1}/${totalRows}`);
 
     // Skip empty rows
     if (!row || row.every((cell) => cell === "" || cell === null || cell === undefined)) {
-      return;
+      continue;
     }
+
+    const excelRowIdx = rowIndex + headerRowCount;
 
     const singleResponse: {
       answers: { [key: string]: any };
@@ -1567,9 +1636,50 @@ export async function parseAnswerWorkbook(
       submitterContact: { email: "" },
     };
 
-    row.forEach((cellValue, colIndex) => {
+    for (let colIndex = 0; colIndex < row.length; colIndex++) {
+      let cellValue = row[colIndex];
       const id = colMap[colIndex];
-      if (!id) return;
+      if (!id) continue;
+
+      // Check for cell hyperlink target (e.g., if cell text is "View Image" or URL)
+      const cellAddr = utils.encode_cell({ r: excelRowIdx, c: colIndex });
+      const rawCell = worksheet[cellAddr];
+      const hyperlinkTarget = rawCell?.l?.Target ? String(rawCell.l.Target).trim() : "";
+      if (hyperlinkTarget && (!cellValue || String(cellValue).trim() === "-" || !String(cellValue).includes("http"))) {
+        cellValue = hyperlinkTarget;
+      }
+
+      // If cell has an embedded Excel image and no URL yet, upload the embedded image
+      const embeddedId = embeddedImagesByCell.get(`${excelRowIdx}:${colIndex}`);
+      if (
+        embeddedId !== undefined &&
+        ejWorkbookForImages &&
+        (!cellValue || String(cellValue).trim() === "-" || !isImageUrl(String(cellValue)))
+      ) {
+        try {
+          let uploadedUrl = uploadedEmbeddedCache.get(embeddedId);
+          if (!uploadedUrl) {
+            const media = ejWorkbookForImages.getImage(embeddedId);
+            if (media && media.buffer) {
+              const ext = media.extension || "png";
+              const mime = ext === "png" ? "image/png" : "image/jpeg";
+              const imgFile = new File([media.buffer], `excel_evidence_${excelRowIdx}_${colIndex}.${ext}`, {
+                type: mime,
+              });
+              const uploadRes = await apiClient.uploadFile(imgFile, "form");
+              uploadedUrl = apiClient.resolveUploadedFileUrl(uploadRes) || "";
+              if (uploadedUrl) {
+                uploadedEmbeddedCache.set(embeddedId, uploadedUrl);
+              }
+            }
+          }
+          if (uploadedUrl) {
+            cellValue = uploadedUrl;
+          }
+        } catch (uploadErr) {
+          console.warn(`Failed to upload embedded image at row ${excelRowIdx + 1}, col ${colIndex + 1}:`, uploadErr);
+        }
+      }
 
       if (id === "submitterName") {
         let nameVal = cellValue ? String(cellValue).trim() : "Excel Import";
@@ -1598,7 +1708,7 @@ export async function parseAnswerWorkbook(
           singleResponse.answers[id] = cellValue;
         }
       }
-    });
+    }
 
     // Check if submittedAt is present in answers under common keys
     if (!singleResponse.submittedAt) {
@@ -1637,7 +1747,7 @@ export async function parseAnswerWorkbook(
     singleResponse.answers = formatted.answers;
 
     responses.push(singleResponse);
-  });
+  }
 
   console.log(`✅ Parsed ${responses.length} responses successfully.`);
   onProgress?.(totalRows, totalRows, `Successfully parsed ${responses.length} responses.`);
@@ -1827,6 +1937,41 @@ export function formatAnswersForSubmission(
         } else {
           answers[question.id] = answerValue;
         }
+      }
+
+      // Attach any separate "<Question> - Evidence" column value onto the question answer
+      const rawEvidenceVal = parsedAnswers[`${question.id}__evidence`];
+      if (rawEvidenceVal !== undefined && rawEvidenceVal !== null) {
+        const evidenceStr = String(rawEvidenceVal).trim();
+        if (evidenceStr && evidenceStr !== "-") {
+          const resolvedEvidence = isImageUrl(evidenceStr)
+            ? convertGoogleDriveLink(evidenceStr)
+            : evidenceStr;
+          const currentAns = answers[question.id];
+          if (currentAns && typeof currentAns === "object" && !Array.isArray(currentAns)) {
+            const objAns = currentAns as Record<string, any>;
+            if (!objAns.evidenceUrl) objAns.evidenceUrl = resolvedEvidence;
+            if (!objAns.inspectionFileUrl) objAns.inspectionFileUrl = resolvedEvidence;
+            if (!objAns.fileUrl) objAns.fileUrl = resolvedEvidence;
+          } else if (question.type === "fileInput" || question.type === "image") {
+            if (!currentAns || currentAns === "-") {
+              answers[question.id] = resolvedEvidence;
+            }
+          } else {
+            const statusText =
+              currentAns !== undefined && currentAns !== null && String(currentAns).trim() !== "-"
+                ? String(currentAns).trim()
+                : "";
+            answers[question.id] = {
+              status: statusText,
+              inspectionStatus: statusText,
+              inspectionFileUrl: resolvedEvidence,
+              fileUrl: resolvedEvidence,
+              evidenceUrl: resolvedEvidence,
+            };
+          }
+        }
+        delete answers[`${question.id}__evidence`];
       }
     });
   });

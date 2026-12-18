@@ -1690,6 +1690,22 @@ class ApiClient {
     }>("/analytics/my-review-stats");
   }
 
+  async getMonthlyCounts(params?: {
+    year?: string | number;
+    formIds?: string[] | string;
+    timestampMode?: 'standard' | 'responsive' | 'dispatched';
+  }) {
+    const searchParams = new URLSearchParams();
+    if (params?.year) searchParams.append("year", String(params.year));
+    if (params?.timestampMode) searchParams.append("timestampMode", params.timestampMode);
+    if (params?.formIds) {
+      const f = Array.isArray(params.formIds) ? params.formIds.join(",") : params.formIds;
+      if (f) searchParams.append("formIds", f);
+    }
+    const qs = searchParams.toString();
+    return this.request<any>(`/analytics/monthly-counts${qs ? `?${qs}` : ""}`);
+  }
+
   async getDefectTracker(params?: {
     startDate?: string;
     endDate?: string;

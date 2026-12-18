@@ -8,6 +8,7 @@ export type TimePeriodKey =
   | 'last90'
   | 'this_month'
   | 'last_month'
+  | 'month_wise'
   | 'cycle_24'
   | 'single_day'
   | 'custom';
@@ -21,6 +22,7 @@ export const TIME_PERIOD_OPTIONS: Array<{ value: TimePeriodKey; label: string }>
   { value: 'last90', label: 'Last 90 Days' },
   { value: 'this_month', label: 'This Month' },
   { value: 'last_month', label: 'Last Month' },
+  { value: 'month_wise', label: 'Month Wise (1st to End)' },
   { value: 'cycle_24', label: '24th to 24th (Cycle)' },
   { value: 'single_day', label: 'Particular Date (Single Day)' },
   { value: 'custom', label: 'Custom Date Range' },
@@ -32,6 +34,23 @@ const IST_TZ = 'Asia/Kolkata';
 /** Return YYYY-MM-DD in IST for a Date (or current instant). */
 export function getIstIsoDate(date: Date = new Date()): string {
   return date.toLocaleDateString('en-CA', { timeZone: IST_TZ });
+}
+
+/** Return 1st and last day (28/29/30/31) ISO bounds for a YYYY-MM or YYYY-MM-DD string. */
+export function getMonthBoundsIso(monthOrDateIso?: string): {
+  monthIso: string;
+  startIso: string;
+  endIso: string;
+} {
+  const fallbackMonth = getIstIsoDate().slice(0, 7);
+  const m = /^(\d{4})-(\d{2})/.exec(String(monthOrDateIso || '').trim());
+  const yr = m ? Number(m[1]) : Number(fallbackMonth.slice(0, 4));
+  const mo = m ? Number(m[2]) : Number(fallbackMonth.slice(5, 7));
+  const monthIso = `${yr}-${String(mo).padStart(2, '0')}`;
+  const startIso = `${monthIso}-01`;
+  const lastDayDate = new Date(Date.UTC(yr, mo, 0));
+  const endIso = lastDayDate.toISOString().slice(0, 10);
+  return { monthIso, startIso, endIso };
 }
 
 /** Shift an ISO YYYY-MM-DD date string by deltaDays using UTC arithmetic. */
@@ -114,6 +133,10 @@ export function getISTTimeWindowBounds(
     const lastPrev = new Date(Date.UTC(yr, mo - 1, 0));
     startIso = firstPrev.toISOString().slice(0, 10);
     endIso = lastPrev.toISOString().slice(0, 10);
+  } else if (period === 'month_wise') {
+    const mb = getMonthBoundsIso(customStart || customEnd);
+    startIso = mb.startIso;
+    endIso = mb.endIso;
   } else if (period === 'cycle_24') {
     const cycleStart = dy <= 24
       ? new Date(Date.UTC(yr, mo - 2, 24))
@@ -203,6 +226,6 @@ export function mapModalRangeToDashboard(period: TimePeriodKey): string {
   if (period === 'this_month') return 'this_month';
   if (period === 'last_month') return 'last_month';
   if (period === 'cycle_24') return 'cycle_24';
-  if (period === 'single_day' || period === 'custom') return 'custom';
+  if (period === 'single_day' || period === 'custom' || period === 'month_wise') return 'custom';
   return 'all';
 }

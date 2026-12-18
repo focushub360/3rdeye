@@ -16,7 +16,8 @@ import {
   getOverallAnalytics,
   getQualitySummary,
   getInspectorActivityHistory,
-  getDefectTracker
+  getDefectTracker,
+  getMonthlyCounts
 } from '../controllers/analyticsController.js';
 import { authenticate, adminOnly, superAdminOnly, inspectorOrAdmin, authenticateGuest } from '../middleware/auth.js';
 import { addTenantFilter } from '../middleware/tenantIsolation.js';
@@ -68,6 +69,7 @@ router.get('/my-review-stats', inspectorOrAdmin, cacheMiddleware(60), getMyRevie
 router.get('/performance-table', inspectorOrAdmin, cacheMiddleware(60), getPerformanceTable);
 router.get('/quality-summary', inspectorOrAdmin, getQualitySummary);
 router.get('/defect-tracker', inspectorOrAdmin, getDefectTracker);
+router.get('/monthly-counts', inspectorOrAdmin, getMonthlyCounts);
 router.get('/inspector-activity-history', superAdminOnly, getInspectorActivityHistory);
 
 export default router;
