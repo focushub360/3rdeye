@@ -166,16 +166,23 @@ export const deleteAutoSendConfig = async (req, res) => {
 export const getAutoSendOverview = async (req, res) => {
   try {
     const { id } = req.params;
-    const limit = Math.min(Number(req.query.limit) || 25, 100);
+    const limit = Math.min(Number(req.query.limit) || 50, 150);
+    const showAllAcrossLogin = !id || id === 'all' || req.query.scope === 'all';
 
-    // 1. Sent mails so far (for this form if id provided, plus global recent if id === 'all')
-    const historyFilter = id && id !== 'all' ? { formId: id } : {};
-    const rawHistory = await AutoSendHistory.find(historyFilter)
-      .sort({ sentAt: -1 })
-      .limit(limit)
-      .lean();
+    // 1. Sent mails + live queued/sending dispatches across all logins (or for form if scoped)
+    const baseHistoryFilter = !showAllAcrossLogin && id ? { formId: id } : {};
+    const [rawHistory, rawLiveQueue] = await Promise.all([
+      AutoSendHistory.find({ ...baseHistoryFilter, status: { $in: ['success', 'failed'] } })
+        .sort({ sentAt: -1 })
+        .limit(limit)
+        .lean(),
+      AutoSendHistory.find({ ...baseHistoryFilter, status: { $in: ['queued', 'sending'] } })
+        .sort({ sentAt: -1 })
+        .limit(50)
+        .lean()
+    ]);
 
-    const histFormIds = [...new Set(rawHistory.map(h => String(h.formId || '')).filter(Boolean))];
+    const histFormIds = [...new Set([...rawHistory, ...rawLiveQueue].map(h => String(h.formId || '')).filter(Boolean))];
     const titleLookupDocs = histFormIds.length > 0
       ? await Form.find({
           $or: [
@@ -190,13 +197,15 @@ export const getAutoSendOverview = async (req, res) => {
       if (d._id) formTitleMap.set(String(d._id), d.title);
     }
 
-    const sentHistory = rawHistory.map((h) => ({
+    const mapHistoryRow = (h) => ({
       ...h,
       formTitle: h.formTitle || formTitleMap.get(String(h.formId || '')) || 'Report Mail',
       errorMessage: h.errorMessage || h.details?.error || ''
-    }));
+    });
+    const sentHistory = rawHistory.map(mapHistoryRow);
+    const liveQueue = rawLiveQueue.map(mapHistoryRow);
 
-    // 2. Queued automations (all forms with active or scheduled autoSendConfig)
+    // 2. Queued automations (all forms across all logins with active or scheduled autoSendConfig)
     const queuedForms = await Form.find({
       'autoSendConfig.enabled': true,
       isDeleted: { $ne: true }
@@ -218,6 +227,7 @@ export const getAutoSendOverview = async (req, res) => {
       nextScheduledTime: f.autoSendConfig?.nextScheduledTime || null,
       lastSentAt: f.autoSendConfig?.lastSent || f.autoSendConfig?.lastSentAt || null,
       status: f.autoSendConfig?.status || 'active',
+      formIds: Array.isArray(f.autoSendConfig?.formIds) ? f.autoSendConfig.formIds : [],
       recipients: Array.isArray(f.autoSendConfig?.recipients) ? f.autoSendConfig.recipients : []
     }));
 
@@ -225,6 +235,7 @@ export const getAutoSendOverview = async (req, res) => {
       success: true,
       data: {
         sentHistory,
+        liveQueue,
         queue
       }
     });

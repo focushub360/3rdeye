@@ -277,7 +277,7 @@ const FormSchema = new mongoose.Schema({
     frequency: { type: String, enum: ['daily', 'weekly', 'monthly', 'hourly'], default: 'daily' },
     dateWindow: {
       type: String,
-      enum: ['today', 'yesterday', 'last7', 'last30', 'last60', 'last90', 'this_month', 'last_month', 'cycle_24', 'single_day', 'custom', 'all'],
+      enum: ['today', 'yesterday', 'last7', 'last30', 'last60', 'last90', 'this_month', 'last_month', 'month_wise', 'cycle_24', 'single_day', 'custom', 'all'],
       default: 'yesterday'
     },
     reportWindow: { type: String, default: 'yesterday' },

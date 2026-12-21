@@ -34,7 +34,7 @@ const autoSendHistorySchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['success', 'failed'],
+    enum: ['queued', 'sending', 'success', 'failed'],
     required: true
   },
   errorMessage: {

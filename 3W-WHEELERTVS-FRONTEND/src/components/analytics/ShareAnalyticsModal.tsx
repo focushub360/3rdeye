@@ -21,7 +21,9 @@ import {
   FileText,
   Layers,
   Eye,
-  Clock
+  Clock,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import * as XLSX from 'xlsx-js-style';
 import { apiClient } from '../../api/client';
@@ -469,17 +471,21 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
     }
   };
   const [autoSendQueue, setAutoSendQueue] = useState<any[]>([]);
+  const [autoSendLiveQueue, setAutoSendLiveQueue] = useState<any[]>([]);
   const [autoSendSentHistory, setAutoSendSentHistory] = useState<any[]>([]);
   const [loadingAutoSendOverview, setLoadingAutoSendOverview] = useState(false);
   const [autoSendActivityTab, setAutoSendActivityTab] = useState<'queue' | 'sent'>('queue');
+  const [isFullscreenModal, setIsFullscreenModal] = useState(false);
+  const [selectedMailInfo, setSelectedMailInfo] = useState<any | null>(null);
 
   const loadAutoSendOverview = async () => {
     setLoadingAutoSendOverview(true);
     try {
-      const res: any = await apiClient.getAutoSendOverview(formId || 'all', 25);
+      const res: any = await apiClient.getAutoSendOverview('all', 50);
       const data = res?.data || res;
       if (data) {
         setAutoSendQueue(Array.isArray(data.queue) ? data.queue : []);
+        setAutoSendLiveQueue(Array.isArray(data.liveQueue) ? data.liveQueue : []);
         setAutoSendSentHistory(Array.isArray(data.sentHistory) ? data.sentHistory : []);
       }
     } catch {
@@ -488,6 +494,14 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       setLoadingAutoSendOverview(false);
     }
   };
+
+  useEffect(() => {
+    if (!isOpen || autoSendLiveQueue.length === 0) return;
+    const t = setInterval(() => {
+      loadAutoSendOverview();
+    }, 2500);
+    return () => clearInterval(t);
+  }, [isOpen, autoSendLiveQueue.length]);
 
   const handleDeleteAutoSchedule = async (targetFormId?: string) => {
     const idToDelete = targetFormId || formId;
@@ -643,7 +657,11 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         includeExcel: true,
         includeLink: false,
         customMessage: customMessage.trim(),
-        formIds: filterFormIds.length > 0 ? filterFormIds : (Array.isArray(formIds) ? formIds : []),
+        formIds: filterFormIds.length > 0
+          ? filterFormIds
+          : (Array.isArray(formIds) && formIds.length > 0
+              ? formIds
+              : availableFormsList.map(f => f.id).filter(Boolean)),
         recipients: validRecipients
       });
       setAutoMailEnabled(enableFlag);
@@ -693,7 +711,11 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           includeExcel: true,
           includeLink: false,
           customMessage: customMessage.trim(),
-          formIds: filterFormIds.length > 0 ? filterFormIds : (Array.isArray(formIds) ? formIds : []),
+          formIds: filterFormIds.length > 0
+          ? filterFormIds
+          : (Array.isArray(formIds) && formIds.length > 0
+              ? formIds
+              : availableFormsList.map(f => f.id).filter(Boolean)),
           recipients: validRecipients
         });
       }
@@ -1462,8 +1484,12 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-[95vw] max-w-6xl max-h-[92vh] flex flex-col border border-gray-100 dark:border-gray-700 overflow-hidden">
+    <div className={`fixed inset-0 bg-black/60 z-50 flex items-center justify-center ${isFullscreenModal ? 'p-0' : 'p-2 sm:p-4'} animate-in fade-in duration-200`}>
+      <div className={`bg-white dark:bg-gray-800 shadow-2xl flex flex-col border border-gray-100 dark:border-gray-700 overflow-hidden transition-all ${
+        isFullscreenModal
+          ? 'w-screen h-screen max-w-none max-h-screen rounded-none'
+          : 'w-[97vw] max-w-7xl h-[94vh] max-h-[94vh] rounded-2xl'
+      }`}>
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4.5 border-b border-gray-200 dark:border-gray-700 bg-slate-50/80 dark:bg-gray-800/80">
           <div className="flex items-center gap-3.5">
@@ -1479,12 +1505,23 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-2 hover:bg-gray-200/60 dark:hover:bg-gray-700 rounded-xl transition-colors text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setIsFullscreenModal(v => !v)}
+              title={isFullscreenModal ? 'Exit Fullscreen Mail Screen' : 'Expand to Fullscreen Mail Screen'}
+              className="p-2 hover:bg-gray-200/60 dark:hover:bg-gray-700 rounded-xl transition-colors text-gray-600 hover:text-indigo-600 dark:text-gray-300 dark:hover:text-indigo-400 inline-flex items-center gap-1.5 text-xs font-semibold"
+            >
+              {isFullscreenModal ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              <span className="hidden sm:inline">{isFullscreenModal ? 'Restore' : 'Big Screen'}</span>
+            </button>
+            <button
+              onClick={onClose}
+              className="p-2 hover:bg-gray-200/60 dark:hover:bg-gray-700 rounded-xl transition-colors text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Guaranteed Automated Delivery Notice */}
@@ -2932,7 +2969,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
                     }`}
                 >
-                  Mail in Queue ({autoSendQueue.length})
+                  Mail in Queue ({autoSendLiveQueue.length + autoSendQueue.length})
                 </button>
                 <button
                   type="button"
@@ -2956,12 +2993,47 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
             </div>
 
             {autoSendActivityTab === 'queue' ? (
-              autoSendQueue.length === 0 ? (
+              (autoSendLiveQueue.length === 0 && autoSendQueue.length === 0) ? (
                 <div className="text-xs text-gray-500 dark:text-gray-400 py-3 text-center">
-                  No active automations in queue.
+                  No active automations or sending mails in queue.
                 </div>
               ) : (
-                <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {autoSendLiveQueue.map((lq, lIdx) => (
+                    <div
+                      key={lq._id || `live-${lIdx}`}
+                      className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 font-bold text-gray-900 dark:text-gray-100 truncate">
+                          <Loader2 className="w-3.5 h-3.5 text-amber-600 animate-spin shrink-0" />
+                          <span className="truncate">{lq.formTitle || 'Report Mail'}</span>
+                          {lq.recipient && (
+                            <span className="text-[11px] font-normal text-indigo-700 dark:text-indigo-300 truncate">
+                              • {lq.recipient}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-gray-600 dark:text-gray-400 truncate mt-0.5">
+                          Live Dispatch • {lq.status === 'sending' ? 'Sending now via SMTP...' : 'Waiting in queue...'}
+                          {lq.details?.attachmentCount ? ` • ${lq.details.attachmentCount} attachment(s)` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300">
+                          {lq.status}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMailInfo({ kind: 'history', item: lq })}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-[11px] font-bold"
+                        >
+                          <Info className="w-3 h-3" />
+                          View Info
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                   {autoSendQueue.map((q) => {
                     const qWindow = (q.reportWindow || 'yesterday') as TimePeriodKey;
                     const qRecips = Array.isArray(q.recipients)
@@ -2987,6 +3059,15 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                           )}
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedMailInfo({ kind: 'queue', item: q })}
+                            title="View full mail & schedule info"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-[11px] font-bold"
+                          >
+                            <Info className="w-3 h-3" />
+                            View Info
+                          </button>
                           <button
                             type="button"
                             disabled={autoMailSaving || Boolean(autoMailRunningNow)}
@@ -3018,7 +3099,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                 No sent mails recorded yet.
               </div>
             ) : (
-              <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
                 {autoSendSentHistory.map((h, idx) => (
                   <div
                     key={h._id || idx}
@@ -3044,16 +3125,109 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                         {(h.errorMessage || h.details?.error) ? ` • ${h.errorMessage || h.details?.error}` : ''}
                       </div>
                     </div>
-                    <span
-                      className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${h.status === 'failed'
-                        ? 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
-                        : 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
-                        }`}
-                    >
-                      {h.status || 'sent'}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${h.status === 'failed'
+                          ? 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                          : 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                      >
+                        {h.status || 'sent'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMailInfo({ kind: 'history', item: h })}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-[11px] font-bold"
+                      >
+                        <Info className="w-3 h-3" />
+                        View Info
+                      </button>
+                    </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {selectedMailInfo && (
+              <div className="fixed inset-0 z-[70] bg-black/50 flex items-center justify-center p-4" onClick={() => setSelectedMailInfo(null)}>
+                <div
+                  className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 w-full max-w-xl p-5 space-y-3"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between border-b border-gray-200 dark:border-gray-700 pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <Mail className="w-4 h-4 text-indigo-600" />
+                      <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                        Mail Details
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMailInfo(null)}
+                      className="p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  {selectedMailInfo.kind === 'queue' ? (() => {
+                    const q = selectedMailInfo.item;
+                    const qRecips = Array.isArray(q.recipients) ? q.recipients : [];
+                    return (
+                      <div className="space-y-2 text-xs text-gray-700 dark:text-gray-300">
+                        <div><strong>Form:</strong> {q.formTitle}</div>
+                        <div><strong>Status:</strong> <span className="uppercase font-bold text-indigo-600">{q.status || 'active'}</span></div>
+                        <div><strong>Schedule:</strong> {q.frequency} at {q.scheduleTime} IST</div>
+                        <div><strong>Report Window:</strong> {formatWindowSummary((q.reportWindow || 'yesterday') as TimePeriodKey, q.customStartDate, q.customEndDate)}</div>
+                        <div><strong>Timestamp Mode:</strong> {q.timestampMode || 'standard'}</div>
+                        {q.nextScheduledTime && (
+                          <div><strong>Next Run:</strong> {new Date(q.nextScheduledTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</div>
+                        )}
+                        {q.lastSentAt && (
+                          <div><strong>Last Sent:</strong> {new Date(q.lastSentAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</div>
+                        )}
+                        <div><strong>Included Forms:</strong> {Array.isArray(q.formIds) && q.formIds.length > 0 ? `${q.formIds.length} selected form(s)` : 'All accessible forms'}</div>
+                        <div>
+                          <strong>Recipients ({qRecips.length}):</strong>
+                          <div className="mt-1 max-h-28 overflow-y-auto bg-gray-50 dark:bg-gray-800 p-2 rounded-lg space-y-0.5">
+                            {qRecips.map((r: any, i: number) => (
+                              <div key={i} className="truncate">{r.type === 'email_cc' ? 'CC: ' : 'To: '}{r.value}</div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })() : (() => {
+                    const h = selectedMailInfo.item;
+                    return (
+                      <div className="space-y-2 text-xs text-gray-700 dark:text-gray-300">
+                        <div><strong>Form:</strong> {h.formTitle || 'Report Mail'}</div>
+                        <div><strong>Recipient:</strong> {h.recipient || '-'}</div>
+                        <div><strong>Channel / Role:</strong> {h.type === 'email_cc' ? 'CC Email' : (h.type || 'email')}</div>
+                        <div><strong>Status:</strong> <span className={`uppercase font-bold ${h.status === 'failed' ? 'text-red-600' : 'text-emerald-600'}`}>{h.status || 'sent'}</span></div>
+                        {h.sentAt && (
+                          <div><strong>Timestamp:</strong> {new Date(h.sentAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</div>
+                        )}
+                        {h.reportWindow && <div><strong>Report Window:</strong> {h.reportWindow}</div>}
+                        {h.dataRangeLabel && <div><strong>Data Range:</strong> {h.dataRangeLabel}</div>}
+                        {Array.isArray(h.details?.attachments) && h.details.attachments.length > 0 && (
+                          <div>
+                            <strong>Attachments ({h.details.attachments.length}):</strong>
+                            <div className="mt-1 bg-gray-50 dark:bg-gray-800 p-2 rounded-lg space-y-0.5">
+                              {h.details.attachments.map((att: string, i: number) => (
+                                <div key={i} className="truncate">• {att}</div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {(h.errorMessage || h.details?.error) && (
+                          <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300">
+                            <strong>Error:</strong> {h.errorMessage || h.details?.error}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
               </div>
             )}
           </div>

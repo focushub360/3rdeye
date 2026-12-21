@@ -120,6 +120,22 @@ const getWindowBoundsUTC = (dateWindow = 'yesterday', customStartDate = '', cust
       : new Date(Date.UTC(y, m, 24, 0, 0, 0, 0) - IST_OFFSET_MS);
     return makeRange(start, endTodayUtc);
   }
+  if (dateWindow === 'month_wise') {
+    if (customStartDate) {
+      const mbStart = parseYmd(customStartDate);
+      const mbEnd = parseYmd(customEndDate || customStartDate);
+      if (mbStart && mbEnd) {
+        const sIso = `${mbStart.y}-${String(mbStart.mo + 1).padStart(2, '0')}-01`;
+        const lastDay = new Date(Date.UTC(mbEnd.y, mbEnd.mo + 1, 0)).getUTCDate();
+        const eIso = `${mbEnd.y}-${String(mbEnd.mo + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+        const customBounds = parseIstYmdBoundsUTC(sIso, eIso);
+        if (customBounds) return customBounds;
+      }
+    }
+    const start = new Date(Date.UTC(y, m, 1, 0, 0, 0, 0) - IST_OFFSET_MS);
+    const end = new Date(Date.UTC(y, m + 1, 0, 23, 59, 59, 999) - IST_OFFSET_MS);
+    return makeRange(start, end);
+  }
   if ((dateWindow === 'custom' || dateWindow === 'single_day') && customStartDate) {
     const customBounds = parseIstYmdBoundsUTC(
       customStartDate,
@@ -183,25 +199,32 @@ const fetchResponsesForWindow = async (fIds, start, end, timestampMode = 'standa
     .filter(Boolean);
 };
 
+const buildAutoSendFormQuery = (form, targetFormIds) => {
+  const hasExplicitIds = Array.isArray(targetFormIds) && targetFormIds.length > 0;
+  if (hasExplicitIds) {
+    return {
+      $or: [
+        { id: { $in: targetFormIds } },
+        { _id: { $in: targetFormIds.filter(x => /^[0-9a-fA-F]{24}$/.test(String(x))) } }
+      ],
+      isDeleted: { $ne: true }
+    };
+  }
+  return {
+    isDeleted: { $ne: true },
+    isActive: { $ne: false },
+    $or: [
+      { tenantId: form.tenantId },
+      { isGlobal: true },
+      { sharedWithTenants: form.tenantId },
+      { 'chassisTenantAssignments.assignedTenants': form.tenantId }
+    ]
+  };
+};
+
 const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, customStartDate = '', customEndDate = '', timestampMode = 'standard') => {
   const { start, end, label } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
-  const hasExplicitIds = Array.isArray(targetFormIds) && targetFormIds.length > 0;
-
-  const formQuery = hasExplicitIds
-    ? {
-        $or: [
-          { id: { $in: targetFormIds } },
-          { _id: { $in: targetFormIds.filter(x => /^[0-9a-fA-F]{24}$/.test(String(x))) } }
-        ],
-        isDeleted: { $ne: true }
-      }
-    : {
-        $or: [
-          { tenantId: form.tenantId },
-          { sharedWithTenants: form.tenantId }
-        ],
-        isDeleted: { $ne: true }
-      };
+  const formQuery = buildAutoSendFormQuery(form, targetFormIds);
 
   const forms = await Form.find(formQuery).select('id _id title').lean();
 
@@ -476,19 +499,7 @@ const fetchPhotoBase64 = async (url) => {
 
 const collectFormDefectData = async (form, targetFormIds, dateWindow, customStartDate = '', customEndDate = '', timestampMode = 'standard') => {
   const { start, end, label } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
-  const hasExplicitIds = Array.isArray(targetFormIds) && targetFormIds.length > 0;
-  const formQuery = hasExplicitIds
-    ? {
-        $or: [
-          { id: { $in: targetFormIds } },
-          { _id: { $in: targetFormIds.filter(x => /^[0-9a-fA-F]{24}$/.test(String(x))) } }
-        ],
-        isDeleted: { $ne: true }
-      }
-    : {
-        $or: [{ tenantId: form.tenantId }, { sharedWithTenants: form.tenantId }],
-        isDeleted: { $ne: true }
-      };
+  const formQuery = buildAutoSendFormQuery(form, targetFormIds);
 
   const forms = await Form.find(formQuery)
     .select('id _id title tenantId isChildForm sections followUpQuestions')

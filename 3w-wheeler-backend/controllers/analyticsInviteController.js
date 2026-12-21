@@ -318,10 +318,45 @@ export const sendAnalyticsInvites = async (req, res) => {
       );
     }
 
+    // Pre-create queued AutoSendHistory records so live Mail in Queue shows all 7-8+ mails immediately
+    const preQueuedMap = new Map();
+    const preQueueDocs = [];
+    for (const inv of targetEmailInvites) {
+      const meta = primaryOtpMap.get(inv) || { email: inv.email ? inv.email.toLowerCase().trim() : null };
+      if (channels.includes('email') && meta.email) {
+        const doc = {
+          _id: new mongoose.Types.ObjectId(),
+          formId: canonicalFormId,
+          formTitle: form.title || 'Report Mail',
+          tenantId: form.tenantId,
+          type: 'email',
+          recipient: meta.email,
+          status: 'queued',
+          errorMessage: '',
+          details: {
+            includePdf,
+            includeLink,
+            attachmentCount: (excelAttachment ? 1 : 0) + parsedExtraAttachments.length,
+            attachments: [
+              ...(excelAttachment?.fileName ? [excelAttachment.fileName] : []),
+              ...parsedExtraAttachments.map(a => a.fileName).filter(Boolean)
+            ]
+          }
+        };
+        preQueueDocs.push(doc);
+        preQueuedMap.set(`${inv.email || ''}::email`, doc._id);
+      }
+    }
+    if (preQueueDocs.length > 0) {
+      await AutoSendHistory.insertMany(preQueueDocs, { ordered: false }).catch(err =>
+        console.warn('Could not insert pre-queued history:', err.message)
+      );
+    }
+
     const dispatchAllInvites = async () => {
       const dispatchResults = [];
       const historyDocs = [];
-      const batchSize = 10;
+      const batchSize = 3;
       for (let i = 0; i < targetEmailInvites.length; i += batchSize) {
         const batch = targetEmailInvites.slice(i, i + batchSize);
         const batchPromises = batch.map(async (inviteData, batchIdx) => {
@@ -337,6 +372,10 @@ export const sendAnalyticsInvites = async (req, res) => {
           let emailError = null;
 
           if (channels.includes('email') && email) {
+            const preId = preQueuedMap.get(`${inviteData.email || ''}::email`);
+            if (preId) {
+              await AutoSendHistory.updateOne({ _id: preId }, { $set: { status: 'sending' } }).catch(() => {});
+            }
             const relevantCc = isFirstPrimary
               ? uniqueCcEmails.filter(c => c.toLowerCase() !== email.toLowerCase())
               : [];
@@ -360,16 +399,30 @@ export const sendAnalyticsInvites = async (req, res) => {
               emailError = mailResult.error;
               console.error(`❌ Automated email failed for ${email}:`, emailError);
             }
-            historyDocs.push({
-              formId: canonicalFormId,
-              formTitle: form.title || 'Report Mail',
-              tenantId: form.tenantId,
-              type: 'email',
-              recipient: email,
-              status: emailSent ? 'success' : 'failed',
-              errorMessage: emailError || '',
-              details: { includePdf, includeLink, error: emailError || undefined }
-            });
+            if (preId) {
+              await AutoSendHistory.updateOne(
+                { _id: preId },
+                {
+                  $set: {
+                    status: emailSent ? 'success' : 'failed',
+                    errorMessage: emailError || '',
+                    sentAt: new Date(),
+                    'details.error': emailError || undefined
+                  }
+                }
+              ).catch(() => {});
+            } else {
+              historyDocs.push({
+                formId: canonicalFormId,
+                formTitle: form.title || 'Report Mail',
+                tenantId: form.tenantId,
+                type: 'email',
+                recipient: email,
+                status: emailSent ? 'success' : 'failed',
+                errorMessage: emailError || '',
+                details: { includePdf, includeLink, error: emailError || undefined }
+              });
+            }
           }
 
           if (channels.includes('whatsapp') && phone) {
