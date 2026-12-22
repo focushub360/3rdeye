@@ -222,6 +222,23 @@ const buildAutoSendFormQuery = (form, targetFormIds) => {
   };
 };
 
+const DEFECT_ANSWER_TOKENS = new Set(['rework', 'reworked', 'rework 1', 'rework 2', 'not ok', 'ng', 'rejected', 'fail', 'failed', 'defect']);
+
+const hasDefectInResponseAnswers = (r) => {
+  const st = String(r?.status || '').toLowerCase();
+  if (r?.hasDefectInAnswers === true || st.includes('rework')) return true;
+  const ansObj = r?.answers instanceof Map ? Object.fromEntries(r.answers) : (r?.answers || {});
+  for (const [k, v] of Object.entries(ansObj)) {
+    if (!v || k === 'chassis_number' || k === 'chassis') continue;
+    const token = typeof v === 'object' && v.status
+      ? String(v.status).trim().toLowerCase()
+      : (typeof v === 'string' ? v.trim().toLowerCase() : '');
+    if (DEFECT_ANSWER_TOKENS.has(token)) return true;
+    if (typeof v === 'object' && Array.isArray(v.defects) && v.defects.length > 0) return true;
+  }
+  return false;
+};
+
 const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, customStartDate = '', customEndDate = '', timestampMode = 'standard') => {
   const { start, end, label } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
   const formQuery = buildAutoSendFormQuery(form, targetFormIds);
@@ -235,13 +252,18 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, custom
   const wsSum = wb.addWorksheet('Summary');
   wsSum.columns = [
     { width: 32 },
-    { width: 18 },
+    { width: 15 },
+    { width: 13 },
+    { width: 13 },
+    { width: 13 },
+    { width: 13 },
+    { width: 14 },
     { width: 14 },
     { width: 14 },
     { width: 14 },
     { width: 14 }
   ];
-  wsSum.mergeCells('A1:F1');
+  wsSum.mergeCells('A1:K1');
   const titleCell = wsSum.getCell('A1');
   titleCell.value = `Daily Inspection Summary (${label})`;
   titleCell.font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
@@ -250,7 +272,19 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, custom
   wsSum.getRow(1).height = 24;
 
   const sumHdr = wsSum.getRow(3);
-  ['Location / Form', 'Total Inspection', 'Direct Ok', 'Rework', 'Rejected', 'Dispatched'].forEach((h, i) => {
+  [
+    'Location / Form',
+    'Total Checked',
+    'Direct Ok',
+    'Rework',
+    'Rejected',
+    'Pass Rate %',
+    'Dispatched',
+    'TVS Accepted',
+    'TVS Rework',
+    'BIW Accepted',
+    'BIW Rework'
+  ].forEach((h, i) => {
     const c = sumHdr.getCell(i + 1);
     c.value = h;
     c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
@@ -258,6 +292,8 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, custom
     c.alignment = { horizontal: i === 0 ? 'left' : 'center', vertical: 'center' };
   });
   let sumRowIdx = 4;
+  let grandTotal = 0, grandOk = 0, grandRew = 0, grandRej = 0, grandDisp = 0;
+  let grandTvsOk = 0, grandTvsRew = 0, grandBiwOk = 0, grandBiwRew = 0;
 
   for (const f of forms) {
     const fIds = [f.id, f._id?.toString()].filter(Boolean);
@@ -266,19 +302,28 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, custom
       start,
       end,
       timestampMode,
-      'status hasDefectInAnswers isDispatched submittedBy createdAt'
+      'answers status hasDefectInAnswers isDispatched submittedBy createdAt'
     );
 
     let directOk = 0, rework = 0, rejected = 0, dispatched = 0;
+    let tvsOk = 0, tvsRew = 0, biwOk = 0, biwRew = 0;
     const byInspector = new Map();
     for (const r of resps) {
       const st = String(r.status || '').toLowerCase();
       const isRej = st === 'rejected';
-      const isRew = !isRej && (r.hasDefectInAnswers === true || st.includes('rework'));
+      const isRew = !isRej && hasDefectInResponseAnswers(r);
       if (isRej) rejected++;
       else if (isRew) rework++;
       else directOk++;
       if (r.isDispatched) dispatched++;
+
+      const biwSt = String(r.biwReview?.status || '').trim().toLowerCase();
+      if (biwSt === 'accepted') biwOk++;
+      else if (biwSt === 'rework' || biwSt === 'reworked') biwRew++;
+
+      const tvsSt = String(r.tvsReview?.reviewOption || r.tvsReview?.status || r.review?.reviewOption || r.review?.status || '').trim().toLowerCase();
+      if (tvsSt === 'accepted') tvsOk++;
+      else if (tvsSt === 'rework' || tvsSt === 'reworked') tvsRew++;
 
       const insp = r.submittedBy || 'Unknown';
       if (!byInspector.has(insp)) {
@@ -292,8 +337,19 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, custom
       if (r.isDispatched) row.dispatched++;
     }
 
+    grandTotal += resps.length;
+    grandOk += directOk;
+    grandRew += rework;
+    grandRej += rejected;
+    grandDisp += dispatched;
+    grandTvsOk += tvsOk;
+    grandTvsRew += tvsRew;
+    grandBiwOk += biwOk;
+    grandBiwRew += biwRew;
+
+    const passRate = resps.length > 0 ? `${Math.round((directOk / resps.length) * 1000) / 10}%` : '0%';
     const sr = wsSum.getRow(sumRowIdx++);
-    [f.title, resps.length, directOk, rework, rejected, dispatched].forEach((val, idx) => {
+    [f.title, resps.length, directOk, rework, rejected, passRate, dispatched, tvsOk, tvsRew, biwOk, biwRew].forEach((val, idx) => {
       const cell = sr.getCell(idx + 1);
       cell.value = val;
       cell.alignment = { horizontal: idx === 0 ? 'left' : 'center', vertical: 'center' };
@@ -342,6 +398,16 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, custom
       }
     }
   }
+
+  const grandPassRate = grandTotal > 0 ? `${Math.round((grandOk / grandTotal) * 1000) / 10}%` : '0%';
+  const totRow = wsSum.getRow(sumRowIdx);
+  ['TOTAL', grandTotal, grandOk, grandRew, grandRej, grandPassRate, grandDisp, grandTvsOk, grandTvsRew, grandBiwOk, grandBiwRew].forEach((val, idx) => {
+    const cell = totRow.getCell(idx + 1);
+    cell.value = val;
+    cell.font = { bold: true, size: 10, color: { argb: 'FF1E3A8A' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDBEAFE' } };
+    cell.alignment = { horizontal: idx === 0 ? 'left' : 'center', vertical: 'center' };
+  });
 
   const rawBuf = await wb.xlsx.writeBuffer();
   const buf = Buffer.from(rawBuf);
@@ -573,7 +639,7 @@ const collectFormDefectData = async (form, targetFormIds, dateWindow, customStar
       dEff.total++;
       const st = String(r.status || '').toLowerCase();
       const isRej = st === 'rejected';
-      const isRew = !isRej && (r.hasDefectInAnswers === true || st.includes('rework'));
+      const isRew = !isRej && hasDefectInResponseAnswers(r);
       if (isRej) dEff.rejected++;
       else if (!isRew) dEff.directOk++;
       if (r.isDispatched) dEff.dispatched++;
