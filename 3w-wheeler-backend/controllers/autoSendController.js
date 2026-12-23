@@ -10,7 +10,9 @@ export const updateAutoSendConfig = async (req, res) => {
 
     const searchConds = [{ id: id }];
     if (mongoose.Types.ObjectId.isValid(id)) searchConds.push({ _id: id });
-    const form = await Form.findOne({ $or: searchConds });
+    const form = await Form.findOne({ $or: searchConds })
+      .select('_id id tenantId title autoSendConfig')
+      .lean();
     if (!form) {
       return res.status(404).json({
         success: false,
@@ -30,8 +32,8 @@ export const updateAutoSendConfig = async (req, res) => {
     const timestampMode = autoSendConfig.timestampMode || form.autoSendConfig?.timestampMode || 'standard';
     const sendImmediately = autoSendConfig.sendImmediately === true;
 
-    form.autoSendConfig = {
-      ...form.autoSendConfig,
+    const nextConfig = {
+      ...(form.autoSendConfig || {}),
       ...autoSendConfig,
       scheduleTime,
       frequency,
@@ -43,11 +45,16 @@ export const updateAutoSendConfig = async (req, res) => {
       nextScheduledTime: autoSendConfig.enabled ? computeNextISTRun(scheduleTime, new Date(), frequency) : null
     };
 
-    await form.save();
+    await Form.updateOne(
+      { _id: form._id },
+      { $set: { autoSendConfig: nextConfig } }
+    );
 
     if (sendImmediately && autoSendConfig.enabled) {
       console.log(`[AUTOSEND] Immediate send requested for form ${id}`);
-      processAutoSend(form).catch(err => console.error('[AUTOSEND] Immediate send failed:', err));
+      Form.findById(form._id).then((fullForm) => {
+        if (fullForm) return processAutoSend(fullForm);
+      }).catch(err => console.error('[AUTOSEND] Immediate send failed:', err));
     }
 
     res.status(200).json({
@@ -55,7 +62,7 @@ export const updateAutoSendConfig = async (req, res) => {
       message: autoSendConfig.enabled
         ? `Auto-Mail scheduled (${frequency}) at ${scheduleTime} IST`
         : 'Auto-Mail schedule paused',
-      data: form.autoSendConfig
+      data: nextConfig
     });
   } catch (error) {
     console.error('Update AutoSend config error:', error);

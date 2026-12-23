@@ -670,7 +670,37 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       setAutoMailSavedRecipients(validRecipients);
       recordFrequentEmails(validRecipients.map(r => ({ type: r.type, email: r.value })));
       const savedBounds = getISTTimeWindowBounds(autoMailWindow, autoMailCustomStart, autoMailCustomEnd);
-      await loadAutoSendOverview();
+      const savedFormIds = filterFormIds.length > 0
+        ? filterFormIds
+        : (Array.isArray(formIds) && formIds.length > 0
+            ? formIds
+            : availableFormsList.map(f => f.id).filter(Boolean));
+      const optimisticQueueItem = {
+        formId,
+        formTitle: availableFormsList.find(f => f.id === formId)?.title || formTitle || 'Scheduled Report',
+        enabled: enableFlag,
+        frequency: autoMailFrequency,
+        scheduleTime: autoMailTime,
+        reportWindow: autoMailWindow,
+        customStartDate: autoMailCustomStart,
+        customEndDate: autoMailCustomEnd,
+        timestampMode: autoMailTimestampMode,
+        nextScheduledTime: res?.data?.nextScheduledTime || null,
+        status: enableFlag ? 'active' : 'paused',
+        formIds: savedFormIds,
+        recipients: validRecipients
+      };
+      setAutoSendQueue(prev => {
+        if (!enableFlag) return prev.filter(q => q.formId !== formId);
+        const idx = prev.findIndex(q => q.formId === formId);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], ...optimisticQueueItem };
+          return next;
+        }
+        return [optimisticQueueItem, ...prev];
+      });
+      loadAutoSendOverview();
       showToast(
         enableFlag
           ? `Auto-Mail scheduled (${autoMailFrequency}) at ${autoMailTime} IST • ${savedBounds.rangeLabel}`
