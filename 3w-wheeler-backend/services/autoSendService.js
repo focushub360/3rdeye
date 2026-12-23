@@ -506,12 +506,183 @@ const buildScheduledAttendanceBuffer = async (tenantId, dateWindow, customStartD
     calRows.push([idx + 1, vendor, name, ...codes, present, halfDay, absent, fmtHm(hrs), fmtOt(ot)]);
   });
 
-  const wb = XLSX.utils.book_new();
-  const usedSheetNames = new Set(['summary']);
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sumRows), 'Attendance Summary');
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(calRows), 'Attendance Calendar');
-  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-  return { filename: `Attendance_Summary_${label.replace(/\s+/g, '_')}.xlsx`, content: buf };
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Focus 3rd Eye';
+  wb.created = new Date();
+
+  const wsSum = wb.addWorksheet('Attendance Summary');
+  wsSum.addRows(sumRows);
+  wsSum.getRow(1).font = { bold: true, size: 12, color: { argb: 'FF1E3A8A' } };
+  const sumHdrRow = wsSum.getRow(3);
+  sumHdrRow.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+  sumHdrRow.eachCell((c) => {
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
+  });
+  wsSum.columns = [
+    { width: 8 }, { width: 22 }, { width: 26 }, { width: 16 },
+    { width: 10 }, { width: 10 }, { width: 10 }, { width: 14 }, { width: 16 }
+  ];
+
+  const wsCal = wb.addWorksheet('Attendance Calendar');
+  wsCal.addRows(calRows);
+  wsCal.getRow(1).font = { bold: true, size: 12, color: { argb: 'FF1E3A8A' } };
+  const calHdrRow = wsCal.getRow(3);
+  calHdrRow.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+  calHdrRow.eachCell((c) => {
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
+  });
+
+  const buf = Buffer.from(await wb.xlsx.writeBuffer());
+  return {
+    filename: `Attendance_Summary_${label.replace(/\s+/g, '_')}.xlsx`,
+    content: buf,
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  };
+};
+
+const buildScheduledPerformanceBuffer = async (form, targetFormIds, dateWindow, customStartDate = '', customEndDate = '', timestampMode = 'standard') => {
+  const { start, end, label } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
+  const formQuery = buildAutoSendFormQuery(form, targetFormIds);
+  const forms = await Form.find(formQuery).select('id _id title').lean();
+  const fIds = [];
+  forms.forEach(f => {
+    if (f.id) fIds.push(f.id);
+    if (f._id) fIds.push(f._id.toString());
+  });
+  if (fIds.length === 0) return null;
+
+  const resps = await fetchResponsesForWindow(
+    fIds,
+    start,
+    end,
+    timestampMode,
+    'answers status hasDefectInAnswers isDispatched submittedBy createdAt'
+  );
+
+  const IST_OFFSET_MS = 330 * 60 * 1000;
+  const byInspector = new Map();
+  const byDay = new Map();
+
+  for (const r of resps) {
+    const st = String(r.status || '').toLowerCase();
+    const isRej = st === 'rejected';
+    const isRew = !isRej && hasDefectInResponseAnswers(r);
+    const isOk = !isRej && !isRew;
+    const isDisp = Boolean(r.isDispatched);
+    const biwSt = String(r.biwReview?.status || '').trim().toLowerCase();
+    const tvsSt = String(r.tvsReview?.reviewOption || r.tvsReview?.status || r.review?.reviewOption || r.review?.status || '').trim().toLowerCase();
+
+    const insp = r.submittedBy || 'Unknown';
+    if (!byInspector.has(insp)) {
+      byInspector.set(insp, { total: 0, directOk: 0, rework: 0, rejected: 0, dispatched: 0, biwAcc: 0, biwDef: 0, tvsAcc: 0, tvsDef: 0 });
+    }
+    const uRow = byInspector.get(insp);
+    uRow.total++;
+    if (isRej) uRow.rejected++;
+    else if (isRew) uRow.rework++;
+    else uRow.directOk++;
+    if (isDisp) uRow.dispatched++;
+    if (biwSt === 'accepted') uRow.biwAcc++;
+    else if (biwSt === 'rework' || biwSt === 'reworked' || biwSt === 'rejected') uRow.biwDef++;
+    if (tvsSt === 'accepted') uRow.tvsAcc++;
+    else if (tvsSt === 'rework' || tvsSt === 'reworked' || tvsSt === 'rejected') uRow.tvsDef++;
+
+    const ist = new Date(new Date(r._effectiveAt || r.createdAt).getTime() + IST_OFFSET_MS);
+    const dayIso = ist.toISOString().slice(0, 10);
+    const dayDisp = `${dayIso.slice(8, 10)}-${dayIso.slice(5, 7)}-${dayIso.slice(0, 4)}`;
+    if (!byDay.has(dayIso)) {
+      byDay.set(dayIso, { dayDisp, total: 0, directOk: 0, rework: 0, rejected: 0, dispatched: 0, biwAcc: 0, tvsAcc: 0 });
+    }
+    const dRow = byDay.get(dayIso);
+    dRow.total++;
+    if (isRej) dRow.rejected++;
+    else if (isRew) dRow.rework++;
+    else if (isOk) dRow.directOk++;
+    if (isDisp) dRow.dispatched++;
+    if (biwSt === 'accepted') dRow.biwAcc++;
+    if (tvsSt === 'accepted') dRow.tvsAcc++;
+  }
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Focus 3rd Eye';
+  wb.created = new Date();
+
+  const wsPerf = wb.addWorksheet('Performance Summary');
+  wsPerf.columns = [
+    { width: 28 }, { width: 14 }, { width: 12 }, { width: 12 }, { width: 12 },
+    { width: 13 }, { width: 13 }, { width: 14 }, { width: 13 }, { width: 14 }, { width: 13 }
+  ];
+  wsPerf.mergeCells('A1:K1');
+  wsPerf.getCell('A1').value = `Performance & Quality Summary (${label})`;
+  wsPerf.getCell('A1').font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
+  wsPerf.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+  wsPerf.getRow(1).height = 24;
+
+  const pHdr = wsPerf.getRow(3);
+  ['Inspector', 'Total Checked', 'Direct Ok', 'Rework', 'Rejected', 'Pass Rate %', 'Dispatched', 'BIW Accepted', 'BIW Defects', 'TVS Accepted', 'TVS Defects'].forEach((h, i) => {
+    const c = pHdr.getCell(i + 1);
+    c.value = h;
+    c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
+    c.alignment = { horizontal: i === 0 ? 'left' : 'center', vertical: 'center' };
+  });
+
+  let rIdx = 4;
+  let gt = 0, gok = 0, grew = 0, grej = 0, gdisp = 0, gba = 0, gbd = 0, gta = 0, gtd = 0;
+  const sortedUsers = Array.from(byInspector.entries()).sort((a, b) => b[1].total - a[1].total);
+  for (const [insp, st] of sortedUsers) {
+    gt += st.total; gok += st.directOk; grew += st.rework; grej += st.rejected;
+    gdisp += st.dispatched; gba += st.biwAcc; gbd += st.biwDef; gta += st.tvsAcc; gtd += st.tvsDef;
+    const pct = st.total > 0 ? `${Math.round((st.directOk / st.total) * 1000) / 10}%` : '0%';
+    const row = wsPerf.getRow(rIdx++);
+    [insp, st.total, st.directOk, st.rework, st.rejected, pct, st.dispatched, st.biwAcc, st.biwDef, st.tvsAcc, st.tvsDef].forEach((val, i) => {
+      const c = row.getCell(i + 1);
+      c.value = val;
+      c.alignment = { horizontal: i === 0 ? 'left' : 'center', vertical: 'center' };
+    });
+  }
+  const gPct = gt > 0 ? `${Math.round((gok / gt) * 1000) / 10}%` : '0%';
+  const totRow = wsPerf.getRow(rIdx);
+  ['TOTAL', gt, gok, grew, grej, gPct, gdisp, gba, gbd, gta, gtd].forEach((val, i) => {
+    const c = totRow.getCell(i + 1);
+    c.value = val;
+    c.font = { bold: true, size: 10, color: { argb: 'FF1E3A8A' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDBEAFE' } };
+    c.alignment = { horizontal: i === 0 ? 'left' : 'center', vertical: 'center' };
+  });
+
+  const wsDay = wb.addWorksheet('Day-Wise Breakdown');
+  wsDay.columns = [
+    { width: 16 }, { width: 15 }, { width: 13 }, { width: 12 }, { width: 12 }, { width: 13 }, { width: 14 }, { width: 14 }
+  ];
+  wsDay.mergeCells('A1:H1');
+  wsDay.getCell('A1').value = `Day-Wise Inspection Breakdown (${label})`;
+  wsDay.getCell('A1').font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
+  wsDay.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+  const dHdr = wsDay.getRow(3);
+  ['Date (IST)', 'Total Checked', 'Direct Ok', 'Rework', 'Rejected', 'Dispatched', 'BIW Accepted', 'TVS Accepted'].forEach((h, i) => {
+    const c = dHdr.getCell(i + 1);
+    c.value = h;
+    c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
+    c.alignment = { horizontal: 'center', vertical: 'center' };
+  });
+  let dIdx = 4;
+  for (const [, d] of Array.from(byDay.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+    const row = wsDay.getRow(dIdx++);
+    [d.dayDisp, d.total, d.directOk, d.rework, d.rejected, d.dispatched, d.biwAcc, d.tvsAcc].forEach((val, i) => {
+      const c = row.getCell(i + 1);
+      c.value = val;
+      c.alignment = { horizontal: 'center', vertical: 'center' };
+    });
+  }
+
+  const buf = Buffer.from(await wb.xlsx.writeBuffer());
+  return {
+    filename: `Performance_Summary_${label.replace(/\s+/g, '_')}.xlsx`,
+    content: buf,
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  };
 };
 
 const DEFECT_TOKENS = new Set([
@@ -1053,6 +1224,12 @@ export const processAutoSend = async (form, options = {}) => {
       if (attAttachment) extraAttachments.push(attAttachment);
     } catch (attErr) {
       console.error(`[AUTOSEND] Failed to generate Attendance Excel for form ${formId}:`, attErr);
+    }
+    try {
+      const perfAttachment = await buildScheduledPerformanceBuffer(form, formIds, dateWindow, customStartDate, customEndDate, timestampMode);
+      if (perfAttachment) extraAttachments.push(perfAttachment);
+    } catch (perfErr) {
+      console.error(`[AUTOSEND] Failed to generate Performance Excel for form ${formId}:`, perfErr);
     }
   }
 
