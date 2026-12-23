@@ -3076,7 +3076,9 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                       >
                         <div className="min-w-0 flex-1">
                           <div className="font-bold text-gray-900 dark:text-gray-100 truncate">
-                            {q.formTitle}
+                            {Array.isArray(q.formIds) && q.formIds.length > 1
+                              ? `All Selected Forms (${q.formIds.length}) — ${q.formTitle}`
+                              : q.formTitle}
                           </div>
                           <div className="text-[11px] text-gray-600 dark:text-gray-400 truncate">
                             {q.frequency} at <strong>{q.scheduleTime} IST</strong> • {formatWindowSummary(qWindow, q.customStartDate, q.customEndDate)}
