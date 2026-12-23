@@ -945,28 +945,45 @@ export const initAutoSendJob = () => {
   cron.schedule('* * * * *', async () => {
     try {
       const now = new Date();
-      const formsToProcess = await Form.find({
+      const candidateForms = await Form.find({
         'autoSendConfig.enabled': true,
         'autoSendConfig.status': 'active',
         'autoSendConfig.nextScheduledTime': { $lte: now },
         isDeleted: { $ne: true }
-      });
+      }).select('_id id autoSendConfig.scheduleTime autoSendConfig.frequency');
 
-      if (formsToProcess.length > 0) {
-        console.log(`[AUTOSEND] Processing ${formsToProcess.length} scheduled form(s)`);
-      }
-
-      for (const form of formsToProcess) {
-        const lockKey = String(form._id || form.id);
+      for (const candidate of candidateForms) {
+        const lockKey = String(candidate._id || candidate.id);
         if (runningAutoSendForms.has(lockKey)) {
           console.log(`[AUTOSEND] Skipping ${lockKey} (previous run still in progress)`);
           continue;
         }
+        // Atomic distributed claim across PM2 cluster workers: only 1 worker can advance nextScheduledTime
+        const nextRun = computeNextISTRun(
+          candidate.autoSendConfig?.scheduleTime || '09:00',
+          new Date(now.getTime() + 60_000),
+          candidate.autoSendConfig?.frequency || 'daily'
+        );
+        const claimedForm = await Form.findOneAndUpdate(
+          {
+            _id: candidate._id,
+            'autoSendConfig.enabled': true,
+            'autoSendConfig.status': 'active',
+            'autoSendConfig.nextScheduledTime': { $lte: now }
+          },
+          { $set: { 'autoSendConfig.nextScheduledTime': nextRun } },
+          { new: true }
+        );
+        if (!claimedForm) {
+          continue; // Another PM2 worker already claimed this scheduled run
+        }
+
         runningAutoSendForms.add(lockKey);
         try {
-          await processAutoSend(form);
+          console.log(`[AUTOSEND] Claimed scheduled run for ${claimedForm.title || lockKey}`);
+          await processAutoSend(claimedForm);
         } catch (formErr) {
-          console.error(`[AUTOSEND] Error processing form ${form.id || lockKey}:`, formErr);
+          console.error(`[AUTOSEND] Error processing form ${claimedForm.id || lockKey}:`, formErr);
         } finally {
           runningAutoSendForms.delete(lockKey);
         }

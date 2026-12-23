@@ -147,21 +147,30 @@ class MailService {
       return { success: true, messageId: result.messageId };
     } catch (err) {
       if (!isTransientSocketErr(err)) throw err;
-      console.warn('⚠️ SMTP transient socket error, retrying on fresh connection:', err.message);
-      const freshTransporter = nodemailer.createTransport({
-        ...this.transportConfig,
-        pool: false,
-        connectionTimeout: 30_000,
-        greetingTimeout:   30_000,
-        socketTimeout:     45_000,
-        dnsTimeout:        10_000,
-      });
-      try {
-        const retryResult = await freshTransporter.sendMail(mailOptions);
-        console.log('✅ Email sent via SMTP retry. MessageId:', retryResult.messageId, '| To:', mailOptions.to, mailOptions.cc ? `| CC: ${mailOptions.cc}` : '');
-        return { success: true, messageId: retryResult.messageId };
-      } finally {
-        try { freshTransporter.close(); } catch { /* ignore */ }
+      let lastErr = err;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        console.warn(`⚠️ SMTP transient socket error, retry ${attempt}/2 on fresh connection:`, lastErr.message);
+        await new Promise((r) => setTimeout(r, attempt * 1500));
+        const freshTransporter = nodemailer.createTransport({
+          ...this.transportConfig,
+          pool: false,
+          connectionTimeout: 30_000,
+          greetingTimeout:   30_000,
+          socketTimeout:     60_000,
+          dnsTimeout:        10_000,
+        });
+        try {
+          const retryResult = await freshTransporter.sendMail(mailOptions);
+          console.log(`✅ Email sent via SMTP retry ${attempt}. MessageId:`, retryResult.messageId, '| To:', mailOptions.to, mailOptions.cc ? `| CC: ${mailOptions.cc}` : '');
+          return { success: true, messageId: retryResult.messageId };
+        } catch (retryErr) {
+          lastErr = retryErr;
+          if (!isTransientSocketErr(retryErr) || attempt === 2) {
+            throw retryErr;
+          }
+        } finally {
+          try { freshTransporter.close(); } catch { /* ignore */ }
+        }
       }
     }
   }
