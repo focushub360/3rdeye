@@ -550,13 +550,23 @@ const fetchPhotoBase64 = async (url) => {
     if (url.startsWith('data:image/')) {
       const ext = url.startsWith('data:image/png') ? 'png' : 'jpeg';
       const base64 = url.split(',')[1];
-      return base64 ? { base64, extension: ext } : null;
+      if (!base64 || Math.ceil((base64.length * 3) / 4) > 250 * 1024) return null;
+      return { base64, extension: ext };
     }
-    const resp = await fetch(url);
-    if (!resp.ok) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    let resp;
+    try {
+      resp = await fetch(url, { signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!resp || !resp.ok) return null;
     const ct = resp.headers.get('content-type') || '';
     const ext = ct.includes('png') || url.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
     const buf = Buffer.from(await resp.arrayBuffer());
+    // Skip oversized raw images (>250KB) so automated email attachments stay under Hostinger's 25MB SMTP limit
+    if (buf.length > 250 * 1024) return null;
     return { base64: buf.toString('base64'), extension: ext };
   } catch {
     return null;
@@ -1077,6 +1087,21 @@ export const processAutoSend = async (form, options = {}) => {
   const singleBaseUrl = baseUrl.split(',')[0].trim();
   const formattedBaseUrl = singleBaseUrl.endsWith('/') ? singleBaseUrl : `${singleBaseUrl}/`;
   const inviteLink = `${formattedBaseUrl}forms/${formId}/analytics/login`;
+
+  // Guard total attachment payload against Hostinger 25MB SMTP limit (18MB raw ~ 24MB base64 MIME)
+  const MAX_RAW_ATTACH_BYTES = 18 * 1024 * 1024;
+  const getAttBytes = (att) => (att?.content ? Buffer.byteLength(att.content) : 0);
+  let totalRawBytes = getAttBytes(excelAttachment) + getAttBytes(pdfAttachment) + extraAttachments.reduce((s, a) => s + getAttBytes(a), 0);
+  console.log(`[AUTOSEND] Prepared attachments for ${formId}: total ${(totalRawBytes / 1048576).toFixed(2)} MB (excel=${(getAttBytes(excelAttachment) / 1048576).toFixed(2)}MB, extra=${extraAttachments.length})`);
+  while (totalRawBytes > MAX_RAW_ATTACH_BYTES && extraAttachments.length > 0) {
+    let maxIdx = 0;
+    for (let i = 1; i < extraAttachments.length; i++) {
+      if (getAttBytes(extraAttachments[i]) > getAttBytes(extraAttachments[maxIdx])) maxIdx = i;
+    }
+    const removed = extraAttachments.splice(maxIdx, 1)[0];
+    totalRawBytes -= getAttBytes(removed);
+    console.warn(`[AUTOSEND] Dropped oversized attachment "${removed?.filename}" (${(getAttBytes(removed) / 1048576).toFixed(2)} MB) to stay under SMTP 25MB limit`);
+  }
   const ccEmails = [...new Set(recipients.filter(r => r.type === 'email_cc' && r.value).map(r => String(r.value).trim()))];
   const primaryEmails = recipients.filter(r => r.type === 'email' && r.value);
   const effectiveMessage = customMessage?.trim()
