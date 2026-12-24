@@ -300,6 +300,12 @@ export default function LoginPage() {
           <p className="text-blue-100 text-sm md:text-base lg:text-lg mb-4 font-light font-sans opacity-90">
             Access your dashboard and manage your forms with ease.
           </p>
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs sm:text-sm font-semibold transition-colors"
+          >
+            Explore Focus 3rd Eye →
+          </Link>
         </div>
 
         {/* Subtle decorative background elements */}

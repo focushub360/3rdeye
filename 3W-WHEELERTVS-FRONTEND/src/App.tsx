@@ -50,6 +50,7 @@ import { FormWithFollowUpCreator } from "./components/forms/FormWithFollowUpCrea
 // === CRITICAL PATH: Static imports for instant rendering ===
 import LoginPage from "./components/auth/LoginPage";
 import SignupPage from "./components/auth/SignupPage";
+const AboutProductPage = React.lazy(() => import("./components/pages/AboutProductPage"));
 import DashboardNew from "./components/DashboardNew";
 const FormsAnalytics = React.lazy(() => import("./components/analytics/FormsAnalytics"));
 const FormAnalyticsDashboard = React.lazy(() => import("./components/analytics/FormAnalyticsDashboard"));
@@ -296,7 +297,7 @@ function AccessControl({
 function RootRedirect() {
   const { isAuthenticated, user } = useAuth();
 
-  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  if (!isAuthenticated) return <AboutProductPage />;
 
   // Default landing pages by role
   if (user?.role === "inspector") {
