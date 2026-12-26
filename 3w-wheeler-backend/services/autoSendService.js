@@ -223,21 +223,33 @@ const buildAutoSendFormQuery = (form, targetFormIds) => {
   };
 };
 
-const DEFECT_ANSWER_TOKENS = new Set(['rework', 'reworked', 'rework 1', 'rework 2', 'not ok', 'ng', 'rejected', 'fail', 'failed', 'defect']);
+const DEFECT_ANSWER_TOKENS = new Set(['rework', 'reworked', 'rework 1', 'rework 2', 'rework1', 'rework2', 'not ok', 'not_ok', 'notok', 'nok', 'ng', 'fail', 'failed', 'defect']);
 
-const hasDefectInResponseAnswers = (r) => {
-  const st = String(r?.status || '').toLowerCase();
-  if (r?.hasDefectInAnswers === true || st.includes('rework')) return true;
+const classifyResponseStatus = (r) => {
+  const st = String(r?.status || '').trim().toLowerCase();
+  if (st === 'rejected') return 'rejected';
+  if (st === 'rework accepted' || st === 'rework completed' || st === 'direct ok' || st === 'accepted') {
+    return 'directOk';
+  }
+  if (r?.hasDefectInAnswers === true || (st.includes('rework') && !st.includes('accepted') && !st.includes('completed'))) {
+    return 'rework';
+  }
   const ansObj = r?.answers instanceof Map ? Object.fromEntries(r.answers) : (r?.answers || {});
+  let hasRew = false;
+  let hasRej = false;
   for (const [k, v] of Object.entries(ansObj)) {
     if (!v || k === 'chassis_number' || k === 'chassis') continue;
-    const token = typeof v === 'object' && v.status
+    const isObj = typeof v === 'object';
+    const token = isObj && v.status
       ? String(v.status).trim().toLowerCase()
       : (typeof v === 'string' ? v.trim().toLowerCase() : '');
-    if (DEFECT_ANSWER_TOKENS.has(token)) return true;
-    if (typeof v === 'object' && Array.isArray(v.defects) && v.defects.length > 0) return true;
+    if (token === 'rejected' || (isObj && token === 'reject')) hasRej = true;
+    else if (DEFECT_ANSWER_TOKENS.has(token) || token.includes('re-rework') || (isObj && token === 'no')) hasRew = true;
+    else if (isObj && Array.isArray(v.defects) && v.defects.length > 0) hasRew = true;
   }
-  return false;
+  if (hasRej) return 'rejected';
+  if (hasRew) return 'rework';
+  return 'directOk';
 };
 
 const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, customStartDate = '', customEndDate = '', timestampMode = 'standard') => {
@@ -324,9 +336,9 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, custom
     let tvsOk = 0, tvsRew = 0, biwOk = 0, biwRew = 0;
     const byInspector = new Map();
     for (const r of resps) {
-      const st = String(r.status || '').toLowerCase();
-      const isRej = st === 'rejected';
-      const isRew = !isRej && hasDefectInResponseAnswers(r);
+      const outcome = classifyResponseStatus(r);
+      const isRej = outcome === 'rejected';
+      const isRew = outcome === 'rework';
       if (isRej) rejected++;
       else if (isRew) rework++;
       else directOk++;
@@ -579,10 +591,10 @@ const buildScheduledPerformanceBuffer = async (form, targetFormIds, dateWindow, 
   const byDay = new Map();
 
   for (const r of resps) {
-    const st = String(r.status || '').toLowerCase();
-    const isRej = st === 'rejected';
-    const isRew = !isRej && hasDefectInResponseAnswers(r);
-    const isOk = !isRej && !isRew;
+    const outcome = classifyResponseStatus(r);
+    const isRej = outcome === 'rejected';
+    const isRew = outcome === 'rework';
+    const isOk = outcome === 'directOk';
     const isDisp = Boolean(r.isDispatched);
     const biwSt = String(r.biwReview?.status || '').trim().toLowerCase();
     const tvsSt = String(r.tvsReview?.reviewOption || r.tvsReview?.status || r.review?.reviewOption || r.review?.status || '').trim().toLowerCase();
@@ -833,11 +845,9 @@ const collectFormDefectData = async (form, targetFormIds, dateWindow, customStar
       }
       const dEff = dailyEffMap.get(dateStr);
       dEff.total++;
-      const st = String(r.status || '').toLowerCase();
-      const isRej = st === 'rejected';
-      const isRew = !isRej && hasDefectInResponseAnswers(r);
-      if (isRej) dEff.rejected++;
-      else if (!isRew) dEff.directOk++;
+      const outcome = classifyResponseStatus(r);
+      if (outcome === 'rejected') dEff.rejected++;
+      else if (outcome === 'directOk') dEff.directOk++;
       if (r.isDispatched) dEff.dispatched++;
 
       const biwSt = String(r.biwReview?.status || '').trim().toLowerCase();
@@ -877,6 +887,11 @@ const collectFormDefectData = async (form, targetFormIds, dateWindow, customStar
     }
 
     const defects = Array.from(defectMap.values()).sort((a, b) => b.total - a.total);
+    const sortedDailyEfficiency = Array.from(dailyEffMap.values()).sort((a, b) => {
+      const [da, ma, ya] = String(a.date || '').split('-').map(Number);
+      const [db, mb, yb] = String(b.date || '').split('-').map(Number);
+      return Date.UTC(ya || 0, (ma || 1) - 1, da || 1) - Date.UTC(yb || 0, (mb || 1) - 1, db || 1);
+    });
     results.push({
       title: formatAutoSendFormTitle(f),
       totalInspected: resps.length,
@@ -884,7 +899,7 @@ const collectFormDefectData = async (form, targetFormIds, dateWindow, customStar
       topDefects: defects.slice(0, 10),
       dailyTotals,
       grandTotal: grandTotalDefects,
-      dailyEfficiency: Array.from(dailyEffMap.values())
+      dailyEfficiency: sortedDailyEfficiency
     });
   }
   const PPT_SLIDE_ORDER = [
