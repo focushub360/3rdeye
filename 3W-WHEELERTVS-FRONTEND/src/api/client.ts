@@ -3593,6 +3593,7 @@ class ApiClient {
     extraAttachments?: Array<{ base64: string; fileName: string }>,
     backgroundDispatch: boolean = false,
     customSubject?: string,
+    reportPeriodLabel?: string,
   ) {
     console.log('📤 [API] sendAnalyticsInvites called with:', {
       formId,
@@ -3630,6 +3631,7 @@ class ApiClient {
           extraAttachments,
           backgroundDispatch,
           customSubject,
+          reportPeriodLabel,
         }),
       });
 

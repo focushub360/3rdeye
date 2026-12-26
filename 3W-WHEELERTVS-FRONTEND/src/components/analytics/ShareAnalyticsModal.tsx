@@ -665,8 +665,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         formIds: filterFormIds.length > 0
           ? filterFormIds
           : (Array.isArray(formIds) && formIds.length > 1
-              ? formIds
-              : (availableFormsList.length > 1 ? availableFormsList.map(f => f.id).filter(Boolean) : [])),
+            ? formIds
+            : (availableFormsList.length > 1 ? availableFormsList.map(f => f.id).filter(Boolean) : [])),
         recipients: validRecipients
       });
       setAutoMailEnabled(enableFlag);
@@ -678,8 +678,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
       const savedFormIds = filterFormIds.length > 0
         ? filterFormIds
         : (Array.isArray(formIds) && formIds.length > 0
-            ? formIds
-            : availableFormsList.map(f => f.id).filter(Boolean));
+          ? formIds
+          : availableFormsList.map(f => f.id).filter(Boolean));
       const optimisticQueueItem = {
         formId,
         formTitle: availableFormsList.find(f => f.id === formId)?.title || formTitle || 'Scheduled Report',
@@ -748,8 +748,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           customSubject: customSubject.trim(),
           customMessage: customMessage.trim(),
           formIds: filterFormIds.length > 0
-          ? filterFormIds
-          : (Array.isArray(formIds) && formIds.length > 1
+            ? filterFormIds
+            : (Array.isArray(formIds) && formIds.length > 1
               ? formIds
               : (availableFormsList.length > 1 ? availableFormsList.map(f => f.id).filter(Boolean) : [])),
           recipients: validRecipients
@@ -1243,8 +1243,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         estimateBytes(excelBase64) +
         extraAttachments.reduce((sum, a) => sum + estimateBytes(a.base64), 0);
       console.log(
-        `📦 Total email attachment payload: ${(totalAttachBytes / (1024 * 1024)).toFixed(2)} MB across ${
-          (excelBase64 ? 1 : 0) + extraAttachments.length
+        `📦 Total email attachment payload: ${(totalAttachBytes / (1024 * 1024)).toFixed(2)} MB across ${(excelBase64 ? 1 : 0) + extraAttachments.length
         } file(s)`
       );
       if (totalAttachBytes > 24 * 1024 * 1024 && reportTemplates?.some(t => t.id === 'daily_report') && selectedTemplateIds.includes('daily_report')) {
@@ -1278,7 +1277,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         excelFileName,
         extraAttachments,
         true,
-        customSubject.trim() || undefined
+        customSubject.trim() || undefined,
+        getISTTimeWindowBounds(filterTimeRange, filterStartDate, filterEndDate).rangeLabel
       );
 
       console.log('📥 Send Analytics Invites API Response:', result);
@@ -1522,11 +1522,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
   return (
     <div className={`fixed inset-0 bg-black/60 z-50 flex items-center justify-center ${isFullscreenModal ? 'p-0' : 'p-2 sm:p-4'} animate-in fade-in duration-200`}>
-      <div className={`bg-white dark:bg-gray-800 shadow-2xl flex flex-col border border-gray-100 dark:border-gray-700 overflow-hidden transition-all ${
-        isFullscreenModal
+      <div className={`bg-white dark:bg-gray-800 shadow-2xl flex flex-col border border-gray-100 dark:border-gray-700 overflow-hidden transition-all ${isFullscreenModal
           ? 'w-screen h-screen max-w-none max-h-screen rounded-none'
           : 'w-[97vw] max-w-7xl h-[94vh] max-h-[94vh] rounded-2xl'
-      }`}>
+        }`}>
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4.5 border-b border-gray-200 dark:border-gray-700 bg-slate-50/80 dark:bg-gray-800/80">
           <div className="flex items-center gap-3.5">
@@ -1934,11 +1933,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                           }
                         }}
                         title="Toggle multi-month selection to combine multiple months"
-                        className={`px-2.5 py-1 text-[11px] font-bold rounded-xl border transition-all cursor-pointer ${
-                          combineMonthsMode
+                        className={`px-2.5 py-1 text-[11px] font-bold rounded-xl border transition-all cursor-pointer ${combineMonthsMode
                             ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                             : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800'
-                        }`}
+                          }`}
                       >
                         {combineMonthsMode ? '✓ Combine Months ON' : '+ Combine Months'}
                       </button>
@@ -1975,9 +1973,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                           type="button"
                           title={`${mName} ${mYr}: ${cnt.toLocaleString()} inspections (Ctrl+click or use Combine Months to select multiple)`}
                           onClick={(e) => handleMonthTileClick(ym, e.ctrlKey || e.metaKey || e.shiftKey)}
-                          className={`py-1.5 px-2 rounded-lg text-center border transition-all cursor-pointer ${heatClass} ${
-                            isSelected ? 'ring-2 ring-indigo-600 ring-offset-1 shadow-xs' : ''
-                          }`}
+                          className={`py-1.5 px-2 rounded-lg text-center border transition-all cursor-pointer ${heatClass} ${isSelected ? 'ring-2 ring-indigo-600 ring-offset-1 shadow-xs' : ''
+                            }`}
                         >
                           <div className="text-[11px] font-bold leading-tight">{mName}</div>
                           <div className="text-[10px] opacity-90 font-semibold leading-tight">
@@ -2695,6 +2692,45 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
               className="w-full px-4 py-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 resize-none h-20 placeholder-gray-400"
             />
           </div>
+
+          {/* Live Default Email Preview */}
+          {(() => {
+            const dataPeriodLabel = getISTTimeWindowBounds(filterTimeRange, filterStartDate, filterEndDate).rangeLabel;
+            const effectiveSubject = customSubject.trim() || `Daily Inspection Report - ${dataPeriodLabel}`;
+            const trimmedMsg = customMessage.trim();
+            return (
+              <div className="rounded-xl border border-slate-200 dark:border-gray-700 bg-slate-50/80 dark:bg-gray-900/60 p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold uppercase tracking-wider text-slate-600 dark:text-gray-300 text-[11px]">
+                    Default Email Preview (Going to be Sent)
+                  </span>
+                  <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                    {customSubject.trim() ? 'Custom Subject' : 'Default Subject'}
+                  </span>
+                </div>
+                <div className="px-3 py-2 rounded-lg bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 space-y-1.5 text-gray-800 dark:text-gray-200">
+                  <div>
+                    <span className="font-semibold text-gray-500 dark:text-gray-400">Subject: </span>
+                    <span className="font-bold">{effectiveSubject}</span>
+                  </div>
+                  <div className="border-t border-slate-100 dark:border-gray-800 pt-1.5 space-y-1 leading-relaxed">
+                    <p>Dear Sir,</p>
+                    <p>Have a great day.</p>
+                    <p>
+                      Please find the daily Inspection reports of <strong>{dataPeriodLabel}</strong> for your reference.
+                    </p>
+                    {trimmedMsg && (
+                      <p className="text-indigo-700 dark:text-indigo-300 whitespace-pre-wrap">{trimmedMsg}</p>
+                    )}
+                    <p>Thank you.</p>
+                    <p className="font-semibold pt-0.5">
+                      Regards, 3rd Eye Inspection Team, Focus Engineering.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Time-Wise Automated Daily Mail Schedule (IST) */}
           {formId && (

@@ -1452,7 +1452,8 @@ export const processAutoSend = async (form, options = {}) => {
           ccToAttach,
           excelAttachment,
           extraAttachments,
-          customSubject
+          customSubject,
+          dataRangeLabel
         );
         if (sendRes && sendRes.success === false) {
           throw new Error(sendRes.error || 'Email delivery failed');

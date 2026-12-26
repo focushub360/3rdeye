@@ -27,40 +27,40 @@ const parseExcelFile = (buffer) => {
   const workbook = XLSX.read(buffer, { type: 'buffer' });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   const data = XLSX.utils.sheet_to_json(sheet, { header: 1 });
-  
+
   if (data.length < 2) throw new Error('Excel must have at least one data row');
-  
+
   const headers = data[0].map(h => h?.toString().toLowerCase().trim() || '');
-  
+
   // Look for CC column specifically
-  const ccIdx = headers.findIndex(h => 
-    h === 'cc' || h === 'cc sender' || h === 'cc_sender' || h === 'cc email' || h === 'cc_email' || 
+  const ccIdx = headers.findIndex(h =>
+    h === 'cc' || h === 'cc sender' || h === 'cc_sender' || h === 'cc email' || h === 'cc_email' ||
     h === 'email (cc)' || h === 'email_cc' || h === 'cc recipients' || h.includes('carbon copy') || h === 'copy'
   );
-  
+
   // Look for Main / Primary Email column (ignoring CC column)
-  const emailIdx = headers.findIndex((h, idx) => 
+  const emailIdx = headers.findIndex((h, idx) =>
     idx !== ccIdx && (
       h === 'main sender' || h === 'main_sender' || h === 'primary email' || h === 'primary_email' ||
       h === 'email (to)' || h === 'email_to' || h === 'to' || h === 'to email' || h === 'main email' ||
       h === 'email' || h.includes('email') || h.includes('mail')
     )
   );
-  
+
   const typeIdx = headers.findIndex(h => h === 'type' || h === 'role' || h === 'recipient type' || h === 'category');
   const phoneIdx = headers.findIndex(h => h.includes('phone') || h.includes('mobile') || h.includes('whatsapp'));
-  
+
   if (emailIdx === -1 && ccIdx === -1) {
     throw new Error('Excel must contain an "Email", "Main Sender", or "CC Sender" column');
   }
-  
+
   const records = [];
   const seen = new Set();
-  
+
   for (let i = 1; i < data.length; i++) {
     const row = data[i];
     if (!row || row.length === 0) continue;
-    
+
     const phone = phoneIdx !== -1 ? row[phoneIdx]?.toString().trim() : '';
     const rowType = typeIdx !== -1 ? row[typeIdx]?.toString().toLowerCase().trim() : '';
     const isRowCC = rowType.includes('cc') || rowType.includes('copy');
@@ -82,7 +82,7 @@ const parseExcelFile = (buffer) => {
         }
       }
     }
-    
+
     // 2. CC email from dedicated CC column
     if (ccIdx !== -1 && row[ccIdx]) {
       const ccVal = row[ccIdx].toString().trim().toLowerCase();
@@ -111,19 +111,19 @@ export const uploadAnalyticsInvites = async (req, res) => {
   try {
     const { formId } = req.params;
     if (!req.file) return res.status(400).json({ success: false, message: 'No file provided' });
-    
+
     const normalizedFormId = formId ? formId.toString().trim() : '';
-    const form = await Form.findOne({ 
+    const form = await Form.findOne({
       $or: [
-        { id: normalizedFormId }, 
+        { id: normalizedFormId },
         { _id: mongoose.Types.ObjectId.isValid(normalizedFormId) ? normalizedFormId : new mongoose.Types.ObjectId() }
-      ] 
+      ]
     });
     if (!form) return res.status(404).json({ success: false, message: 'Form not found' });
-    
+
     const records = parseExcelFile(req.file.buffer);
     const valid = [], invalid = [];
-    
+
     records.forEach(r => {
       if (isValidEmail(r.email) && isValidPhone(r.phone)) {
         valid.push(r);
@@ -134,7 +134,7 @@ export const uploadAnalyticsInvites = async (req, res) => {
 
     const toCount = valid.filter(r => r.type !== 'email_cc').length;
     const ccCount = valid.filter(r => r.type === 'email_cc').length;
-    
+
     res.json({
       success: true,
       data: {
@@ -158,6 +158,7 @@ export const sendAnalyticsInvites = async (req, res) => {
       invites,
       channels = ['email'],
       customSubject,
+      reportPeriodLabel,
       customMessage,
       pdfHtml,
       shareMode = 'excel',
@@ -166,20 +167,20 @@ export const sendAnalyticsInvites = async (req, res) => {
       extraAttachments = [],
       backgroundDispatch = false
     } = req.body;
-    
+
     if (!Array.isArray(invites) || invites.length === 0) {
       return res.status(400).json({ success: false, message: 'Invites array is required' });
     }
-    
+
     const normalizedFormId = formId ? formId.toString().trim() : '';
-    const form = await Form.findOne({ 
+    const form = await Form.findOne({
       $or: [
-        { id: normalizedFormId }, 
+        { id: normalizedFormId },
         { _id: mongoose.Types.ObjectId.isValid(normalizedFormId) ? normalizedFormId : new mongoose.Types.ObjectId() }
-      ] 
+      ]
     });
     if (!form) return res.status(404).json({ success: false, message: 'Form not found' });
-    
+
     const tenant = await Tenant.findById(form.tenantId);
 
     const includeLink = shareMode === 'link' || shareMode === 'both' || shareMode === 'all';
@@ -189,7 +190,7 @@ export const sendAnalyticsInvites = async (req, res) => {
     // Handle PDF generation if pdfHtml is provided
     let pdfAttachment = null;
     console.log('📩 SendAnalyticsInvites called with pdfHtml:', !!pdfHtml, 'excelBase64:', !!excelBase64, 'shareMode:', shareMode);
-    
+
     if (pdfHtml && channels.includes('email') && includePdf) {
       try {
         console.log(`📄 Generating PDF for email attachment... HTML length: ${pdfHtml.length}`);
@@ -259,16 +260,16 @@ export const sendAnalyticsInvites = async (req, res) => {
         }
       }
     }
-    
+
     const results = [];
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiry
-    
+
     const baseUrl = process.env.INVITE_FRONTEND_URL || process.env.FRONTEND_URL || 'http://localhost:5173';
     // Handle comma-separated FRONTEND_URL
     const singleBaseUrl = baseUrl.split(',')[0].trim();
     const formattedBaseUrl = singleBaseUrl.endsWith('/') ? singleBaseUrl : `${singleBaseUrl}/`;
     const inviteLink = `${formattedBaseUrl}forms/${formId}/analytics/login`;
-    
+
     // Extract CC emails to include on automated email delivery
     const ccEmails = invites
       .filter(r => (r.type === 'email_cc' || r.isCC) && r.email)
@@ -375,7 +376,7 @@ export const sendAnalyticsInvites = async (req, res) => {
           if (channels.includes('email') && email) {
             const preId = preQueuedMap.get(`${inviteData.email || ''}::email`);
             if (preId) {
-              await AutoSendHistory.updateOne({ _id: preId }, { $set: { status: 'sending' } }).catch(() => {});
+              await AutoSendHistory.updateOne({ _id: preId }, { $set: { status: 'sending' } }).catch(() => { });
             }
             const relevantCc = isFirstPrimary
               ? uniqueCcEmails.filter(c => c.toLowerCase() !== email.toLowerCase())
@@ -394,7 +395,8 @@ export const sendAnalyticsInvites = async (req, res) => {
               relevantCc,
               excelAttachment,
               parsedExtraAttachments,
-              customSubject
+              customSubject,
+              reportPeriodLabel
             );
             emailSent = mailResult.success;
             if (!emailSent) {
@@ -412,7 +414,7 @@ export const sendAnalyticsInvites = async (req, res) => {
                     'details.error': emailError || undefined
                   }
                 }
-              ).catch(() => {});
+              ).catch(() => { });
             } else {
               historyDocs.push({
                 formId: canonicalFormId,
@@ -509,31 +511,31 @@ export const sendAnalyticsInvites = async (req, res) => {
 
     const syncResults = await dispatchAllInvites();
     results.push(...syncResults);
-    
+
     const sentCount = results.filter(r => r.status === 'sent').length;
-    const allSuccessful = results.length > 0 && results.every(r => 
-      (!channels.includes('email') || r.emailSent) && 
+    const allSuccessful = results.length > 0 && results.every(r =>
+      (!channels.includes('email') || r.emailSent) &&
       (!channels.includes('whatsapp') || !r.phone || r.whatsappSent) &&
       (!channels.includes('sms') || !r.phone || r.smsSent)
     );
 
-    res.json({ 
-      success: sentCount > 0, 
+    res.json({
+      success: sentCount > 0,
       sent: sentCount,
       failed: results.length - sentCount,
       allSuccessful,
       primarySent: targetEmailInvites.length,
       ccCount: uniqueCcEmails.length,
-      data: { 
+      data: {
         sent: sentCount,
         failed: results.length - sentCount,
         allSuccessful,
         details: results
       },
-      message: allSuccessful 
-        ? `Successfully sent ${sentCount} invites (with ${uniqueCcEmails.length} CC recipient${uniqueCcEmails.length === 1 ? '' : 's'})` 
-        : (sentCount > 0 
-          ? `Sent ${sentCount} invites, but ${results.length - sentCount} failed. Check server logs for details.` 
+      message: allSuccessful
+        ? `Successfully sent ${sentCount} invites (with ${uniqueCcEmails.length} CC recipient${uniqueCcEmails.length === 1 ? '' : 's'})`
+        : (sentCount > 0
+          ? `Sent ${sentCount} invites, but ${results.length - sentCount} failed. Check server logs for details.`
           : 'Failed to send invites. Please verify email and channel configuration.')
     });
   } catch (error) {
@@ -554,11 +556,11 @@ export const requestGuestOTP = async (req, res) => {
     const normalizedEmail = email ? email.toString().toLowerCase().trim() : null;
     const cleanPhone = phone ? phone.toString().replace(/\D/g, '') : null;
 
-    const form = await Form.findOne({ 
+    const form = await Form.findOne({
       $or: [
-        { id: normalizedFormId }, 
+        { id: normalizedFormId },
         { _id: mongoose.Types.ObjectId.isValid(normalizedFormId) ? normalizedFormId : new mongoose.Types.ObjectId() }
-      ] 
+      ]
     });
 
     const inviteConditions = [];
@@ -577,36 +579,36 @@ export const requestGuestOTP = async (req, res) => {
       if (form._id) formIds.push(form._id.toString());
     }
 
-    const invite = await AnalyticsInvite.findOne({ 
+    const invite = await AnalyticsInvite.findOne({
       formId: { $in: formIds },
       $or: inviteConditions
     });
-    
+
     if (!invite) {
       const identity = normalizedEmail || phone;
       console.log(`[AUTH] Invite not found for ${identity} on form: ${normalizedFormId}`);
-      return res.status(404).json({ 
-        success: false, 
-        message: 'This identity is not invited to view analytics for this form. Please contact the administrator.' 
+      return res.status(404).json({
+        success: false,
+        message: 'This identity is not invited to view analytics for this form. Please contact the administrator.'
       });
     }
-    
+
     invite.status = 'active';
     invite.lastLogin = new Date();
     await invite.save();
-    
+
     // Generate guest token
     const token = generateGuestToken(invite.email || invite.phone, invite.formId);
-    
-    res.json({ 
-      success: true, 
-      data: { 
+
+    res.json({
+      success: true,
+      data: {
         token,
-        email: invite.email, 
+        email: invite.email,
         phone: invite.phone,
         formId: invite.formId,
         expiresAt: invite.expiresAt
-      } 
+      }
     });
 
   } catch (error) {
@@ -618,7 +620,7 @@ export const requestGuestOTP = async (req, res) => {
 export const verifyAnalyticsOTP = async (req, res) => {
   try {
     const { formId, email, phone, otp } = req.body;
-    
+
     if (!formId || (!email && !phone) || !otp) {
       return res.status(400).json({ success: false, message: 'Form ID, OTP, and either email or phone are required' });
     }
@@ -628,11 +630,11 @@ export const verifyAnalyticsOTP = async (req, res) => {
     const cleanPhone = phone ? phone.toString().replace(/\D/g, '') : null;
 
     // 1. Try to find the form
-    const form = await Form.findOne({ 
+    const form = await Form.findOne({
       $or: [
-        { id: normalizedFormId }, 
+        { id: normalizedFormId },
         { _id: mongoose.Types.ObjectId.isValid(normalizedFormId) ? normalizedFormId : new mongoose.Types.ObjectId() }
-      ] 
+      ]
     });
 
     // 2. Build search query for invite
@@ -652,41 +654,41 @@ export const verifyAnalyticsOTP = async (req, res) => {
       if (form._id) formIds.push(form._id.toString());
     }
 
-    const invite = await AnalyticsInvite.findOne({ 
+    const invite = await AnalyticsInvite.findOne({
       formId: { $in: formIds },
       $or: inviteConditions
     });
-    
+
     if (!invite) {
       return res.status(404).json({ success: false, message: 'Invite not found' });
     }
-    
+
     if (invite.otp !== otp) {
       return res.status(401).json({ success: false, message: 'Invalid verification code (OTP)' });
     }
-    
+
     if (new Date() > invite.expiresAt) {
       invite.status = 'expired';
       await invite.save();
       return res.status(401).json({ success: false, message: 'Invite has expired' });
     }
-    
+
     invite.status = 'active';
     invite.lastLogin = new Date();
     await invite.save();
-    
+
     // Generate guest token
     const token = generateGuestToken(invite.email || invite.phone, invite.formId);
-    
-    res.json({ 
-      success: true, 
-      data: { 
+
+    res.json({
+      success: true,
+      data: {
         token,
-        email: invite.email, 
+        email: invite.email,
         phone: invite.phone,
         formId: invite.formId,
         expiresAt: invite.expiresAt
-      } 
+      }
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

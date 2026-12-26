@@ -20,7 +20,7 @@ class MailService {
     }
 
     const host = process.env.SMTP_HOST || 'smtp.gmail.com';
-    const isGmail   = host.includes('gmail.com');
+    const isGmail = host.includes('gmail.com');
     const isOutlook = host.includes('outlook.com') || host.includes('office365.com');
 
     // ─── Transport configs ────────────────────────────────────────────────────
@@ -77,27 +77,27 @@ class MailService {
       ...transportConfig,
 
       // Pooling — off for Outlook to prevent idle-drop failures
-      pool:           this.usePool,
-      maxConnections: this.usePool ? 5   : undefined,
-      maxMessages:    this.usePool ? 100 : undefined,
-      rateDelta:      this.usePool ? 1000 : undefined,
-      rateLimit:      this.usePool ? 5   : undefined,
+      pool: this.usePool,
+      maxConnections: this.usePool ? 5 : undefined,
+      maxMessages: this.usePool ? 100 : undefined,
+      rateDelta: this.usePool ? 1000 : undefined,
+      rateLimit: this.usePool ? 5 : undefined,
 
       // Timeouts
       connectionTimeout: 30_000,
-      greetingTimeout:   30_000,
-      socketTimeout:     45_000,
-      dnsTimeout:        10_000,
+      greetingTimeout: 30_000,
+      socketTimeout: 45_000,
+      dnsTimeout: 10_000,
 
-      debug:  process.env.NODE_ENV !== 'production', // avoid verbose logs in prod
+      debug: process.env.NODE_ENV !== 'production', // avoid verbose logs in prod
       logger: process.env.NODE_ENV !== 'production',
     });
 
     console.log('📧 MailService initialized:', {
-      mode:    this.useMailerSend ? 'MailerSend' : 'SMTP',
-      host:    isGmail ? 'gmail (service)' : transportConfig.host,
-      user:    process.env.SMTP_USER,
-      pool:    this.usePool,
+      mode: this.useMailerSend ? 'MailerSend' : 'SMTP',
+      host: isGmail ? 'gmail (service)' : transportConfig.host,
+      user: process.env.SMTP_USER,
+      pool: this.usePool,
       outlook: isOutlook,
     });
   }
@@ -155,9 +155,9 @@ class MailService {
           ...this.transportConfig,
           pool: false,
           connectionTimeout: 30_000,
-          greetingTimeout:   30_000,
-          socketTimeout:     60_000,
-          dnsTimeout:        10_000,
+          greetingTimeout: 30_000,
+          socketTimeout: 60_000,
+          dnsTimeout: 10_000,
         });
         try {
           const retryResult = await freshTransporter.sendMail(mailOptions);
@@ -190,7 +190,7 @@ class MailService {
     } catch (error) {
       console.error('❌ SMTP connection failed:', {
         message: error.message,
-        code:    error.code,
+        code: error.code,
         command: error.command,
       });
       return { success: false, error: error.message, code: error.code };
@@ -225,7 +225,7 @@ class MailService {
         <div style="background: #fef2f2; border-left: 4px solid #dc2626; padding: 20px; border-radius: 0 8px 8px 0; margin-bottom: 20px;">
           <p style="font-size: 13px; font-weight: bold; color: #991b1b; text-transform: uppercase; margin: 0 0 12px; letter-spacing: 1px;">Service Details</p>
           <p style="margin: 4px 0; color: #111827;"><strong>Service Type:</strong> ${serviceRequest.serviceType}</p>
-          ${serviceRequest.urgency       ? `<p style="margin: 4px 0; color: #dc2626;"><strong>Urgency:</strong> ${serviceRequest.urgency}</p>` : ''}
+          ${serviceRequest.urgency ? `<p style="margin: 4px 0; color: #dc2626;"><strong>Urgency:</strong> ${serviceRequest.urgency}</p>` : ''}
           ${serviceRequest.preferredDate ? `<p style="margin: 4px 0; color: #111827;"><strong>Preferred Date:</strong> ${serviceRequest.preferredDate}</p>` : ''}
           <p style="margin: 12px 0 4px; color: #111827;"><strong>Issue Description:</strong></p>
           <p style="background: #fff; border: 1px solid #fecaca; padding: 12px; border-radius: 6px; color: #374151; margin: 0;">${serviceRequest.issueDescription}</p>
@@ -240,10 +240,10 @@ class MailService {
       `;
 
       return await this._sendViaSMTP({
-        from:    this.fromAddress,
-        to:      process.env.SHOP_EMAIL || 'admin@focus.com',
+        from: this.fromAddress,
+        to: process.env.SHOP_EMAIL || 'admin@focus.com',
         subject: `🚗 New Service Request — ${serviceRequest.vehicleMake} ${serviceRequest.vehicleModel}`,
-        html:    this._baseWrapper('New Service Request Received', '#2563eb', '#f5c518', body),
+        html: this._baseWrapper('New Service Request Received', '#2563eb', '#f5c518', body),
       });
     } catch (error) {
       console.error('❌ sendServiceRequestNotification failed:', error.message);
@@ -284,10 +284,10 @@ class MailService {
       `;
 
       return await this._sendViaSMTP({
-        from:    this.fromAddress,
-        to:      customerInfo.email,
+        from: this.fromAddress,
+        to: customerInfo.email,
         subject: `✅ Service Request Received — Focus Auto Shop`,
-        html:    this._baseWrapper('Service Request Confirmed', '#16a34a', '#f5c518', body),
+        html: this._baseWrapper('Service Request Confirmed', '#16a34a', '#f5c518', body),
       });
     } catch (error) {
       console.error('❌ sendCustomerConfirmation failed:', error.message);
@@ -300,11 +300,11 @@ class MailService {
   async sendStatusUpdate(serviceRequest, customerInfo, status, message, estimatedCompletion = null) {
     try {
       const statusMap = {
-        'received':      { color: '#3b82f6', label: 'Received',          accent: '#bfdbfe' },
-        'in-progress':   { color: '#f59e0b', label: 'In Progress',       accent: '#fde68a' },
+        'received': { color: '#3b82f6', label: 'Received', accent: '#bfdbfe' },
+        'in-progress': { color: '#f59e0b', label: 'In Progress', accent: '#fde68a' },
         'waiting-parts': { color: '#ef4444', label: 'Waiting for Parts', accent: '#fecaca' },
-        'completed':     { color: '#10b981', label: 'Completed',         accent: '#a7f3d0' },
-        'ready-pickup':  { color: '#16a34a', label: 'Ready for Pickup',  accent: '#bbf7d0' },
+        'completed': { color: '#10b981', label: 'Completed', accent: '#a7f3d0' },
+        'ready-pickup': { color: '#16a34a', label: 'Ready for Pickup', accent: '#bbf7d0' },
       };
       const s = statusMap[status] || { color: '#6b7280', label: status, accent: '#e5e7eb' };
 
@@ -340,10 +340,10 @@ class MailService {
       `;
 
       return await this._sendViaSMTP({
-        from:    this.fromAddress,
-        to:      customerInfo.email,
+        from: this.fromAddress,
+        to: customerInfo.email,
         subject: `🔧 Service Update: ${serviceRequest.vehicleMake} ${serviceRequest.vehicleModel} — ${s.label.toUpperCase()}`,
-        html:    this._baseWrapper('Service Status Update', s.color, '#f5c518', body),
+        html: this._baseWrapper('Service Status Update', s.color, '#f5c518', body),
       });
     } catch (error) {
       console.error('❌ sendStatusUpdate failed:', error.message);
@@ -377,10 +377,10 @@ class MailService {
       `;
 
       return await this._sendViaSMTP({
-        from:        this.fromAddress,
-        to:          recipientEmail,
-        subject:     subject || 'Response Report',
-        html:        this._baseWrapper('Response Report', '#2563eb', '#f5c518', body),
+        from: this.fromAddress,
+        to: recipientEmail,
+        subject: subject || 'Response Report',
+        html: this._baseWrapper('Response Report', '#2563eb', '#f5c518', body),
         attachments: [{ filename: fileName || 'report.xlsx', content: fileData }],
       });
     } catch (error) {
@@ -420,10 +420,10 @@ class MailService {
       `;
 
       return await this._sendViaSMTP({
-        from:    this.fromAddress,
-        to:      recipientEmail,
+        from: this.fromAddress,
+        to: recipientEmail,
         subject: `Invitation: Please complete "${formTitle}"`,
-        html:    this._baseWrapper('Your Feedback Is Important', '#2563eb', '#f5c518', body),
+        html: this._baseWrapper('Your Feedback Is Important', '#2563eb', '#f5c518', body),
       });
     } catch (error) {
       console.error('❌ sendFormInvite failed:', error.message);
@@ -435,7 +435,7 @@ class MailService {
 
   async sendAnalyticsInvite(
     recipientEmail, formTitle, inviteLink, otp, tenantName,
-    customMessage, isOTPRequest = false, pdfAttachment = null, includeLink = true, ccEmails = [], excelAttachment = null, extraAttachments = [], customSubject = ''
+    customMessage, isOTPRequest = false, pdfAttachment = null, includeLink = true, ccEmails = [], excelAttachment = null, extraAttachments = [], customSubject = '', reportPeriodLabel = ''
   ) {
     try {
       console.log('📧 Sending analytics invite to:', recipientEmail, '| OTP request:', isOTPRequest, '| Attachments: PDF=', !!pdfAttachment, 'Excel=', !!excelAttachment);
@@ -443,8 +443,12 @@ class MailService {
       const reportDateStr = new Date().toLocaleDateString('en-GB', {
         day: 'numeric',
         month: 'long',
-        year: 'numeric'
+        year: 'numeric',
+        timeZone: 'Asia/Kolkata'
       });
+      const displayPeriod = (typeof reportPeriodLabel === 'string' && reportPeriodLabel.trim())
+        ? reportPeriodLabel.trim()
+        : reportDateStr;
 
       const isDailyReportDispatch = !isOTPRequest && (excelAttachment || pdfAttachment) && !includeLink;
       const hasFocusLogo = isDailyReportDispatch && fs.existsSync(FOCUS_LOGO_PATH);
@@ -459,7 +463,7 @@ class MailService {
           <p style="margin: 0 0 14px;">Dear Sir,</p>
           <p style="margin: 0 0 14px;">Have a great day.</p>
           <p style="margin: 0 0 14px;">
-            Please find the daily Inspection reports of <strong>${reportDateStr}</strong> for your reference.
+            Please find the daily Inspection reports of <strong>${displayPeriod}</strong> for your reference.
           </p>
           ${extraNote}
           <p style="margin: 0 0 20px;">Thank you.</p>
@@ -499,11 +503,11 @@ class MailService {
         <p style="font-size: 16px; color: #111827; margin: 0 0 6px;">Hello,</p>
         <p style="font-size: 15px; color: #374151; margin: 0 0 20px;">
           ${isOTPRequest
-            ? `Your verification code for <strong>${tenantName}</strong> analytics is below.`
-            : (pdfAttachment || excelAttachment) && !includeLink
-              ? `Please find the inspection responses and analytics report for <strong>${formTitle}</strong> attached to this email.`
-              : `You have been invited by <strong>${tenantName}</strong> to view the analytics for the following form:`
-          }
+          ? `Your verification code for <strong>${tenantName}</strong> analytics is below.`
+          : (pdfAttachment || excelAttachment) && !includeLink
+            ? `Please find the inspection responses and analytics report for <strong>${formTitle}</strong> attached to this email.`
+            : `You have been invited by <strong>${tenantName}</strong> to view the analytics for the following form:`
+        }
         </p>
 
         ${customMessage && !isOTPRequest ? `
@@ -567,22 +571,22 @@ class MailService {
         : trimmedCustomSubject
           ? trimmedCustomSubject
           : isDailyReportDispatch
-            ? `Daily Inspection Report - ${reportDateStr}`
+            ? `Daily Inspection Report - ${displayPeriod}`
             : `📊 Inspection Responses & Analytics — ${formTitle}`;
 
       const html = isDailyReportDispatch
         ? dailyReportHtml
         : this._baseWrapper(
-            isOTPRequest ? 'Email Verification' : 'Inspection Responses & Analytics',
-            '#2563eb', '#f5c518', body
-          );
+          isOTPRequest ? 'Email Verification' : 'Inspection Responses & Analytics',
+          '#2563eb', '#f5c518', body
+        );
 
       // ── Try MailerSend first ──────────────────────────────────────────────
       if (this.useMailerSend) {
         try {
           console.log('🚀 Attempting send via MailerSend...');
 
-          const sentFrom   = new Sender(
+          const sentFrom = new Sender(
             process.env.MAILERSEND_FROM_EMAIL || 'no-reply@evsuae.com',
             process.env.SMTP_SENDER_NAME || 'EVSUAE'
           );
@@ -643,15 +647,15 @@ class MailService {
       const smtpAttachments = [];
       if (pdfAttachment) {
         smtpAttachments.push({
-          filename:    pdfAttachment.filename || 'Analytics_Report.pdf',
-          content:     pdfAttachment.content,
+          filename: pdfAttachment.filename || 'Analytics_Report.pdf',
+          content: pdfAttachment.content,
           contentType: 'application/pdf',
         });
       }
       if (excelAttachment) {
         smtpAttachments.push({
-          filename:    excelAttachment.filename || `${formTitle.replace(/[^a-zA-Z0-9_-]/g, '_')}_Responses.xlsx`,
-          content:     excelAttachment.content,
+          filename: excelAttachment.filename || `${formTitle.replace(/[^a-zA-Z0-9_-]/g, '_')}_Responses.xlsx`,
+          content: excelAttachment.content,
           contentType: excelAttachment.contentType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         });
       }
@@ -676,9 +680,9 @@ class MailService {
       }
 
       return await this._sendViaSMTP({
-        from:        this.fromAddress,
-        to:          recipientEmail,
-        cc:          ccEmails && ccEmails.length > 0 ? ccEmails.join(',') : undefined,
+        from: this.fromAddress,
+        to: recipientEmail,
+        cc: ccEmails && ccEmails.length > 0 ? ccEmails.join(',') : undefined,
         subject,
         html,
         attachments: smtpAttachments,
@@ -713,10 +717,10 @@ class MailService {
 
       // Subject: do NOT put the OTP in the subject — it gets written to SMTP logs
       return await this._sendViaSMTP({
-        from:    this.fromAddress,
-        to:      recipientEmail,
+        from: this.fromAddress,
+        to: recipientEmail,
         subject: 'Your Verification Code',
-        html:    this._baseWrapper('Verify Your Email', '#2563eb', '#f5c518', body),
+        html: this._baseWrapper('Verify Your Email', '#2563eb', '#f5c518', body),
       });
     } catch (error) {
       console.error('❌ sendOTP failed:', error.message);
