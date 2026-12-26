@@ -13,6 +13,14 @@ import mailService from './mailService.js';
 import whatsappService from './whatsappService.js';
 import pdfService from './pdfService.js';
 import Tenant from '../models/Tenant.js';
+import {
+  collectFullAutoSendDataset,
+  buildAlignedDailyReportBuffer,
+  buildAlignedDefectTrackerBuffer,
+  buildAlignedDefectPptBuffer,
+  buildAlignedAttendanceBuffer,
+  buildAlignedPerformanceBuffer
+} from './autoSendReports.js';
 
 /**
  * Compute the next UTC Date corresponding to HH:MM in IST (UTC+05:30) and frequency.
@@ -45,13 +53,14 @@ export const computeNextISTRun = (scheduleTime = '09:00', fromDate = new Date(),
   return new Date(candidateUtcMs + stepDays * 24 * 60 * 60 * 1000);
 };
 
+const parseYmd = (str) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || '').trim());
+  if (!m) return null;
+  return { y: Number(m[1]), mo: Number(m[2]) - 1, d: Number(m[3]) };
+};
+
 const parseIstYmdBoundsUTC = (startIso, endIso) => {
   const IST_OFFSET_MS = 330 * 60 * 1000;
-  const parseYmd = (str) => {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || '').trim());
-    if (!m) return null;
-    return { y: Number(m[1]), mo: Number(m[2]) - 1, d: Number(m[3]) };
-  };
   const s = parseYmd(startIso);
   const e = parseYmd(endIso || startIso);
   if (!s || !e) return null;
@@ -1330,7 +1339,7 @@ export const processAutoSend = async (form, options = {}) => {
     frequency = 'daily'
   } = autoSendConfig;
 
-  const { label: dataRangeLabel } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
+  const { start, end, label: dataRangeLabel } = getWindowBoundsUTC(dateWindow, customStartDate, customEndDate);
   console.log(`[AUTOSEND] Processing form ${formId} for ${recipients.length} recipients (${dateWindow}: ${dataRangeLabel})`);
 
   const tenant = await Tenant.findById(tenantId);
@@ -1339,34 +1348,59 @@ export const processAutoSend = async (form, options = {}) => {
   let excelAttachment = null;
   const extraAttachments = [];
   if (includeExcel !== false) {
+    let dataset = null;
     try {
-      excelAttachment = await buildScheduledExcelBuffer(form, formIds, dateWindow, customStartDate, customEndDate, timestampMode);
-    } catch (excelErr) {
-      console.error(`[AUTOSEND] Failed to generate Daily Report Excel for form ${formId}:`, excelErr);
+      dataset = await collectFullAutoSendDataset({
+        form,
+        targetFormIds: formIds,
+        start,
+        end,
+        label: dataRangeLabel,
+        timestampMode,
+        fetchResponsesForWindow
+      });
+    } catch (dsErr) {
+      console.error(`[AUTOSEND] Failed to collect aligned report dataset for form ${formId}:`, dsErr);
+    }
+
+    if (dataset) {
+      try {
+        excelAttachment = await buildAlignedDailyReportBuffer(dataset);
+      } catch (excelErr) {
+        console.error(`[AUTOSEND] Failed to generate Daily Report Excel for form ${formId}:`, excelErr);
+      }
+      try {
+        const trackerAtt = await buildAlignedDefectTrackerBuffer(dataset);
+        if (trackerAtt) extraAttachments.push(trackerAtt);
+      } catch (trackerErr) {
+        console.error(`[AUTOSEND] Failed to generate Defect Tracker Excel for form ${formId}:`, trackerErr);
+      }
+      try {
+        const pptAtt = await buildAlignedDefectPptBuffer(dataset);
+        if (pptAtt) extraAttachments.push(pptAtt);
+      } catch (pptErr) {
+        console.error(`[AUTOSEND] Failed to generate Defect Track PPT for form ${formId}:`, pptErr);
+      }
     }
     try {
-      const trackerAtt = await buildScheduledDefectTrackerBuffer(form, formIds, dateWindow, customStartDate, customEndDate, timestampMode);
-      if (trackerAtt) extraAttachments.push(trackerAtt);
-    } catch (trackerErr) {
-      console.error(`[AUTOSEND] Failed to generate Defect Tracker Excel for form ${formId}:`, trackerErr);
-    }
-    try {
-      const pptAtt = await buildScheduledDefectPptBuffer(form, formIds, dateWindow, tenantName, customStartDate, customEndDate, timestampMode);
-      if (pptAtt) extraAttachments.push(pptAtt);
-    } catch (pptErr) {
-      console.error(`[AUTOSEND] Failed to generate Defect Track PPT for form ${formId}:`, pptErr);
-    }
-    try {
-      const attAttachment = await buildScheduledAttendanceBuffer(tenantId, dateWindow, customStartDate, customEndDate);
+      const attAttachment = await buildAlignedAttendanceBuffer({
+        tenantId,
+        start,
+        end,
+        label: dataRangeLabel,
+        performanceUsers: dataset?.performanceUsers || []
+      });
       if (attAttachment) extraAttachments.push(attAttachment);
     } catch (attErr) {
       console.error(`[AUTOSEND] Failed to generate Attendance Excel for form ${formId}:`, attErr);
     }
-    try {
-      const perfAttachment = await buildScheduledPerformanceBuffer(form, formIds, dateWindow, customStartDate, customEndDate, timestampMode);
-      if (perfAttachment) extraAttachments.push(perfAttachment);
-    } catch (perfErr) {
-      console.error(`[AUTOSEND] Failed to generate Performance Excel for form ${formId}:`, perfErr);
+    if (dataset) {
+      try {
+        const perfAttachment = await buildAlignedPerformanceBuffer(dataset);
+        if (perfAttachment) extraAttachments.push(perfAttachment);
+      } catch (perfErr) {
+        console.error(`[AUTOSEND] Failed to generate Performance Excel for form ${formId}:`, perfErr);
+      }
     }
   }
 
