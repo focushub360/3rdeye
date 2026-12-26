@@ -391,6 +391,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
     { type: 'email_cc', email: '', phone: '' }
   ]);
   const [channels, setChannels] = useState<string[]>(['email']);
+  const [customSubject, setCustomSubject] = useState('');
   const [customMessage, setCustomMessage] = useState('');
   const [shareMode, setShareMode] = useState<'excel' | 'all' | 'pdf' | 'link'>('excel');
   const [isSending, setIsSending] = useState(false);
@@ -609,6 +610,9 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         setAutoMailLastSent(cfg.lastSent || cfg.lastSentAt || null);
         setAutoMailSavedRecipients(Array.isArray(cfg.recipients) ? cfg.recipients : []);
         setAutoMailHasSaved(Boolean(cfg.enabled || cfg.nextScheduledTime || (Array.isArray(cfg.recipients) && cfg.recipients.length > 0)));
+        if (cfg.customSubject && !customSubject) {
+          setCustomSubject(cfg.customSubject);
+        }
         if (cfg.customMessage && !customMessage) {
           setCustomMessage(cfg.customMessage);
         }
@@ -656,6 +660,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         timestampMode: autoMailTimestampMode,
         includeExcel: true,
         includeLink: false,
+        customSubject: customSubject.trim(),
         customMessage: customMessage.trim(),
         formIds: filterFormIds.length > 0
           ? filterFormIds
@@ -740,6 +745,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           timestampMode: autoMailTimestampMode,
           includeExcel: true,
           includeLink: false,
+          customSubject: customSubject.trim(),
           customMessage: customMessage.trim(),
           formIds: filterFormIds.length > 0
           ? filterFormIds
@@ -1271,7 +1277,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         excelBase64,
         excelFileName,
         extraAttachments,
-        true
+        true,
+        customSubject.trim() || undefined
       );
 
       console.log('📥 Send Analytics Invites API Response:', result);
@@ -2660,6 +2667,20 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          {/* Email Subject */}
+          <div>
+            <label className="block text-sm font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200 mb-2">
+              Email Subject (Optional)
+            </label>
+            <input
+              type="text"
+              value={customSubject}
+              onChange={(e) => setCustomSubject(e.target.value)}
+              placeholder={`Daily Inspection Report - ${getISTTimeWindowBounds(filterTimeRange, filterStartDate, filterEndDate).rangeLabel}`}
+              className="w-full px-4 py-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 placeholder-gray-400"
+            />
           </div>
 
           {/* Custom Message */}

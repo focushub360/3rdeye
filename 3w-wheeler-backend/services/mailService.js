@@ -435,7 +435,7 @@ class MailService {
 
   async sendAnalyticsInvite(
     recipientEmail, formTitle, inviteLink, otp, tenantName,
-    customMessage, isOTPRequest = false, pdfAttachment = null, includeLink = true, ccEmails = [], excelAttachment = null, extraAttachments = []
+    customMessage, isOTPRequest = false, pdfAttachment = null, includeLink = true, ccEmails = [], excelAttachment = null, extraAttachments = [], customSubject = ''
   ) {
     try {
       console.log('📧 Sending analytics invite to:', recipientEmail, '| OTP request:', isOTPRequest, '| Attachments: PDF=', !!pdfAttachment, 'Excel=', !!excelAttachment);
@@ -561,11 +561,14 @@ class MailService {
       `;
 
       // Subject: never include the raw OTP in the subject line (shows in logs)
+      const trimmedCustomSubject = typeof customSubject === 'string' ? customSubject.trim() : '';
       const subject = isOTPRequest
         ? `Your Verification Code — ${tenantName}`
-        : isDailyReportDispatch
-          ? `Daily Inspection Report - ${reportDateStr}`
-          : `📊 Inspection Responses & Analytics — ${formTitle}`;
+        : trimmedCustomSubject
+          ? trimmedCustomSubject
+          : isDailyReportDispatch
+            ? `Daily Inspection Report - ${reportDateStr}`
+            : `📊 Inspection Responses & Analytics — ${formTitle}`;
 
       const html = isDailyReportDispatch
         ? dailyReportHtml

@@ -1303,6 +1303,7 @@ export const processAutoSend = async (form, options = {}) => {
     includePdf = false,
     includeLink = false,
     includeExcel = true,
+    customSubject = '',
     customMessage = '',
     dateWindow = 'yesterday',
     customStartDate = '',
@@ -1435,7 +1436,8 @@ export const processAutoSend = async (form, options = {}) => {
           includeLink,
           ccToAttach,
           excelAttachment,
-          extraAttachments
+          extraAttachments,
+          customSubject
         );
         if (sendRes && sendRes.success === false) {
           throw new Error(sendRes.error || 'Email delivery failed');

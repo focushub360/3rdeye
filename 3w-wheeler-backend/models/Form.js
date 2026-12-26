@@ -285,6 +285,7 @@ const FormSchema = new mongoose.Schema({
     customEndDate: { type: String, default: '' },
     timestampMode: { type: String, enum: ['standard', 'responsive', 'dispatched'], default: 'standard' },
     includeExcel: { type: Boolean, default: true },
+    customSubject: { type: String, default: '' },
     customMessage: { type: String, default: '' },
     formIds: [{ type: String }]
   },
