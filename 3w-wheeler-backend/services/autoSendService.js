@@ -207,7 +207,8 @@ const buildAutoSendFormQuery = (form, targetFormIds) => {
         { id: { $in: targetFormIds } },
         { _id: { $in: targetFormIds.filter(x => /^[0-9a-fA-F]{24}$/.test(String(x))) } }
       ],
-      isDeleted: { $ne: true }
+      isDeleted: { $ne: true },
+      isActive: { $ne: false }
     };
   }
   return {
@@ -265,11 +266,19 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, custom
   ];
   wsSum.mergeCells('A1:K1');
   const titleCell = wsSum.getCell('A1');
-  titleCell.value = `Daily Inspection Summary (${label})`;
-  titleCell.font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
-  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
-  titleCell.alignment = { horizontal: 'left', vertical: 'center' };
+  titleCell.value = `Daily Inspection Report — ${label}`;
+  titleCell.font = { name: 'Arial', bold: true, size: 12, color: { argb: 'FF000000' } };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
+  titleCell.alignment = { horizontal: 'center', vertical: 'center' };
   wsSum.getRow(1).height = 24;
+
+  wsSum.mergeCells('A2:K2');
+  const subCell = wsSum.getCell('A2');
+  subCell.value = `Summary Breakdown (${label})`;
+  subCell.font = { name: 'Arial', bold: true, size: 11, color: { argb: 'FF000000' } };
+  subCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC6EFCE' } };
+  subCell.alignment = { horizontal: 'left', vertical: 'center' };
+  wsSum.getRow(2).height = 20;
 
   const sumHdr = wsSum.getRow(3);
   [
@@ -287,9 +296,15 @@ const buildScheduledExcelBuffer = async (form, targetFormIds, dateWindow, custom
   ].forEach((h, i) => {
     const c = sumHdr.getCell(i + 1);
     c.value = h;
-    c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
-    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
-    c.alignment = { horizontal: i === 0 ? 'left' : 'center', vertical: 'center' };
+    c.font = { name: 'Arial', bold: true, size: 10, color: { argb: 'FF000000' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCE4D6' } };
+    c.alignment = { horizontal: i === 0 ? 'left' : 'center', vertical: 'center', wrapText: true };
+    c.border = {
+      top: { style: 'thin', color: { argb: 'FF000000' } },
+      bottom: { style: 'thin', color: { argb: 'FF000000' } },
+      left: { style: 'thin', color: { argb: 'FF000000' } },
+      right: { style: 'thin', color: { argb: 'FF000000' } }
+    };
   });
   let sumRowIdx = 4;
   let grandTotal = 0, grandOk = 0, grandRew = 0, grandRej = 0, grandDisp = 0;
@@ -846,9 +861,11 @@ const collectFormDefectData = async (form, targetFormIds, dateWindow, customStar
       }
       for (const [k, v] of Object.entries(ansObj)) {
         if (!v || k === 'chassis_number' || k === 'chassis') continue;
+        // Skip questions that were removed from the form template so deleted defects do not reappear
+        if (!qMap[k]) continue;
         const token = typeof v === 'object' && v.status ? String(v.status).trim().toLowerCase() : typeof v === 'string' ? v.trim().toLowerCase() : '';
         if (!DEFECT_TOKENS.has(token)) continue;
-        const dName = qMap[k] || k;
+        const dName = qMap[k];
         if (!defectMap.has(dName)) defectMap.set(dName, { name: dName, byDay: {}, total: 0, photoUrl: null });
         const row = defectMap.get(dName);
         row.byDay[day] = (row.byDay[day] || 0) + 1;
@@ -1041,40 +1058,143 @@ const buildScheduledDefectPptBuffer = async (form, targetFormIds, dateWindow, te
   });
 
   for (const f of forms) {
-    const slide = pptx.addSlide();
-    if (tvsLogoData) slide.addImage({ data: tvsLogoData, x: 0.35, y: 0.2, w: 0.55, h: 0.55 });
-    if (focusLogoData) slide.addImage({ data: focusLogoData, x: 12.15, y: 0.22, w: 0.8, h: 0.52 });
-    slide.addText(`${f.title} — Top Defects & Daily Summary (${label})`, {
-      x: 1.05, y: 0.28, w: 10.9, h: 0.5, fontSize: 18, bold: true, color: '1E3A8A'
+    // --- Slide A: Defect Tracking (Day-wise Trend Line Chart + Pareto Note + Top Defect Pareto Bar Chart) ---
+    const sa = pptx.addSlide();
+    if (tvsLogoData) sa.addImage({ data: tvsLogoData, x: 0.35, y: 0.14, w: 0.55, h: 0.55 });
+    if (focusLogoData) sa.addImage({ data: focusLogoData, x: 12.15, y: 0.16, w: 0.8, h: 0.52 });
+    sa.addText(`${f.title} defect tracking (${label})`, {
+      x: 1.05, y: 0.18, w: 10.9, h: 0.45, fontSize: 18, bold: true, color: '1E3A8A'
     });
-    const tableRows = [
-      [
-        { text: 'Sl.No', options: { bold: true, fill: { color: '1E40AF' }, color: 'FFFFFF' } },
-        { text: 'Defect Description', options: { bold: true, fill: { color: '1E40AF' }, color: 'FFFFFF' } },
-        { text: 'Qty', options: { bold: true, fill: { color: '1E40AF' }, color: 'FFFFFF' } }
-      ],
-      ...(f.topDefects.length > 0
-        ? f.topDefects.map((d, idx) => [String(idx + 1), d.name, String(d.total)])
-        : [['1', 'No defects recorded', '0']])
-    ];
-    slide.addTable(tableRows, { x: 0.5, y: 1.0, w: 6.2, fontSize: 10, border: { pt: 1, color: 'CBD5E1' } });
+
+    const dayLabels = Array.from({ length: 31 }, (_, i) => String(i + 1));
+    const dayValues = dayLabels.map((d) => Number(f.dailyTotals?.[Number(d)] || 0));
+    sa.addChart(
+      pptx.ChartType.line,
+      [{ name: 'Defects', labels: dayLabels, values: dayValues }],
+      {
+        x: 0.4,
+        y: 0.82,
+        w: 8.6,
+        h: 2.85,
+        showTitle: true,
+        title: `${f.title} — Day wise Trend`,
+        titleFontSize: 11,
+        chartColors: ['DC2626'],
+        showLegend: false,
+        showValue: true,
+        dataLabelFontSize: 8,
+        valAxisMinVal: 0,
+        valGridLine: { style: 'none' }
+      }
+    );
+
+    const top3 = (f.topDefects || []).slice(0, 3).map((t) => t?.name || 'Defect');
+    const paretoNote = top3.length > 0
+      ? `Top Pareto (${label})\n\n• ${top3.join(', ')} are the major defects.`
+      : `Top Pareto (${label})\n\n• No major defects recorded in this period.`;
+    sa.addShape('rect', { x: 9.15, y: 0.85, w: 0.02, h: 2.8, fill: { color: '9CA3AF' }, line: { color: '9CA3AF' } });
+    sa.addText(paretoNote, {
+      x: 9.3, y: 0.9, w: 3.6, h: 2.7, fontSize: 12, color: '111827', valign: 'top'
+    });
+
+    const paretoItems = (f.topDefects || []).slice(0, 10);
+    if (paretoItems.length > 0) {
+      sa.addChart(
+        pptx.ChartType.bar,
+        [{
+          name: 'Defects',
+          labels: paretoItems.map((p) => String(p?.name || 'Defect').slice(0, 24)),
+          values: paretoItems.map((p) => Number(p?.total || p?.qty || 0))
+        }],
+        {
+          x: 0.4,
+          y: 3.85,
+          w: 12.5,
+          h: 3.15,
+          barDir: 'col',
+          showTitle: true,
+          title: `Top Defect Pareto (${f.title}) - ${label}`,
+          titleFontSize: 11,
+          chartColors: ['DC2626'],
+          showLegend: false,
+          showValue: true,
+          dataLabelFontSize: 9,
+          catAxisLabelFontSize: 8,
+          valAxisMinVal: 0,
+          valGridLine: { style: 'none' }
+        }
+      );
+    } else {
+      sa.addText('No defects recorded in this period.', {
+        x: 0.4, y: 4.8, w: 12.5, h: 0.6, fontSize: 12, color: '6B7280', align: 'center'
+      });
+    }
+
+    // --- Slide B: Efficiency Tracker (Unit Efficiency Combo Chart) ---
+    const sb = pptx.addSlide();
+    if (tvsLogoData) sb.addImage({ data: tvsLogoData, x: 0.35, y: 0.14, w: 0.55, h: 0.55 });
+    if (focusLogoData) sb.addImage({ data: focusLogoData, x: 12.15, y: 0.16, w: 0.8, h: 0.52 });
+    sb.addText(`${f.title} Efficiency Tracker (${label})`, {
+      x: 1.05, y: 0.18, w: 10.9, h: 0.45, fontSize: 18, bold: true, color: '1E3A8A'
+    });
 
     const isTvs603604 = /(?:^|[^a-z0-9])n?60[34](?:[^a-z0-9]|$)/i.test(String(f.title || '').trim());
-    const effRows = [
-      [
-        { text: 'Date', options: { bold: true, fill: { color: '047857' }, color: 'FFFFFF' } },
-        { text: 'Checked', options: { bold: true, fill: { color: '047857' }, color: 'FFFFFF' } },
-        { text: 'Direct Ok', options: { bold: true, fill: { color: '047857' }, color: 'FFFFFF' } },
-        { text: 'Dispatched', options: { bold: true, fill: { color: '047857' }, color: 'FFFFFF' } }
-      ],
-      ...(f.dailyEfficiency.length > 0
-        ? f.dailyEfficiency.slice(0, 12).map(e => [e.date, String(e.total), String(e.directOk), String(e.dispatched)])
-        : [['-', String(f.totalInspected), '-', '-']])
-    ];
-    slide.addTable(effRows, { x: 7.0, y: 1.0, w: 5.8, fontSize: 10, border: { pt: 1, color: 'CBD5E1' } });
+    const effDays = f.dailyEfficiency || [];
+    if (effDays.length > 0) {
+      const labels = effDays.map((d) => String(d?.date || ''));
+      const totVals = effDays.map((d) => Number(d?.total || 0));
+      const dispPctVals = effDays.map((d) => (d?.total > 0 ? Math.round((Number(d.dispatched || 0) / d.total) * 100) : 0));
+      const dirPctVals = effDays.map((d) => (d?.total > 0 ? Math.round((Number(d.directOk || 0) / d.total) * 100) : 0));
+      const rejPctVals = effDays.map((d) => (d?.total > 0 ? Math.round((Number(d.rejected || 0) / d.total) * 100) : 0));
 
-    if (isTvs603604 && f.dailyEfficiency.length > 0) {
-      const sliceEff = f.dailyEfficiency.slice(-12);
+      sb.addChart(
+        [
+          {
+            type: pptx.ChartType.bar,
+            data: [{ name: 'Total Inspection', labels, values: totVals }],
+            options: {
+              barDir: 'col',
+              chartColors: ['9CA3AF'],
+              showValue: true,
+              dataLabelPosition: 'ctr',
+              dataLabelFontSize: 8
+            }
+          },
+          {
+            type: pptx.ChartType.line,
+            data: [
+              { name: 'Dispatch %', labels, values: dispPctVals },
+              { name: 'Direct Pass %', labels, values: dirPctVals },
+              { name: 'Rejection %', labels, values: rejPctVals }
+            ],
+            options: {
+              chartColors: ['3B82F6', '65A30D', 'B91C1C'],
+              secondaryValAxis: true,
+              showValue: false
+            }
+          }
+        ],
+        {
+          x: 0.4,
+          y: 0.85,
+          w: 12.5,
+          h: isTvs603604 ? 3.3 : 5.8,
+          showTitle: true,
+          title: `${f.title} — Unit Efficiency & Inspection Volume`,
+          titleFontSize: 11,
+          showLegend: true,
+          legendPos: 'b',
+          catAxisLabelFontSize: 8
+        }
+      );
+    } else {
+      sb.addText(`Total Inspected: ${f.totalInspected || 0} (No daily breakdown in this period)`, {
+        x: 0.4, y: 2.8, w: 12.5, h: 0.6, fontSize: 12, color: '6B7280', align: 'center'
+      });
+    }
+
+    if (isTvs603604 && effDays.length > 0) {
+      const sliceEff = effDays.slice(-10);
       const tTot = sliceEff.reduce((s, e) => s + (e.total || 0), 0);
       const tOk = sliceEff.reduce((s, e) => s + (e.tvsBiwDirectOk || 0), 0);
       const tRew = sliceEff.reduce((s, e) => s + (e.tvsBiwRework || 0), 0);
@@ -1090,7 +1210,7 @@ const buildScheduledDefectPptBuffer = async (form, targetFormIds, dateWindow, te
           { text: 'Reject', options: { bold: true, fill: { color: '1E3A8A' }, color: 'FFFFFF' } },
           { text: 'Efficiency %', options: { bold: true, fill: { color: '1E3A8A' }, color: 'FFFFFF' } }
         ],
-        ...sliceEff.map(e => [
+        ...sliceEff.map((e) => [
           e.date,
           String(e.total || 0),
           String(e.tvsBiwDirectOk || 0),
@@ -1107,7 +1227,7 @@ const buildScheduledDefectPptBuffer = async (form, targetFormIds, dateWindow, te
           { text: `${tPct}%`, options: { bold: true, fill: { color: 'DBEAFE' }, color: '1E3A8A' } }
         ]
       ];
-      slide.addTable(tvsBoxRows, { x: 0.5, y: 4.3, w: 12.3, fontSize: 9, border: { pt: 1, color: 'CBD5E1' } });
+      sb.addTable(tvsBoxRows, { x: 0.4, y: 4.3, w: 12.5, fontSize: 9, border: { pt: 1, color: 'CBD5E1' } });
     }
   }
 

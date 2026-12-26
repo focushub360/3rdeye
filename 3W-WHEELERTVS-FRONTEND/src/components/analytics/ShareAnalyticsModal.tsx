@@ -659,9 +659,9 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         customMessage: customMessage.trim(),
         formIds: filterFormIds.length > 0
           ? filterFormIds
-          : (Array.isArray(formIds) && formIds.length > 0
+          : (Array.isArray(formIds) && formIds.length > 1
               ? formIds
-              : availableFormsList.map(f => f.id).filter(Boolean)),
+              : (availableFormsList.length > 1 ? availableFormsList.map(f => f.id).filter(Boolean) : [])),
         recipients: validRecipients
       });
       setAutoMailEnabled(enableFlag);
@@ -743,9 +743,9 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           customMessage: customMessage.trim(),
           formIds: filterFormIds.length > 0
           ? filterFormIds
-          : (Array.isArray(formIds) && formIds.length > 0
+          : (Array.isArray(formIds) && formIds.length > 1
               ? formIds
-              : availableFormsList.map(f => f.id).filter(Boolean)),
+              : (availableFormsList.length > 1 ? availableFormsList.map(f => f.id).filter(Boolean) : [])),
           recipients: validRecipients
         });
       }
