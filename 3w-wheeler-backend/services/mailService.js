@@ -435,7 +435,7 @@ class MailService {
 
   async sendAnalyticsInvite(
     recipientEmail, formTitle, inviteLink, otp, tenantName,
-    customMessage, isOTPRequest = false, pdfAttachment = null, includeLink = true, ccEmails = [], excelAttachment = null, extraAttachments = [], customSubject = '', reportPeriodLabel = ''
+    customMessage, isOTPRequest = false, pdfAttachment = null, includeLink = true, ccEmails = [], excelAttachment = null, extraAttachments = [], customSubject = '', reportPeriodLabel = '', customEmailBody = ''
   ) {
     try {
       console.log('📧 Sending analytics invite to:', recipientEmail, '| OTP request:', isOTPRequest, '| Attachments: PDF=', !!pdfAttachment, 'Excel=', !!excelAttachment);
@@ -458,8 +458,14 @@ class MailService {
         ? `<p style="margin: 0 0 14px; color: #374151;">${customMessage.trim().replace(/\n/g, '<br/>')}</p>`
         : '';
 
-      const dailyReportHtml = `
-        <div style="font-family: Calibri, Arial, sans-serif; font-size: 14px; color: #111827; line-height: 1.6; max-width: 720px;">
+      const escapeHtml = (s) => String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      const trimmedCustomBody = typeof customEmailBody === 'string' ? customEmailBody.trim() : '';
+      const bodyBlockHtml = trimmedCustomBody
+        ? trimmedCustomBody.split(/\n{2,}/).map(para => `<p style="margin: 0 0 12px;">${escapeHtml(para).replace(/\n/g, '<br/>')}</p>`).join('')
+        : `
           <p style="margin: 0 0 14px;">Dear Sir,</p>
           <p style="margin: 0 0 14px;">Have a great day.</p>
           <p style="margin: 0 0 14px;">
@@ -467,6 +473,10 @@ class MailService {
           </p>
           ${extraNote}
           <p style="margin: 0 0 20px;">Thank you.</p>
+        `;
+      const dailyReportHtml = `
+        <div style="font-family: Calibri, Arial, sans-serif; font-size: 14px; color: #111827; line-height: 1.6; max-width: 720px;">
+          ${bodyBlockHtml}
 
           <div style="margin-top: 18px;">
             <p style="margin: 0; font-weight: bold;">Regards,</p>

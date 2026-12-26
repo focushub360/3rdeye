@@ -392,6 +392,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
   ]);
   const [channels, setChannels] = useState<string[]>(['email']);
   const [customSubject, setCustomSubject] = useState('');
+  const [customEmailBody, setCustomEmailBody] = useState('');
+  const [isEditingEmailBody, setIsEditingEmailBody] = useState(false);
   const [customMessage, setCustomMessage] = useState('');
   const [shareMode, setShareMode] = useState<'excel' | 'all' | 'pdf' | 'link'>('excel');
   const [isSending, setIsSending] = useState(false);
@@ -613,6 +615,10 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         if (cfg.customSubject && !customSubject) {
           setCustomSubject(cfg.customSubject);
         }
+        if (cfg.customEmailBody && !customEmailBody) {
+          setCustomEmailBody(cfg.customEmailBody);
+          setIsEditingEmailBody(true);
+        }
         if (cfg.customMessage && !customMessage) {
           setCustomMessage(cfg.customMessage);
         }
@@ -661,6 +667,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         includeExcel: true,
         includeLink: false,
         customSubject: customSubject.trim(),
+        customEmailBody: isEditingEmailBody ? customEmailBody.trim() : '',
         customMessage: customMessage.trim(),
         formIds: filterFormIds.length > 0
           ? filterFormIds
@@ -746,6 +753,7 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
           includeExcel: true,
           includeLink: false,
           customSubject: customSubject.trim(),
+          customEmailBody: isEditingEmailBody ? customEmailBody.trim() : '',
           customMessage: customMessage.trim(),
           formIds: filterFormIds.length > 0
             ? filterFormIds
@@ -1278,7 +1286,8 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
         extraAttachments,
         true,
         customSubject.trim() || undefined,
-        getISTTimeWindowBounds(filterTimeRange, filterStartDate, filterEndDate).rangeLabel
+        getISTTimeWindowBounds(filterTimeRange, filterStartDate, filterEndDate).rangeLabel,
+        isEditingEmailBody && customEmailBody.trim() ? customEmailBody.trim() : undefined
       );
 
       console.log('📥 Send Analytics Invites API Response:', result);
@@ -2668,9 +2677,21 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
 
           {/* Email Subject */}
           <div>
-            <label className="block text-sm font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200 mb-2">
-              Email Subject (Optional)
-            </label>
+            <div className="flex items-center justify-between mb-2">
+              <label className="block text-sm font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200">
+                Email Subject (Optional)
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const dataPeriodLabel = getISTTimeWindowBounds(filterTimeRange, filterStartDate, filterEndDate).rangeLabel;
+                  setCustomSubject(`Daily Inspection Report - ${dataPeriodLabel}`);
+                }}
+                className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+              >
+                Pre-fill Default to Edit
+              </button>
+            </div>
             <input
               type="text"
               value={customSubject}
@@ -2693,20 +2714,47 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
             />
           </div>
 
-          {/* Live Default Email Preview */}
+          {/* Live Default Email Preview (with optional full-body edit) */}
           {(() => {
             const dataPeriodLabel = getISTTimeWindowBounds(filterTimeRange, filterStartDate, filterEndDate).rangeLabel;
             const effectiveSubject = customSubject.trim() || `Daily Inspection Report - ${dataPeriodLabel}`;
             const trimmedMsg = customMessage.trim();
+            const defaultBodyText = [
+              'Dear Sir,',
+              '',
+              'Have a great day.',
+              '',
+              `Please find the daily Inspection reports of ${dataPeriodLabel} for your reference.`,
+              ...(trimmedMsg ? ['', trimmedMsg] : []),
+              '',
+              'Thank you.',
+            ].join('\n');
             return (
               <div className="rounded-xl border border-slate-200 dark:border-gray-700 bg-slate-50/80 dark:bg-gray-900/60 p-3.5 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-bold uppercase tracking-wider text-slate-600 dark:text-gray-300 text-[11px]">
                     Default Email Preview (Going to be Sent)
                   </span>
-                  <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                    {customSubject.trim() ? 'Custom Subject' : 'Default Subject'}
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                      {customSubject.trim() ? 'Custom Subject' : 'Default Subject'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isEditingEmailBody) {
+                          if (!customEmailBody.trim()) setCustomEmailBody(defaultBodyText);
+                          setIsEditingEmailBody(true);
+                        } else {
+                          setCustomEmailBody('');
+                          setIsEditingEmailBody(false);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-gray-800 text-[11px] font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 cursor-pointer"
+                    >
+                      {isEditingEmailBody ? 'Reset to Default Body' : 'Edit Body'}
+                    </button>
+                  </div>
                 </div>
                 <div className="px-3 py-2 rounded-lg bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 space-y-1.5 text-gray-800 dark:text-gray-200">
                   <div>
@@ -2714,15 +2762,26 @@ const ShareAnalyticsModal: React.FC<ShareAnalyticsModalProps> = ({
                     <span className="font-bold">{effectiveSubject}</span>
                   </div>
                   <div className="border-t border-slate-100 dark:border-gray-800 pt-1.5 space-y-1 leading-relaxed">
-                    <p>Dear Sir,</p>
-                    <p>Have a great day.</p>
-                    <p>
-                      Please find the daily Inspection reports of <strong>{dataPeriodLabel}</strong> for your reference.
-                    </p>
-                    {trimmedMsg && (
-                      <p className="text-indigo-700 dark:text-indigo-300 whitespace-pre-wrap">{trimmedMsg}</p>
+                    {isEditingEmailBody ? (
+                      <textarea
+                        value={customEmailBody}
+                        onChange={(e) => setCustomEmailBody(e.target.value)}
+                        rows={6}
+                        className="w-full px-3 py-2 text-xs border border-indigo-300 dark:border-indigo-700 rounded-lg bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 resize-y"
+                      />
+                    ) : (
+                      <>
+                        <p>Dear Sir,</p>
+                        <p>Have a great day.</p>
+                        <p>
+                          Please find the daily Inspection reports of <strong>{dataPeriodLabel}</strong> for your reference.
+                        </p>
+                        {trimmedMsg && (
+                          <p className="text-indigo-700 dark:text-indigo-300 whitespace-pre-wrap">{trimmedMsg}</p>
+                        )}
+                        <p>Thank you.</p>
+                      </>
                     )}
-                    <p>Thank you.</p>
                     <p className="font-semibold pt-0.5">
                       Regards, 3rd Eye Inspection Team, Focus Engineering.
                     </p>

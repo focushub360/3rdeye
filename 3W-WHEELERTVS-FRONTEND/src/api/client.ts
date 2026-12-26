@@ -3594,6 +3594,7 @@ class ApiClient {
     backgroundDispatch: boolean = false,
     customSubject?: string,
     reportPeriodLabel?: string,
+    customEmailBody?: string,
   ) {
     console.log('📤 [API] sendAnalyticsInvites called with:', {
       formId,
@@ -3632,6 +3633,7 @@ class ApiClient {
           backgroundDispatch,
           customSubject,
           reportPeriodLabel,
+          customEmailBody,
         }),
       });
 

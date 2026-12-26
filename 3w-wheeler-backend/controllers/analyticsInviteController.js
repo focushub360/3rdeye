@@ -158,6 +158,7 @@ export const sendAnalyticsInvites = async (req, res) => {
       invites,
       channels = ['email'],
       customSubject,
+      customEmailBody,
       reportPeriodLabel,
       customMessage,
       pdfHtml,
@@ -396,7 +397,8 @@ export const sendAnalyticsInvites = async (req, res) => {
               excelAttachment,
               parsedExtraAttachments,
               customSubject,
-              reportPeriodLabel
+              reportPeriodLabel,
+              customEmailBody
             );
             emailSent = mailResult.success;
             if (!emailSent) {
